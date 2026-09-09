@@ -1,0 +1,75 @@
+"""Dispatch inline keyboard callbacks to focused handlers."""
+
+from __future__ import annotations
+
+from apps.bots.common import settings
+from apps.bots.common.callbacks.billing import handle_billing_callback
+from apps.bots.common.callbacks.chat import handle_action_callback, handle_chat_callback
+from apps.bots.common.callbacks.convert import handle_convert_callback
+from apps.bots.common.callbacks.prefs import handle_settings_callback
+from apps.bots.common.callbacks.team import handle_team_callback
+from apps.bots.common.events import CallbackEvent
+from apps.bots.common.handler_context import (
+    BotRuntimeContext,
+    event_user_id,
+    require_verified_callback,
+)
+from apps.bots.common.typing_keepalive import keep_typing
+from utils.i18n import text
+
+
+async def _lookup_user_id(
+    data: str,
+    event: CallbackEvent,
+    ctx: BotRuntimeContext,
+    locale: str,
+    platform_user_id: str | None,
+) -> tuple[bool, str | None]:
+    """Resolve USSO uid for Convert/action. False means stop handling."""
+    if not data.startswith(("convert:", "action:")):
+        return True, platform_user_id
+    verified = await require_verified_callback(event, ctx, locale)
+    if not verified:
+        return False, None
+    return True, verified[0]
+
+
+async def handle_callback_event(
+    event: CallbackEvent,
+    ctx: BotRuntimeContext,
+) -> None:
+    """Handle inline keyboard callback queries."""
+    locale = "fa"
+    platform_user_id = event_user_id(event)
+    if platform_user_id:
+        locale = await settings.get_user_locale(platform_user_id)
+
+    async with keep_typing(
+        ctx.renderer, event.chat_id, bot_name=ctx.bot_name
+    ):
+        if event.callback_id:
+            await ctx.renderer.answer_callback(
+                event.callback_id,
+                text("messages.processing", locale=locale),
+                raw_event=event.raw,
+            )
+
+        data = event.data or ""
+        ok, lookup_user_id = await _lookup_user_id(
+            data, event, ctx, locale, platform_user_id
+        )
+        if not ok:
+            return
+
+        if await handle_settings_callback(data, event, ctx, locale, platform_user_id):
+            return
+        if await handle_team_callback(data, event, ctx, locale):
+            return
+        if await handle_billing_callback(data, event, ctx, locale):
+            return
+        if await handle_convert_callback(data, event, ctx, locale, lookup_user_id):
+            return
+        if await handle_chat_callback(data, event, ctx, locale):
+            return
+        if await handle_action_callback(data, event, ctx, locale, lookup_user_id):
+            return

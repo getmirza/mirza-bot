@@ -1,0 +1,470 @@
+"""
+AI Toolkit HTTP clients.
+
+Verified against live OpenAPI at https://toolkit.uln.me/api/ai/v1/openapi.json
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any, Protocol
+
+from server.config import Settings
+from utils.clients.toolkit import (
+    ToolkitTaskNotCompletedError,
+    completed_result_or_raise,
+    toolkit_client,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class InsufficientCreditsError(RuntimeError):
+    """Raised when the end-user SaaS coin balance is insufficient."""
+
+
+class OpenRouterCreditsExhaustedError(RuntimeError):
+    """Raised when upstream AI service credits are exhausted."""
+
+
+class ContextLimitExceededError(RuntimeError):
+    """Raised when the model rejects the request for exceeding context length."""
+
+
+_OPENROUTER_CREDIT_ERROR_CODES = frozenset({
+    "upstream_insufficient_credits",
+    "openrouter_insufficient_credits",
+    "insufficient_credits",
+})
+
+_CONTEXT_LIMIT_ERROR_CODES = frozenset({
+    "context_length_exceeded",
+})
+
+_CONTEXT_LIMIT_MARKERS = (
+    "context_length_exceeded",
+    "context length exceeded",
+    "maximum context length",
+    "maximum context size",
+    "too many tokens",
+    "prompt is too long",
+    "prompt too long",
+)
+
+
+class JsonResponse(Protocol):
+    """Minimal HTTP response used by toolkit error mappers."""
+
+    status_code: int
+
+    @property
+    def text(self) -> str:
+        """Response body as text."""
+        ...
+
+    def json(self) -> object:
+        """Return the decoded JSON body."""
+        ...
+
+
+def _raise_for_credits_status(resp: JsonResponse) -> None:
+    """Map a toolkit 402 into user-coin vs upstream-credit errors."""
+    status = getattr(resp, "status_code", None)
+    if status != 402:
+        return
+    payload: dict = {}
+    json_fn = getattr(resp, "json", None)
+    try:
+        raw = json_fn() if callable(json_fn) else None
+        if isinstance(raw, dict):
+            payload = raw
+    except Exception:
+        payload = {}
+    code = str(payload.get("error_code") or "")
+    if code in _OPENROUTER_CREDIT_ERROR_CODES:
+        raise OpenRouterCreditsExhaustedError()
+    raise InsufficientCreditsError()
+
+
+def _payload_indicates_context_limit(payload: dict, body_text: str = "") -> bool:
+    """Detect toolkit/provider context-window rejections from response payload."""
+    code = str(payload.get("error_code") or "").lower()
+    if code in _CONTEXT_LIMIT_ERROR_CODES:
+        return True
+    nested = payload.get("error")
+    if isinstance(nested, dict):
+        nested_code = str(nested.get("code") or nested.get("type") or "").lower()
+        if nested_code in _CONTEXT_LIMIT_ERROR_CODES:
+            return True
+        nested_msg = str(nested.get("message") or "").lower()
+        if any(marker in nested_msg for marker in _CONTEXT_LIMIT_MARKERS):
+            return True
+    blob = f"{payload} {body_text}".lower()
+    return any(marker in blob for marker in _CONTEXT_LIMIT_MARKERS)
+
+
+def _raise_for_context_limit(resp: JsonResponse) -> None:
+    """Raise ContextLimitExceededError when toolkit reports a hard context limit."""
+    status = resp.status_code
+    if status not in {400, 413}:
+        return
+    payload: dict = {}
+    body_text = ""
+    try:
+        raw = resp.json()
+        if isinstance(raw, dict):
+            payload = raw
+    except Exception:
+        payload = {}
+    try:
+        body_text = resp.text or ""
+    except Exception:
+        body_text = ""
+    if _payload_indicates_context_limit(payload, body_text):
+        raise ContextLimitExceededError()
+
+
+def _webhook_headers() -> dict[str, str] | None:
+    key = Settings.webhook_api_key
+    return {"x-api-key": key} if key else None
+
+
+class OCRClient:
+    """Submit OCR tasks to AI Toolkit and receive results via webhook."""
+
+    @staticmethod
+    async def submit(
+        file_url: str,
+        user_id: str,
+        webhook_url: str,
+        meta_data: dict | None = None,
+        workspace_id: str | None = None,
+    ) -> dict:
+        """Submit an OCR task to AI Toolkit."""
+        payload: dict[str, object] = {
+            "file_url": file_url,
+            "user_id": user_id,
+            "webhook_url": webhook_url,
+            "meta_data": meta_data or {},
+        }
+        if workspace_id:
+            payload["workspace_id"] = workspace_id
+        if headers := _webhook_headers():
+            payload["webhook_custom_headers"] = headers
+        async with toolkit_client() as c:
+            resp = await c.post(
+                "/ocrs",
+                json=payload,
+            )
+            resp.raise_for_status()
+            return resp.json()
+
+    @staticmethod
+    async def get_result(task_uid: str) -> str:
+        """Fetch the result of a completed OCR task."""
+        async with toolkit_client() as c:
+            resp = await c.get(f"/ocrs/{task_uid}/result")
+            resp.raise_for_status()
+            return resp.text
+
+
+class TranscribeClient:
+    """Submit transcription tasks to AI Toolkit and receive results via webhook."""
+
+    @staticmethod
+    async def submit(
+        file_url: str,
+        user_id: str,
+        webhook_url: str,
+        meta_data: dict | None = None,
+        workspace_id: str | None = None,
+    ) -> dict:
+        """Submit a transcription task to AI Toolkit."""
+        payload: dict[str, object] = {
+            "file_url": file_url,
+            "user_id": user_id,
+            "webhook_url": webhook_url,
+            "meta_data": meta_data or {},
+        }
+        duration = (meta_data or {}).get("audio_duration_seconds")
+        if isinstance(duration, int | float) and not isinstance(duration, bool):
+            payload["audio_duration_seconds"] = float(duration)
+        if workspace_id:
+            payload["workspace_id"] = workspace_id
+        if headers := _webhook_headers():
+            payload["webhook_custom_headers"] = headers
+        async with toolkit_client() as c:
+            resp = await c.post(
+                "/transcribes",
+                json=payload,
+            )
+            resp.raise_for_status()
+            return resp.json()
+
+    @staticmethod
+    async def get_result(task_uid: str) -> str:
+        """Fetch the result of a completed transcription task."""
+        async with toolkit_client() as c:
+            resp = await c.get(f"/transcribes/{task_uid}")
+            resp.raise_for_status()
+            return completed_result_or_raise(resp.json(), task_uid, "Transcribe")
+
+
+class YoutubeClient:
+    """Submit YouTube transcript tasks."""
+
+    @staticmethod
+    async def submit(
+        video_id: str,
+        user_id: str,
+        webhook_url: str | None = None,
+        meta_data: dict | None = None,
+        workspace_id: str | None = None,
+    ) -> dict:
+        """Submit a YouTube transcription task."""
+        payload: dict[str, object] = {"video_id": video_id, "user_id": user_id}
+        if webhook_url:
+            payload["webhook_url"] = webhook_url
+        if workspace_id:
+            payload["workspace_id"] = workspace_id
+        if headers := _webhook_headers():
+            payload["webhook_custom_headers"] = headers
+        if meta_data:
+            payload["meta_data"] = meta_data
+        async with toolkit_client() as c:
+            resp = await c.post("/youtube", json=payload)
+            resp.raise_for_status()
+            return resp.json()
+
+    @staticmethod
+    async def get_result(task_uid: str) -> str:
+        """Fetch the result of a completed YouTube task."""
+        async with toolkit_client() as c:
+            resp = await c.get(f"/youtube/{task_uid}")
+            resp.raise_for_status()
+            return completed_result_or_raise(resp.json(), task_uid, "YouTube")
+
+
+class WebpageClient:
+    """Submit webpage extraction tasks (webhook-based)."""
+
+    @staticmethod
+    async def submit(
+        url: str,
+        user_id: str,
+        webhook_url: str,
+        meta_data: dict | None = None,
+        workspace_id: str | None = None,
+    ) -> dict:
+        """Submit a webpage extraction task."""
+        payload: dict[str, object] = {
+            "url": url,
+            "user_id": user_id,
+            "webhook_url": webhook_url,
+            "meta_data": meta_data or {},
+        }
+        if workspace_id:
+            payload["workspace_id"] = workspace_id
+        if headers := _webhook_headers():
+            payload["webhook_custom_headers"] = headers
+        async with toolkit_client() as c:
+            resp = await c.post("/webpages", json=payload)
+            resp.raise_for_status()
+            return resp.json()
+
+    @staticmethod
+    async def get_result(task_uid: str) -> str:
+        """Fetch the result of a completed webpage extraction task."""
+        async with toolkit_client() as c:
+            resp = await c.get(f"/webpages/{task_uid}")
+            resp.raise_for_status()
+            return completed_result_or_raise(resp.json(), task_uid, "Webpage")
+
+
+class PrompticClient:
+    """Execute named prompt templates via AI Toolkit promptic."""
+
+    @staticmethod
+    async def execute(
+        prompt_name: str,
+        input_variables: dict[str, object],
+        webhook_url: str | None = None,
+        user_id: str | None = None,
+        blocking: bool = False,
+        meta_data: dict[str, object] | None = None,
+        workspace_id: str | None = None,
+    ) -> dict:
+        """Run a prompt template and return the task payload."""
+        payload: dict[str, Any] = {"input_variables": input_variables}
+        if webhook_url:
+            payload["webhook_url"] = webhook_url
+        # ai-toolkit's PrompticCreate reads user_id/workspace_id as
+        # top-level fields (via authorize_create_on_behalf's on-behalf
+        # resolution) -- previously this was placed under meta_data,
+        # where ai-toolkit never looks for it, so every promptic task
+        # submitted here was silently attributed to the shared service
+        # account instead of the actual Telegram user.
+        if user_id:
+            payload["user_id"] = user_id
+        if workspace_id:
+            payload["workspace_id"] = workspace_id
+        if headers := _webhook_headers():
+            payload["webhook_custom_headers"] = headers
+        if meta_data:
+            payload["meta_data"] = meta_data
+
+        async with toolkit_client() as c:
+            resp = await c.post(
+                "/promptic",
+                params={
+                    "prompt_name": prompt_name,
+                    "blocking": str(blocking).lower(),
+                    "stream": "false",
+                },
+                json=payload,
+            )
+            try:
+                resp.raise_for_status()
+            except Exception:
+                logger.exception(
+                    "Promptic %s HTTP %s: %s",
+                    prompt_name,
+                    getattr(resp, "status_code", "?"),
+                    getattr(resp, "text", "")[:1000],
+                )
+                raise
+            return resp.json()
+
+    @staticmethod
+    async def get_result(task_uid: str) -> str:
+        """Fetch the result of a completed promptic task."""
+        async with toolkit_client() as c:
+            resp = await c.get(f"/promptic/{task_uid}")
+            resp.raise_for_status()
+            return completed_result_or_raise(resp.json(), task_uid, "Promptic")
+
+    @staticmethod
+    async def execute_sync(
+        prompt_name: str,
+        input_variables: dict[str, Any],
+        user_id: str | None = None,
+    ) -> str:
+        """Run a prompt template synchronously and return result text."""
+        data = await PrompticClient.execute(
+            prompt_name=prompt_name,
+            input_variables=input_variables,
+            user_id=user_id,
+            blocking=True,
+        )
+        return data.get("result") or ""
+
+
+class CompletionClient:
+    """Stateless OpenAI-compatible chat completions."""
+
+    @staticmethod
+    async def complete(
+        messages: list[dict[str, str]],
+        model: str | None = None,
+        user_id: str | None = None,
+        workspace_id: str | None = None,
+        audit_source: str = "unspecified",
+    ) -> str:
+        """
+        Send messages to /chat/completions and return assistant content.
+
+        Without user_id, ai-toolkit bills/limits against mirza-bot's own
+        shared API key instead of the actual Telegram user asking -- every
+        chat would draw from one pool no matter who's chatting.
+        """
+        body: dict[str, Any] = {"messages": messages}
+        if model:
+            body["model"] = model
+        if user_id:
+            body["user_id"] = user_id
+        if workspace_id:
+            body["workspace_id"] = workspace_id
+
+        logger.info(
+            "completion_attribution started source=%s user_id=%s workspace_id=%s "
+            "message_count=%d",
+            audit_source,
+            user_id,
+            workspace_id,
+            len(messages),
+        )
+        total_chars = sum(len(str(m.get("content") or "")) for m in messages)
+        logger.info(
+            "task.4_1.manual_verify context_sent source=%s message_count=%s "
+            "total_chars=%s user_id=%s workspace_id=%s",
+            audit_source,
+            len(messages),
+            total_chars,
+            user_id,
+            workspace_id,
+        )
+        async with toolkit_client(request_timeout=120.0) as c:
+            # ai-toolkit mounts its OpenAI-compatible router under /openai/v1
+            # (apps/openai_compat/routes.py), not at the bare toolkit base URL.
+            resp = await c.post("/openai/v1/chat/completions", json=body)
+            if resp.status_code == 402:
+                error_code = ""
+                try:
+                    body_json = resp.json()
+                    if isinstance(body_json, dict):
+                        error_code = str(body_json.get("error_code") or "")
+                except Exception:
+                    error_code = ""
+                logger.warning(
+                    "completion_attribution rejected source=%s user_id=%s "
+                    "workspace_id=%s status_code=402 error_code=%s",
+                    audit_source,
+                    user_id,
+                    workspace_id,
+                    error_code or "unknown",
+                )
+                _raise_for_credits_status(resp)
+            try:
+                _raise_for_context_limit(resp)
+            except ContextLimitExceededError:
+                logger.warning(
+                    "task.4_1.manual_verify context_limit_exceeded source=%s "
+                    "message_count=%s total_chars=%s user_id=%s workspace_id=%s",
+                    audit_source,
+                    len(messages),
+                    total_chars,
+                    user_id,
+                    workspace_id,
+                )
+                raise
+            resp.raise_for_status()
+            logger.info(
+                "completion_attribution completed source=%s user_id=%s "
+                "workspace_id=%s status_code=%s",
+                audit_source,
+                user_id,
+                workspace_id,
+                resp.status_code,
+            )
+            data = resp.json()
+            choices = data.get("choices") or []
+            if not choices:
+                return ""
+            message = choices[0].get("message") or {}
+            return message.get("content") or ""
+
+
+__all__ = [
+    "CompletionClient",
+    "ContextLimitExceededError",
+    "InsufficientCreditsError",
+    "OCRClient",
+    "OpenRouterCreditsExhaustedError",
+    "PrompticClient",
+    "ToolkitTaskNotCompletedError",
+    "TranscribeClient",
+    "WebpageClient",
+    "YoutubeClient",
+    "completed_result_or_raise",
+    "toolkit_client",
+]

@@ -1,0 +1,253 @@
+buttons:
+  new_chat: "New Chat"
+  my_chats: "My Chats"
+  upload_file: "Upload File"
+  my_account: "My Account"
+  buy_credits: "Buy Credits"
+  help: "Help"
+  balance: "Balance"
+  translate: "Translate"
+  summarize: "Summarize"
+  format_notes: "Format as Notes"
+  cleanup: "Clean Voice"
+  minutes: "Meeting Minutes"
+  quiz: "Quiz"
+  ask_question: "Ask Question"
+  view_online: "View Online"
+  pay: "Pay"
+  previous: "⬅️ Previous"
+  next: "Next ➡️"
+  answer: "Answer"
+  go_to_bot: "Go to Bot"
+  reopen: "Open"
+  archive: "Archive"
+  delete: "Delete"
+  share_contact: "Share Contact"
+  settings: "⚙️ Settings"
+  models: "🧠 Models"
+  info: "ℹ️ Info"
+  change_model: "Change Model"
+  convert: "🔄 Convert"
+  team: "🏢 Team"
+  invite: "👥 Invite Friends"
+  team_invite: "➕ Invite Member"
+  team_members: "👥 List Members"
+  team_create: "🏗 Create New Team Workspace"
+  team_switch: "🔄 Switch Workspace"
+  team_personal: "👤 Personal Workspace"
+  word: "📄 Word (DOCX)"
+  markdown: "📝 Markdown"
+  pdf: "📄 PDF"
+  audio_read: "🔊 Audio Read"
+  chat_with_ai: "💬 Chat with AI"
+  ask_ai: "🤖 Ask AI"
+  back: "🔙 Back"
+
+messages:
+  start: |
+    Hi. Send text, a file, voice, video, image, PDF, a YouTube link, or a Google Drive link.
+
+    I can chat, read files, transcribe audio, and summarize, translate, or clean up results.
+
+    Approximate cost (unit: coins):
+    • Chat and actions like summarize or translate: depends on text size and model; usually under one coin up to a few coins
+    • Speech to text: about 1.2 coins per minute
+    • Image or PDF text extraction: about 1.2 coins per page
+    • Webpage or YouTube link: about 1.2 coins per request
+
+    More detail:
+    /help
+  start_contact: |
+    Hi, welcome.
+
+    To get started, please share your phone number using the button below.
+  help: |
+    Help:
+
+    What you can do:
+    • Send text: chat with AI
+    • Send voice, audio, or video: transcription
+    • Send image or PDF: text extraction
+    • Send a link: read and summarize
+    • In groups, reply to a message and mention the bot
+
+    Result buttons cover translate, summarize, notes, and questions.
+
+    Approximate cost (unit: coins):
+    • Short chat: usually under one coin
+    • Summarize, translate, notes, minutes, quiz, and voice cleanup: based on text size; usually about one to a few coins
+    • Speech to text: about 1.2 coins per minute of audio
+    • Image or PDF text extraction: about 1.2 coins per page
+    • Webpage or YouTube link: about 1.2 coins per request
+    • Convert result to Word or PDF from the Convert menu: no extra coin charge for the conversion itself
+
+    Final cost can vary a little. Check Balance or Buy Credits for your remaining coins.
+  thinking: "Thinking..."
+  processing: "Processing..."
+  processing_progress: "Processing... ({completed}/{total} pages)"
+  processing_progress_percent: "Processing... ({progress}%)"
+  task_still_processing: "Still processing... ({minutes} min elapsed)"
+  receiving_file: "Receiving file... ({seconds}s)"
+  receiving_file_timeout: "Receiving the file from the messenger stopped (download stalled or timed out). Please send it again. This applies only to receiving the file, not processing."
+  uploading_file: "Preparing file... ({seconds}s)"
+  reading_link: "Reading link..."
+  link_ready: "{label} content received. Preparing the answer..."
+  no_user: "User was not identified."
+  new_chat_started: "New conversation started."
+  unknown_command: "Unknown command."
+  version: "Running version: <code>{version}</code>"
+  no_content: "No content was found to process."
+  content_added_to_chat: "Content was added to the conversation. Ask your question now."
+  ai_error: "The AI service is temporarily unavailable. Please try again."
+  context_limit_exceeded: "This conversation or document is too long for the model. Send a shorter message, reply to a shorter chain, or use a smaller document."
+  file_processing_error: "An error occurred while processing the file."
+  youtube_link_error: "The YouTube link is invalid or its video ID could not be found."
+  link_import_error: "I could not access this link. Please check that it is public."
+  result_ready_full: "The result is ready. Use the button below to view the full version:"
+  result_document_caption: "📄 Result file"
+  result_sent_as_file: "✅ The result has been sent as a file"
+  account_error: "Could not fetch account data. Please try again."
+  balance: "Your balance: <b>{quota}</b> {unit}"
+  balance_postpaid: "Balance: <b>{leftover}</b> {unit} · Headroom: <b>{headroom}</b> {unit} · Debt: <b>{debt}</b> {unit}"
+  products_error: "Could not fetch products."
+  no_products: "No products are available."
+  products_page: "Available packages (page {page}):"
+  purchase_error: "Could not create the order. Please try again."
+  purchase_prompt: "Use the button below to complete payment:"
+  inline_empty: "Please type your question."
+  inline_need_auth: "To use inline mode, open the bot first and verify your phone number."
+  inline_title: "AI Answer"
+  profile: |
+    username: <code>{username}</code>
+    id: <code>{id}</code>
+    first name: {first}
+    last name: {last}
+    language: {language}
+  inline_placeholder: "Type your text"
+  bot_started: "Started"
+  startup_admin: "{bot_name} started. Version: {version}. Runtime: {runtime}."
+  link_summarize_prompt: |
+    [{label}]:
+    {content}
+
+    Give a summary of this content.
+  link_question_prompt: |
+    User question: {question}
+
+    Imported URL reference: {ref}
+
+    Available import summary:
+    {summary}
+
+    Answer the user using the imported URL content.
+  no_sessions: "No sessions found."
+  session_list: "Your sessions (page {page}):"
+  session_reopened: "Session '{title}' reopened."
+  session_archived: "Session '{title}' archived."
+  select_session: "Click on a session:"
+  info: |
+    🤖 <b>Mirza Bot</b> — Multi-purpose AI Assistant
+
+    Running version:
+    <code>{version}</code>
+
+    • Chat with AI
+    • Voice and audio transcription
+    • Text extraction from images and PDFs
+    • Link reading and summarization
+    • Translation, summarization, notes, and more
+
+    Approximate cost:
+    audio about 1.2 coins per minute,
+    document page about 1.2 coins,
+    link about 1.2 coins,
+    chat and actions based on text size.
+
+    Full guide:
+    /help
+  settings_prompt: "Settings:"
+  language_changed: "Your language was updated."
+  model_prompt: "Choose your model:"
+  model_changed: "Model changed to {model}."
+  model_not_allowed: "That model is not allowed."
+  insufficient_credits: "You do not have enough credits. Please top up your account."
+  openrouter_unavailable: "The AI service is temporarily unavailable. Please try again shortly."
+  insufficient_quota_task: "You didn't have enough credit for this operation. Your current balance: <b>{quota}</b> {unit}. Please top up your account."
+  insufficient_quota_task_detailed: "You didn't have enough credit for this operation. Your current balance is <b>{quota}</b> {unit}, and this operation needs <b>{required}</b> {unit}; please top up at least <b>{shortfall}</b> {unit} more."
+  insufficient_quota_postpaid: "Not enough credit headroom for this operation. Headroom: <b>{headroom}</b> {unit} · Current debt: <b>{debt}</b> {unit}."
+  insufficient_quota_postpaid_detailed: "Not enough credit headroom. Headroom is <b>{headroom}</b> {unit}, current debt <b>{debt}</b> {unit}, and this operation needs <b>{required}</b> {unit} (shortfall <b>{shortfall}</b> {unit})."
+  onboarding_success: "You're all set. Send text, files, voice, video, or links. Cost estimates are in the welcome message and Help."
+  onboarding_error: "There was a problem verifying your phone number. Please try again in a moment."
+  contact_mismatch: "Please share your own phone number using the button."
+  typed_phone_rejected: "Please share your phone number only via the Share Contact button."
+  convert_prompt: "Convert to:"
+  task_error: "An error occurred. Please contact the admin."
+  task_timeout: "Processing took too long. Please try again."
+  team_menu: |
+    🏢 Active workspace: <b>{name}</b>
+
+    From here you can create a team workspace, invite members, or switch between your workspaces.
+  team_create_error: "Could not create the workspace. Please try again."
+  team_created: "Workspace \"{name}\" was created and is now active. Use the team menu to invite members."
+  team_invite_not_owner: "Only the workspace's creator can invite members. Create or switch to a team workspace first."
+  team_invite_link: |
+    Send this link to invite someone to "{name}":
+
+    {link}
+
+    This link expires in {days} days and can only be used once.
+  team_members_none: "This is your personal workspace and has no members besides you."
+  team_members_error: "Could not fetch the member list."
+  team_members_list: |
+    Workspace members:
+
+    {list}
+  team_switch_prompt: "Which workspace would you like to switch to?"
+  team_switched_personal: "Switched back to your personal workspace."
+  team_switch_error: "Could not switch workspace. Please try again."
+  team_switch_not_member: "You are no longer a member of this workspace."
+  team_switched: "Active workspace switched to \"{name}\"."
+  team_invite_accepted: "You joined the \"{name}\" workspace, which is now your active workspace."
+  invite_not_found: "This invite link is not valid."
+  invite_already_used: "This invite link has already been used."
+  invite_expired: "This invite link has expired."
+  invite_join_failed: "Could not join the workspace. Please try again."
+  invite_link: |
+    Your personal referral link:
+
+    {link}
+  invite_link_error: "Could not fetch your referral link. Please try again later."
+  gift_redeemed: "Your gift was redeemed successfully."
+  gift_already_redeemed: "You have already redeemed this gift code."
+  gift_invalid_code: "This gift code is not valid."
+  gift_code_exhausted: "This gift code has reached its usage limit."
+  gift_redeem_error: "Could not redeem the gift. Please try again later."
+  gift_usage: "Usage: /gift <max_uses>"
+  gift_create_error: "Could not create the gift code. Please try again."
+  gift_created: |
+    Gift-code link created:
+
+    {link}
+
+labels:
+  youtube: "YouTube"
+  twitter: "Twitter/X"
+  instagram: "Instagram"
+  webpage: "webpage"
+  link: "link"
+  token_unit: "tokens"
+  coin_unit: "coins"
+  link_content: "Link content"
+  attachment: "Attachment"
+  sender_user: "User"
+  sender_assistant: "Assistant"
+  youtube_transcript: "YouTube transcript — {id}"
+  tweet_label: "Tweet — {id}"
+  user_label: "User"
+  instagram_label: "Instagram — {shortcode}"
+  account_label: "Account"
+  product_default: "Product"
+  personal_workspace: "Personal"
+  team_workspace: "Team"
+  default_team_name: "{name}'s Team"
+  default_team_name_fallback: "Team Workspace"

@@ -1,0 +1,906 @@
+"""Webhook endpoints called by internal services when async tasks complete."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+
+from fastapi import APIRouter, BackgroundTasks, Depends
+
+from apps.ai.schemas import TaskWebhookPayload
+from apps.bots.common import keyboards as kb
+from apps.bots.common.delivery import (
+    _result_name,
+    deliver_docx_first_result,
+    deliver_md_result,
+    is_insufficient_credit_error,
+)
+from apps.bots.common.delivery_types import DeliveryOutcome
+from apps.bots.common.renderer_registry import BotRenderer, get_renderer
+from server.config import Settings
+from utils.i18n import text
+from utils.webhook_auth import require_webhook_api_key
+
+router = APIRouter(
+    prefix="/ai",
+    tags=["AI Webhooks"],
+    dependencies=[Depends(require_webhook_api_key)],
+)
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "TaskWebhookPayload",
+    "_deliver_result",
+    "_notify_task_error",
+    "_notify_task_progress",
+    "_process_ocr_webhook",
+    "_process_transcribe_webhook",
+    "router",
+]
+
+_PAGE_PROGRESS_RE = re.compile(r"^(\d+)/(\d+)")
+
+
+def _as_chat_id(value: object) -> int | str | None:
+    """Parse a delivery chat id from untyped pending-task meta."""
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value:
+        return value
+    return None
+
+
+def _as_message_id(value: object) -> int | str | None:
+    """Parse a delivery message id from untyped pending-task meta."""
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value:
+        return value
+    return None
+
+
+async def _fetch_task_result(
+    payload: TaskWebhookPayload, content_type: str
+) -> str | None:
+    try:
+        if content_type == "document":
+            from apps.ai.clients import OCRClient
+
+            return await OCRClient.get_result(payload.uid)
+        if content_type == "voice":
+            from apps.ai.clients import TranscribeClient
+
+            return await TranscribeClient.get_result(payload.uid)
+    except Exception:
+        logger.exception("Failed to fetch %s result for %s", content_type, payload.uid)
+    return None
+
+
+async def _resolve_delivery_meta(payload: TaskWebhookPayload) -> dict:
+    """
+    Delivery routing uses pending-task meta only.
+
+    Missing pending meta for ``payload.uid`` rejects delivery — there is no
+    fallback to ``payload.meta_data`` (fail-closed).
+    """
+    from apps.ai import pending_tasks
+
+    try:
+        pending = await pending_tasks.get(payload.uid)
+    except Exception:
+        logger.exception("Failed to load pending meta for %s", payload.uid)
+        return {}
+
+    if not pending:
+        logger.error(
+            "Webhook %s rejected: no pending meta (payload meta ignored)",
+            payload.uid,
+        )
+        return {}
+
+    pending_meta = dict(pending.get("meta_data") or {})
+    if not pending_meta:
+        logger.error(
+            "Webhook %s rejected: pending record has empty meta_data",
+            payload.uid,
+        )
+    return pending_meta
+
+
+async def _empty_result_error(
+    payload: TaskWebhookPayload, meta: dict, locale: str
+) -> None:
+    await _notify_task_error(
+        TaskWebhookPayload(
+            uid=payload.uid,
+            task_status="error",
+            meta_data=meta,
+            task_report=text("messages.task_error", locale=str(locale)),
+        )
+    )
+
+
+async def _apply_user_prompt(
+    result: str,
+    *,
+    user_prompt: str,
+    meta: dict,
+    locale: str,
+    renderer: BotRenderer,
+    chat_id: int | str,
+) -> str:
+    from apps.bots.common.context import (
+        InsufficientCreditsError,
+        OpenRouterCreditsExhaustedError,
+        extracted_content_completion,
+        message_for_credit_failure,
+    )
+
+    try:
+        return await extracted_content_completion(
+            result,
+            user_prompt,
+            sender_id=meta.get("platform_user_id") or meta.get("telegram_user_id"),
+            user_id=meta.get("user_id"),
+            workspace_id=meta.get("workspace_id") or meta.get("user_id"),
+            audit_source=f"{meta.get('content_type') or 'task'}_webhook_prompt",
+            locale=str(locale),
+        )
+    except (InsufficientCreditsError, OpenRouterCreditsExhaustedError) as exc:
+        return await message_for_credit_failure(
+            exc,
+            renderer=renderer,
+            chat_id=chat_id,
+            locale=str(locale),
+        )
+
+
+async def _transform_completed_result(
+    *,
+    payload: TaskWebhookPayload,
+    content_type: str,
+    meta: dict,
+    result: str,
+    user_prompt: str,
+    locale: str,
+    renderer: BotRenderer,
+    chat_id: int | str,
+    user_id: str | None,
+) -> tuple[str, str] | None:
+    """Apply caption prompt or long-voice جزوه before the first send."""
+    if user_prompt:
+        prompted = await _apply_user_prompt(
+            result,
+            user_prompt=user_prompt,
+            meta=meta,
+            locale=locale,
+            renderer=renderer,
+            chat_id=chat_id,
+        )
+        return prompted, result
+    structured = await _maybe_deliver_auto_structure(
+        payload=payload,
+        content_type=content_type,
+        meta=meta,
+        result=result,
+        locale=locale,
+        user_id=user_id,
+    )
+    if structured is None:
+        return None
+    return structured, structured
+
+
+async def _maybe_deliver_auto_structure(
+    *,
+    payload: TaskWebhookPayload,
+    content_type: str,
+    meta: dict,
+    result: str,
+    locale: str,
+    user_id: str | None,
+) -> str | None:
+    """
+    For long voice, deliver جزوه first.
+
+    Returns the text to send, or None when a follow-up Promptic task was
+    chained and this transcribe webhook must not send the raw transcript.
+    """
+    from apps.bots.common.actions import action_file_name_hint, run_promptic_action
+    from apps.bots.common.auto_structure import (
+        MANUAL_VERIFY_MARKER,
+        STRUCTURE_PROMPT_NAME,
+        audio_duration_seconds,
+        should_auto_structure_voice,
+        structured_notes_text,
+    )
+
+    provider_meta = payload.provider_meta or {}
+    notes = structured_notes_text(provider_meta)
+    duration = audio_duration_seconds(provider_meta=provider_meta, meta=meta)
+    if not should_auto_structure_voice(
+        content_type=content_type,
+        duration_seconds=duration,
+        user_prompt="",
+        structured_notes=notes,
+    ):
+        return result
+
+    hint = str(meta.get("file_name_hint") or "") or None
+    prefixed = action_file_name_hint(STRUCTURE_PROMPT_NAME, hint, locale)
+    if prefixed:
+        meta["file_name_hint"] = prefixed
+    meta["action_name"] = STRUCTURE_PROMPT_NAME
+    meta["auto_structured"] = True
+
+    if notes:
+        logger.info(
+            "%s auto_structure deliver task_uid=%s duration_s=%s "
+            "source=provider_meta notes_chars=%s",
+            MANUAL_VERIFY_MARKER,
+            payload.uid,
+            duration,
+            len(notes),
+        )
+        return notes
+
+    if not user_id:
+        logger.warning(
+            "%s auto_structure_chain_skipped task_uid=%s reason=missing_user",
+            MANUAL_VERIFY_MARKER,
+            payload.uid,
+        )
+        return result
+
+    from apps.ai import pending_tasks
+
+    promptic_meta = {
+        **meta,
+        "action_name": STRUCTURE_PROMPT_NAME,
+        "file_name_hint": meta.get("file_name_hint"),
+    }
+    try:
+        submitted = await run_promptic_action(
+            prompt_name=STRUCTURE_PROMPT_NAME,
+            content=result,
+            user_id=user_id,
+            target_language=locale,
+            meta_data=promptic_meta,
+            workspace_id=str(meta.get("workspace_id") or "") or None,
+        )
+    except Exception:
+        logger.exception(
+            "%s auto_structure_chain_failed task_uid=%s duration_s=%s",
+            MANUAL_VERIFY_MARKER,
+            payload.uid,
+            duration,
+        )
+        return result
+
+    promptic_uid = str(submitted.get("uid") or submitted.get("id") or "")
+    if not promptic_uid:
+        logger.warning(
+            "%s auto_structure_chain_failed task_uid=%s duration_s=%s reason=empty_uid",
+            MANUAL_VERIFY_MARKER,
+            payload.uid,
+            duration,
+        )
+        return result
+
+    logger.info(
+        "%s auto_structure chain task_uid=%s duration_s=%s promptic_uid=%s",
+        MANUAL_VERIFY_MARKER,
+        payload.uid,
+        duration,
+        promptic_uid,
+    )
+    await pending_tasks.remove(payload.uid)
+    return None
+
+
+async def _store_completed_delivery(
+    *,
+    meta: dict,
+    chat_id: object,
+    delivered_message_id: object,
+    result: str,
+    user_id: object,
+    content_type: str,
+    message_content: str = "",
+    toolkit_artifact_id: str | None = None,
+    delivery: DeliveryOutcome | None = None,
+) -> None:
+    from apps.bots.common.context import store_artifact_message
+
+    delivery = delivery or DeliveryOutcome()
+    toolkit_id = toolkit_artifact_id or delivery.toolkit_artifact_id
+    workspace_id = str(meta.get("workspace_id") or user_id)
+    file_name_hint = str(meta.get("file_name_hint") or "") or None
+    # Must match the name delivery.py actually used for the delivered file
+    # (_result_name, e.g. a title pulled from content when there's no
+    # hint) -- otherwise the artifact's stored base_name stays None for
+    # any hint-less result (a Google Drive transcription, a webpage...),
+    # and every follow-up action (جزوه/خلاصه/...) loses both the prefix
+    # and the connection to the original title, since
+    # action_file_name_hint() reads base_name from here.
+    base_name = _result_name(content_type, str(user_id), file_name_hint, content=result)
+    if file_name_hint and "." in base_name:
+        # Strip only a real trailing extension (pdf/md/...), never a '.'
+        # inside a Persian title like "درگاه. آخرین نسخه".
+        from apps.bots.common.delivery import _strip_real_extension
+
+        base_name = _strip_real_extension(base_name)
+    await store_artifact_message(
+        platform=str(meta.get("platform") or "telegram"),
+        platform_chat_id=str(chat_id),
+        platform_message_id=str(delivered_message_id),
+        reply_to_platform_message_id=(
+            str(meta.get("reply_to_message_id"))
+            if meta.get("reply_to_message_id") is not None
+            else None
+        ),
+        user_id=str(user_id),
+        workspace_id=workspace_id,
+        source_type=content_type,
+        artifact_content=result,
+        message_content=message_content,
+        original_name=file_name_hint,
+        base_name=base_name,
+        media_url=delivery.media_url,
+        meta_data={
+            "task_uid": meta.get("task_uid"),
+            "caption_metadata": meta.get("caption_metadata"),
+            "caption_kind": meta.get("caption_kind"),
+            "user_prompt": meta.get("user_prompt"),
+            "toolkit_artifact_id": toolkit_id,
+            "current_format": delivery.current_format,
+            "docx_url": delivery.docx_url,
+            "media_file_id": delivery.media_file_id,
+        },
+    )
+
+
+async def _deliver_completed_content(
+    *,
+    payload: TaskWebhookPayload,
+    content_type: str,
+    meta: dict,
+    renderer: BotRenderer,
+    chat_id: int | str,
+    response_message_id: int | str | None,
+    result: str,
+    artifact_content: str,
+    user_id: object,
+    locale: str,
+    user_prompt: str,
+) -> None:
+    from apps.ai import pending_tasks
+
+    provider_meta = payload.provider_meta or {}
+    ocr_docx_url = provider_meta.get("docx_url")
+    artifact_id = provider_meta.get("artifact_id")
+    # Word-first delivery is only for long documents (more than one page) --
+    # a single-page OCR (a photo, a receipt) must still come back as the
+    # normal short/Markdown result, not a Word file just because one
+    # happens to exist.
+    ocr_page_count = (provider_meta.get("usage") or {}).get("pages")
+    ocr_is_long_document = (
+        isinstance(ocr_page_count, (int, float)) and ocr_page_count > 1
+    )
+    target_id: int | str = response_message_id if response_message_id is not None else 0
+    minutes_message_id = _as_message_id(meta.get("reply_to_message_id")) or target_id
+    if content_type == "promptic" and meta.get("action_name") == "minutes":
+        delivery = await deliver_docx_first_result(
+            renderer,
+            chat_id=chat_id,
+            message_id=minutes_message_id,
+            result=result,
+            content_type=content_type,
+            user_id=str(user_id) if user_id else None,
+            workspace_id=str(meta.get("workspace_id") or "") or None,
+            locale=str(locale),
+            file_name_hint=str(meta.get("file_name_hint") or "") or None,
+            include_actions=not user_prompt,
+            processing_message_id=response_message_id,
+            docx_title=text("buttons.minutes", locale=str(locale)),
+            artifact_id=str(artifact_id) if artifact_id else None,
+        )
+        if delivery and user_id:
+            await _store_completed_delivery(
+                meta=meta,
+                chat_id=chat_id,
+                delivered_message_id=delivery.message_id,
+                result=artifact_content,
+                user_id=user_id,
+                content_type=content_type,
+                message_content=result if user_prompt else "",
+                toolkit_artifact_id=artifact_id,
+                delivery=delivery,
+            )
+        await pending_tasks.remove(payload.uid)
+        return
+
+    # OCR (document_intelligence) already generates and uploads a real DOCX
+    # (real tables/OMML formulas from its own AST) alongside the Markdown.
+    # When it's available, hand that back as the primary result instead of
+    # Markdown -- re-deriving DOCX from the flattened Markdown later would
+    # be strictly lower fidelity than the original.
+    if content_type == "document" and ocr_docx_url and ocr_is_long_document:
+        source_message_id = _as_message_id(meta.get("reply_to_message_id")) or target_id
+        delivery = await deliver_docx_first_result(
+            renderer,
+            chat_id=chat_id,
+            message_id=source_message_id,
+            result=result,
+            content_type=content_type,
+            user_id=str(user_id) if user_id else None,
+            workspace_id=str(meta.get("workspace_id") or "") or None,
+            locale=str(locale),
+            file_name_hint=str(meta.get("file_name_hint") or "") or None,
+            include_actions=not user_prompt,
+            processing_message_id=response_message_id,
+            docx_title=str(meta.get("file_name_hint") or ""),
+            docx_url=str(ocr_docx_url) if ocr_docx_url else None,
+            artifact_id=str(artifact_id) if artifact_id else None,
+        )
+        if delivery and user_id:
+            await _store_completed_delivery(
+                meta=meta,
+                chat_id=chat_id,
+                delivered_message_id=delivery.message_id,
+                result=artifact_content,
+                user_id=user_id,
+                content_type=content_type,
+                message_content=result if user_prompt else "",
+                toolkit_artifact_id=artifact_id,
+                delivery=delivery,
+            )
+        await pending_tasks.remove(payload.uid)
+        return
+
+    delivery = await deliver_md_result(
+        renderer,
+        chat_id=chat_id,
+        message_id=target_id,
+        result=result,
+        content_type=content_type,
+        user_id=str(user_id) if user_id else None,
+        workspace_id=str(meta.get("workspace_id") or "") or None,
+        locale=str(locale),
+        file_name_hint=str(meta.get("file_name_hint") or "") or None,
+        reply_to=_as_message_id(meta.get("reply_to_message_id")),
+        include_actions=not user_prompt,
+        processing_message_id=response_message_id,
+        docx_url=str(ocr_docx_url) if ocr_docx_url else None,
+        artifact_id=str(artifact_id) if artifact_id else None,
+    )
+    if delivery and user_id:
+        await _store_completed_delivery(
+            meta=meta,
+            chat_id=chat_id,
+            delivered_message_id=delivery.message_id,
+            result=artifact_content,
+            user_id=user_id,
+            content_type=content_type,
+            message_content=result if user_prompt else "",
+            toolkit_artifact_id=artifact_id,
+            delivery=delivery,
+        )
+    await pending_tasks.remove(payload.uid)
+
+
+def _apply_provider_file_name(
+    meta: dict, payload: TaskWebhookPayload, content_type: str
+) -> None:
+    """Attach a stable visible filename from provider metadata."""
+    if content_type not in {"youtube", "url"} or meta.get("file_name_hint"):
+        return
+    provider_meta = payload.provider_meta or {}
+    title = str(provider_meta.get("title") or "").strip()
+    if title:
+        meta["file_name_hint"] = title
+        return
+    video_id = str(provider_meta.get("video_id") or "").strip()
+    meta["file_name_hint"] = f"youtube_{video_id}" if video_id else "webpage"
+
+
+async def _claim_terminal_delivery_or_skip(payload: TaskWebhookPayload) -> bool:
+    """
+    Return True if delivery should proceed, False if already claimed.
+
+    A completed/errored task can be noticed twice -- by the ai-toolkit
+    webhook (which may itself redeliver) and independently by this bot's
+    own poller before the pending record is removed. Claim delivery
+    atomically so only the first caller actually sends the result; the
+    loser skips instead of sending the user a duplicate file.
+    """
+    from apps.ai import pending_tasks
+
+    if payload.task_status not in ("completed", "error"):
+        return True
+    if await pending_tasks.claim_delivery(payload.uid):
+        return True
+    logger.info(
+        "Delivery already claimed for %s (status=%s); skipping duplicate",
+        payload.uid,
+        payload.task_status,
+    )
+    return False
+
+
+async def _handle_non_completed_status(payload: TaskWebhookPayload) -> None:
+    """Report progress for a still-running task; log and drop anything else."""
+    if payload.task_status == "processing" and payload.task_progress is not None:
+        await _notify_task_progress(payload)
+        return
+    logger.warning("Task %s status=%s ignored", payload.uid, payload.task_status)
+
+
+async def _deliver_result(payload: TaskWebhookPayload, content_type: str) -> None:
+    from apps.ai import pending_tasks
+
+    if not await _claim_terminal_delivery_or_skip(payload):
+        return
+
+    if payload.task_status == "error":
+        await _notify_task_error(payload)
+        return
+
+    if payload.task_status != "completed":
+        await _handle_non_completed_status(payload)
+        return
+
+    meta = await _resolve_delivery_meta(payload)
+    _apply_provider_file_name(meta, payload, content_type)
+    chat_id = _as_chat_id(meta.get("chat_id"))
+    response_message_id = _as_message_id(meta.get("message_id"))
+    bot_name = meta.get("bot_name")
+    user_id = meta.get("user_id")
+    locale = meta.get("locale", "fa")
+    user_prompt = str(meta.get("user_prompt") or "").strip()
+
+    if not (chat_id and bot_name):
+        logger.error("Webhook missing chat_id/bot_name for %s: %s", payload.uid, meta)
+        await pending_tasks.remove(payload.uid)
+        return
+
+    result = payload.result or ""
+    if not result:
+        result = await _fetch_task_result(payload, content_type) or ""
+    if not result:
+        logger.error("Webhook completed but empty result for %s", payload.uid)
+        await _empty_result_error(payload, meta, str(locale))
+        return
+
+    renderer = get_renderer(str(bot_name))
+    if not renderer:
+        logger.error("No renderer registered for bot %s", bot_name)
+        try:
+            await _empty_result_error(payload, meta, str(locale))
+        except Exception:
+            logger.exception("Failed to notify missing-renderer for %s", payload.uid)
+            await pending_tasks.remove(payload.uid)
+        return
+
+    artifact_content = result
+    prepared = await _transform_completed_result(
+        payload=payload,
+        content_type=content_type,
+        meta=meta,
+        result=result,
+        user_prompt=user_prompt,
+        locale=str(locale),
+        renderer=renderer,
+        chat_id=chat_id,
+        user_id=str(user_id) if user_id else None,
+    )
+    if prepared is None:
+        return
+    result, artifact_content = prepared
+
+    await _deliver_completed_content(
+        payload=payload,
+        content_type=content_type,
+        meta=meta,
+        renderer=renderer,
+        chat_id=chat_id,
+        response_message_id=response_message_id,
+        result=result,
+        artifact_content=artifact_content,
+        user_id=user_id,
+        locale=str(locale),
+        user_prompt=user_prompt,
+    )
+
+
+_INSUFFICIENT_QUOTA_DETAIL_RE = re.compile(r"insufficient_quota:([\d.]+):([\d.]+)")
+
+
+async def _insufficient_quota_message(
+    user_id: str | None,
+    locale: str,
+    workspace_id: str | None = None,
+    raw_error: str = "",
+) -> str:
+    """
+    Friendly, actionable message for an insufficient-quota task failure.
+
+    Reports the balance of whichever account was actually charged for the
+    task -- the workspace's shared pool when the task ran under an active
+    workspace, otherwise the user's personal balance. Showing the wrong
+    one (e.g. always personal balance) misleads the user about why the
+    task failed and how much they need to add.
+
+    When the processing service embedded the actual required amount in
+    its error code (``insufficient_quota:{had}:{needed}`` -- not every
+    task type does this yet), also reports how much more the user needs
+    to charge, instead of leaving them to guess.
+    """
+    if not user_id:
+        return text("messages.insufficient_credits", locale=locale)
+    from decimal import Decimal, InvalidOperation
+
+    from apps.bots.common.billing import format_quota
+    from utils.clients.finance import SaasClient
+
+    try:
+        data = await SaasClient.get_quota("coin", user_id, workspace_id=workspace_id)
+        billing_mode = data.get("billing_mode") or "postpaid"
+        quota_raw = data.get("available", data.get("quota", 0))
+        quota = format_quota(quota_raw)
+        unit = data.get("unit") or text("labels.coin_unit", locale=locale)
+        headroom = format_quota(data.get("remaining_headroom", quota_raw))
+        debt = format_quota(data.get("outstanding_debt", 0))
+    except Exception:
+        logger.exception("Failed to fetch quota for insufficient-quota message")
+        return text("messages.insufficient_credits", locale=locale)
+
+    match = _INSUFFICIENT_QUOTA_DETAIL_RE.search(raw_error)
+    if match:
+        try:
+            required_amount = Decimal(match.group(2))
+            shortfall = format_quota(
+                max(required_amount - Decimal(str(quota_raw)), Decimal("0"))
+            )
+            required = format_quota(required_amount)
+        except InvalidOperation:
+            match = None
+    if match:
+        if billing_mode == "postpaid":
+            return text(
+                "messages.insufficient_quota_postpaid_detailed",
+                locale=locale,
+                headroom=headroom,
+                debt=debt,
+                required=required,
+                shortfall=shortfall,
+                unit=unit,
+            )
+        return text(
+            "messages.insufficient_quota_task_detailed",
+            locale=locale,
+            quota=quota,
+            required=required,
+            shortfall=shortfall,
+            unit=unit,
+        )
+    if billing_mode == "postpaid":
+        return text(
+            "messages.insufficient_quota_postpaid",
+            locale=locale,
+            headroom=headroom,
+            debt=debt,
+            unit=unit,
+        )
+    return text(
+        "messages.insufficient_quota_task", locale=locale, quota=quota, unit=unit
+    )
+
+
+def _admin_chat_id_for_platform(platform: str | None) -> int | str | None:
+    """Pick Telegram vs Bale admin chat for operational alerts."""
+    if platform == "bale":
+        admin_id = Settings.bale_admin_chat_id or Settings.admin_chat_id
+    else:
+        admin_id = Settings.admin_chat_id
+    if not admin_id:
+        return None
+    if isinstance(admin_id, str) and admin_id.isdecimal():
+        return int(admin_id)
+    return admin_id
+
+
+async def _notify_admin_task_error(
+    renderer: BotRenderer,
+    *,
+    payload: TaskWebhookPayload,
+    meta: dict,
+    raw_error: str,
+    user_chat_id: int | str | None,
+) -> None:
+    """Send technical task failure details to the platform admin only."""
+    platform = str(meta.get("platform") or "telegram")
+    admin_id = _admin_chat_id_for_platform(platform)
+    if not admin_id:
+        return
+    if user_chat_id is not None and str(admin_id) == str(user_chat_id):
+        return
+
+    detail = (raw_error or "(empty)").strip()
+    if len(detail) > 1500:
+        detail = detail[:1500] + "…"
+
+    lines = [
+        "⚠️ خطای تسک AI",
+        f"bot: {meta.get('bot_name') or '?'}",
+        f"uid: {payload.uid}",
+        f"user: {meta.get('user_id') or '?'}",
+        f"chat: {user_chat_id or '?'}",
+    ]
+    action = meta.get("action_name") or meta.get("prompt_name")
+    if action:
+        lines.append(f"action: {action}")
+    lines.extend(["error:", detail])
+    message = "\n".join(lines)
+
+    try:
+        await asyncio.wait_for(
+            renderer.send_text(admin_id, message),
+            timeout=10,
+        )
+    except Exception:
+        logger.exception("Failed to notify admin about task error for %s", payload.uid)
+
+
+async def _notify_task_error(payload: TaskWebhookPayload) -> None:
+    from apps.ai import pending_tasks
+
+    meta = await _resolve_delivery_meta(payload)
+
+    chat_id = _as_chat_id(meta.get("chat_id"))
+    message_id = _as_message_id(meta.get("message_id"))
+    bot_name = meta.get("bot_name")
+    user_id = meta.get("user_id")
+    locale = meta.get("locale", "fa")
+
+    # task_report/error come straight from the processing service as raw
+    # codes (e.g. "insufficient_quota"), not user-facing text -- showing
+    # them verbatim is meaningless (and often unsafe) to a user. Swap in a
+    # real explanation for the one actionable case (quota); everything else
+    # uses the generic task_error message and forwards the raw detail to
+    # the admin.
+    raw_error = payload.task_report or payload.error or ""
+    if not raw_error and payload.task_status == "error" and payload.result:
+        raw_error = str(payload.result)
+    insufficient = bool(raw_error) and is_insufficient_credit_error(raw_error)
+    error_text = (
+        await _insufficient_quota_message(
+            user_id,
+            locale,
+            workspace_id=meta.get("workspace_id"),
+            raw_error=raw_error,
+        )
+        if insufficient
+        else text("messages.task_error", locale=locale)
+    )
+    generic_task_error = text("messages.task_error", locale=locale)
+    should_notify_admin = (
+        not insufficient and bool(raw_error) and raw_error.strip() != generic_task_error
+    )
+
+    renderer = get_renderer(str(bot_name)) if bot_name else None
+    if chat_id and bot_name and renderer and message_id is not None:
+        try:
+            keyboard = kb.buy_credits_keyboard() if insufficient else None
+            await renderer.edit_message(
+                chat_id,
+                message_id,
+                error_text,
+                inline_keyboard=keyboard,
+            )
+        except Exception:
+            logger.exception("Failed to notify task error for %s", payload.uid)
+        if should_notify_admin:
+            await _notify_admin_task_error(
+                renderer,
+                payload=payload,
+                meta=meta,
+                raw_error=raw_error,
+                user_chat_id=chat_id,
+            )
+    elif chat_id and bot_name:
+        logger.error("No renderer registered for bot %s (task error)", bot_name)
+
+    await pending_tasks.remove(payload.uid)
+
+
+async def _notify_task_progress(payload: TaskWebhookPayload) -> None:
+    """
+    Edit the "processing..." message to show progress on a long task.
+
+    Unlike ``_notify_task_error``, the task is still running -- the
+    pending record must survive (touched, not removed) so the eventual
+    completed/error webhook can still find its routing meta.
+    """
+    from apps.ai import pending_tasks
+
+    meta = await _resolve_delivery_meta(payload)
+    chat_id = _as_chat_id(meta.get("chat_id"))
+    message_id = _as_message_id(meta.get("message_id"))
+    bot_name = meta.get("bot_name")
+    locale = str(meta.get("locale", "fa"))
+
+    renderer = get_renderer(str(bot_name)) if bot_name else None
+    if chat_id and bot_name and renderer and message_id is not None:
+        match = _PAGE_PROGRESS_RE.match(payload.task_report or "")
+        progress_text = (
+            text(
+                "messages.processing_progress",
+                locale=locale,
+                completed=match.group(1),
+                total=match.group(2),
+            )
+            if match
+            else text(
+                "messages.processing_progress_percent",
+                locale=locale,
+                progress=payload.task_progress,
+            )
+        )
+        try:
+            await renderer.edit_message(chat_id, message_id, progress_text)
+        except Exception:
+            logger.exception("Failed to notify task progress for %s", payload.uid)
+    elif chat_id and bot_name:
+        logger.error("No renderer registered for bot %s (task progress)", bot_name)
+
+    await pending_tasks.touch(payload.uid)
+
+
+async def _process_ocr_webhook(payload: TaskWebhookPayload) -> None:
+    await _deliver_result(payload, "document")
+
+
+async def _process_transcribe_webhook(payload: TaskWebhookPayload) -> None:
+    await _deliver_result(payload, "voice")
+
+
+@router.post("/ocr/webhook/")
+async def ocr_webhook(
+    payload: TaskWebhookPayload, background_tasks: BackgroundTasks
+) -> dict:
+    background_tasks.add_task(_deliver_result, payload, "document")
+    return {"status": "accepted"}
+
+
+@router.post("/transcribe/webhook/")
+async def transcribe_webhook(
+    payload: TaskWebhookPayload, background_tasks: BackgroundTasks
+) -> dict:
+    background_tasks.add_task(_deliver_result, payload, "voice")
+    return {"status": "accepted"}
+
+
+@router.post("/webpage/webhook/")
+async def webpage_webhook(
+    payload: TaskWebhookPayload, background_tasks: BackgroundTasks
+) -> dict:
+    background_tasks.add_task(_deliver_result, payload, "url")
+    return {"status": "accepted"}
+
+
+@router.post("/youtube/webhook/")
+async def youtube_webhook(
+    payload: TaskWebhookPayload, background_tasks: BackgroundTasks
+) -> dict:
+    background_tasks.add_task(_deliver_result, payload, "youtube")
+    return {"status": "accepted"}
+
+
+@router.post("/promptic/webhook/")
+async def promptic_webhook(
+    payload: TaskWebhookPayload, background_tasks: BackgroundTasks
+) -> dict:
+    background_tasks.add_task(_deliver_result, payload, "promptic")
+    return {"status": "accepted"}

@@ -1,0 +1,41 @@
+"""Dispatch supported raw documents to format-specific parsers."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from apps.bots.common.document_parsers import (
+    csv_parser,
+    docx_parser,
+    json_parser,
+    pptx_parser,
+    text,
+    xlsx_parser,
+)
+from apps.bots.common.document_parsers.errors import DocumentParseError
+
+SUPPORTED_EXTENSIONS: frozenset[str] = frozenset(
+    {"txt", "md", "markdown", "json", "csv", "docx", "pptx", "xlsx"}
+)
+
+_PARSERS: dict[str, Callable[[bytes], str]] = {
+    "txt": text.parse,
+    "md": text.parse,
+    "markdown": text.parse,
+    "json": json_parser.parse,
+    "csv": csv_parser.parse,
+    "docx": docx_parser.parse,
+    "pptx": pptx_parser.parse,
+    "xlsx": xlsx_parser.parse,
+}
+
+
+def parse_document(data: bytes, extension: str) -> str:
+    """Parse a supported document extension into Markdown."""
+    normalized = extension.lower()
+    try:
+        parser = _PARSERS[normalized]
+    except KeyError as exc:
+        msg = f"Unsupported document extension: {extension}"
+        raise DocumentParseError(msg) from exc
+    return parser(data)

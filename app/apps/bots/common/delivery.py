@@ -1,0 +1,499 @@
+"""Deliver AI results to users via platform renderers."""
+
+from __future__ import annotations
+
+import logging
+import re
+
+from apps.bots.common import keyboards as kb
+from apps.bots.common.delivery_types import DeliveryOutcome
+from apps.bots.common.renderer_registry import BotRenderer
+from utils.clients.media import MediaClient
+from utils.i18n import text
+from utils.markdown_html import markdown_to_telegram_html
+
+logger = logging.getLogger(__name__)
+
+TEXT_CHUNK_LIMIT = 4096
+FILE_THRESHOLD = 4096
+_UNSAFE_DISPLAY_NAME_RE = re.compile(r"[\\/\x00-\x1f\x7f]+")
+
+
+_MAX_AUTO_TITLE_WORDS = 3
+
+
+def _truncate_words(value: str, max_words: int) -> str:
+    """Keep only the first ``max_words`` whitespace-separated words."""
+    words = value.split()
+    return " ".join(words[:max_words])
+
+
+def resolve_result_base_name(
+    *, hint: str | None, content: str = "", fallback: str = "document"
+) -> str:
+    """
+    Single source of truth for naming a delivered result file.
+
+    Picks the best available base name, in order:
+    1. ``hint`` -- usually the user's own original filename. Used as-is,
+       never truncated (it's the user's own name, not one we picked).
+    2. A short title extracted from the content itself (its first
+       Markdown heading, or first non-empty line), capped at
+       ``_MAX_AUTO_TITLE_WORDS`` words -- covers results that never had a
+       real filename to begin with, e.g. content fetched from a URL (a
+       Google Drive transcription, a webpage): without this, those all
+       fell back to a meaningless "transcribe_<8 chars of a uid>" every
+       time. Capped because a heading or first line can run to a full
+       sentence, which makes a poor filename.
+    3. ``fallback``.
+
+    Every place that names a delivered file (the first delivery in
+    _deliver_as_file/_deliver_as_docx below, and the Convert-menu
+    handlers in callbacks/convert.py) should go through this -- pass
+    the result to ``_named_file``/``_markdown_file_name`` for the
+    extension.
+    """
+    if hint:
+        return hint
+    title = extract_document_title(content) if content else None
+    if title:
+        return _truncate_words(title, _MAX_AUTO_TITLE_WORDS)
+    return fallback
+
+
+def _result_name(
+    content_type: str, user_id: str | None, hint: str | None, content: str = ""
+) -> str:
+    name_map = {
+        "document": "ocr",
+        "voice": "transcribe",
+        "audio": "transcribe",
+        "video": "transcribe",
+        "url": "webpage",
+        "youtube": "youtube",
+        "promptic": "action",
+    }
+    prefix = name_map.get(content_type, content_type)
+    suffix = (user_id or "unknown")[:8]
+    fallback = f"{prefix}_{suffix}"
+    return resolve_result_base_name(hint=hint, content=content, fallback=fallback)
+
+
+def extract_document_title(content: str) -> str | None:
+    """Extract a usable title from Markdown content."""
+    if not content:
+        return None
+
+    first_plain_line: str | None = None
+    for line in content.splitlines():
+        stripped_line = line.strip()
+        if not stripped_line:
+            continue
+
+        if stripped_line.startswith("#"):
+            heading = stripped_line.lstrip("#").strip()
+            if heading and heading.strip("#*-").strip():
+                return heading
+
+        plain_line = re.sub(r"^[#*\-\s]+", "", stripped_line).rstrip()
+        if first_plain_line is None and plain_line:
+            first_plain_line = plain_line
+
+    return first_plain_line
+
+
+_KNOWN_FILE_EXTENSIONS = frozenset({
+    "aac",
+    "bin",
+    "doc",
+    "docx",
+    "flac",
+    "gif",
+    "jpeg",
+    "jpg",
+    "m4a",
+    "md",
+    "mp3",
+    "mp4",
+    "ogg",
+    "pdf",
+    "png",
+    "txt",
+    "wav",
+    "webp",
+})
+
+
+def _strip_real_extension(name: str) -> str:
+    """
+    Remove a trailing file extension only when it looks like one.
+
+    Titles may contain '.' (``درگاه. آخرین نسخه``); those must not be
+    treated as ``name.ext`` or the stem collapses to ``درگاه`` / ``pdf``.
+    """
+    stem, dot, ext = name.rpartition(".")
+    if (
+        not dot
+        or not ext
+        or not ext.isascii()
+        or not ext.isalnum()
+        or not (1 <= len(ext) <= 8)
+    ):
+        return name
+    return stem.rstrip(" .-") or name
+
+
+def _named_file(base_name: str, extension: str) -> str:
+    """Return a sanitized filename with the given extension."""
+    clean_name = _UNSAFE_DISPLAY_NAME_RE.sub("-", base_name).strip(" .-")
+    clean_name = clean_name[:180].rstrip(" .-") or "result"
+    if clean_name.lower().endswith(extension.lower()):
+        return clean_name
+    stem = _strip_real_extension(clean_name).strip(" .-") or "result"
+    # Leftover from corrupted hints like "..pdf" → "pdf"
+    if stem.lower() in _KNOWN_FILE_EXTENSIONS:
+        stem = "result"
+    return f"{stem}{extension}"
+
+
+def _markdown_file_name(base_name: str) -> str:
+    """Return one Markdown filename without duplicating its extension."""
+    return _named_file(base_name, ".md")
+
+
+async def _try_delete(
+    renderer: BotRenderer, chat_id: int | str, msg_id: int | str | None
+) -> None:
+    if msg_id is None:
+        return
+    try:
+        await renderer.delete_message(chat_id, msg_id)
+    except Exception:
+        logger.debug("Failed to delete message %s in chat %s", msg_id, chat_id)
+
+
+async def deliver_result(
+    renderer: BotRenderer,
+    *,
+    chat_id: int | str,
+    message_id: int | str,
+    result: str,
+    content_type: str,
+    user_id: str | None = None,
+    workspace_id: str | None = None,
+    locale: str = "fa",
+    file_name_hint: str | None = None,
+    include_actions: bool = True,
+    processing_message_id: int | str | None = None,
+    docx_url: str | None = None,
+    artifact_id: str | None = None,
+) -> DeliveryOutcome:
+    """
+    Send AI result — always as reply to the original user message.
+
+    - Result ≤ 4096 chars → send as text (chunked if needed)
+    - Result > 4096 chars  → upload as .md file and send as document
+    - If docx_url is provided, send DOCX file along with the result
+    - processing_message_id is deleted after successful delivery.
+    """
+    keyboard = kb.md_result_keyboard(content_type) if include_actions else None
+    render_markdown = getattr(type(renderer), "render_markdown", None)
+    rendered_result = (
+        render_markdown(result)
+        if callable(render_markdown)
+        else markdown_to_telegram_html(result)
+    )
+
+    if len(result) <= FILE_THRESHOLD and len(rendered_result) <= TEXT_CHUNK_LIMIT:
+        media_url: str | None = None
+        media_file_id: str | None = None
+        if include_actions and user_id:
+            try:
+                base_name = _result_name(
+                    content_type, user_id, file_name_hint, content=result
+                )
+                file_name = _markdown_file_name(base_name)
+                media_url, media_file_id = await MediaClient.upload_with_id(
+                    result.encode("utf-8"),
+                    file_name,
+                    user_id=user_id,
+                    workspace_id=workspace_id,
+                )
+            except Exception:
+                logger.exception("Failed to upload short MD result for viewer")
+
+        if keyboard:
+            sent = await renderer.send_inline_text(
+                chat_id,
+                rendered_result,
+                keyboard,
+                reply_to=message_id,
+            )
+        else:
+            sent = await renderer.send_text(
+                chat_id,
+                rendered_result,
+                reply_to=message_id,
+                reply_keyboard=None,
+            )
+        sent_id = getattr(sent, "id", None) or getattr(sent, "message_id", None)
+        await _try_delete(renderer, chat_id, processing_message_id)
+
+        return DeliveryOutcome(
+            message_id=sent_id,
+            media_url=media_url,
+            media_file_id=media_file_id,
+            current_format="md",
+            toolkit_artifact_id=artifact_id,
+        )
+
+    return await _deliver_as_file(
+        renderer,
+        chat_id=chat_id,
+        message_id=message_id,
+        result=result,
+        content_type=content_type,
+        user_id=user_id,
+        workspace_id=workspace_id,
+        locale=locale,
+        file_name_hint=file_name_hint,
+        include_actions=include_actions,
+        processing_message_id=processing_message_id,
+        docx_url=docx_url,
+        artifact_id=artifact_id,
+    )
+
+
+async def _deliver_as_file(
+    renderer: BotRenderer,
+    *,
+    chat_id: int | str,
+    message_id: int | str,
+    result: str,
+    content_type: str,
+    user_id: str | None,
+    workspace_id: str | None,
+    locale: str,
+    file_name_hint: str | None,
+    include_actions: bool,
+    processing_message_id: int | str | None,
+    docx_url: str | None,
+    artifact_id: str | None,
+) -> DeliveryOutcome:
+    base_name = _result_name(content_type, user_id, file_name_hint, content=result)
+    file_name = _markdown_file_name(base_name)
+    file_bytes = result.encode("utf-8")
+
+    media_url: str | None = None
+    media_file_id: str | None = None
+    try:
+        media_url, media_file_id = await MediaClient.upload_with_id(
+            file_bytes,
+            file_name,
+            user_id=user_id,
+            workspace_id=workspace_id,
+        )
+    except Exception:
+        logger.exception("Failed to upload MD result")
+
+    keyboard = (
+        kb.md_result_keyboard(content_type, media_url=media_url, docx_url=docx_url)
+        if include_actions
+        else None
+    )
+    try:
+        sent = await renderer.send_document(
+            chat_id=chat_id,
+            file_data=file_bytes,
+            file_name=file_name,
+            caption=text("messages.result_document_caption", locale=locale),
+            inline_keyboard=keyboard,
+            reply_to=message_id,
+        )
+    except Exception:
+        logger.exception("Failed to send result document")
+        return DeliveryOutcome()
+
+    await _try_delete(renderer, chat_id, processing_message_id)
+    sent_id = getattr(sent, "id", None) or getattr(sent, "message_id", None)
+    return DeliveryOutcome(
+        message_id=sent_id,
+        media_url=media_url,
+        media_file_id=media_file_id,
+        current_format="md",
+        docx_url=docx_url,
+        toolkit_artifact_id=artifact_id,
+    )
+
+
+async def deliver_docx_first_result(
+    renderer: BotRenderer,
+    *,
+    chat_id: int | str,
+    message_id: int | str,
+    result: str,
+    content_type: str,
+    user_id: str | None = None,
+    workspace_id: str | None = None,
+    locale: str = "fa",
+    file_name_hint: str | None = None,
+    include_actions: bool = True,
+    processing_message_id: int | str | None = None,
+    docx_title: str = "",
+    docx_url: str | None = None,
+    artifact_id: str | None = None,
+) -> DeliveryOutcome:
+    """
+    Deliver a result as a .docx file by default instead of Markdown text.
+
+    Used for the "minutes" action and for OCR (document_intelligence):
+    unlike every other action (which returns Markdown, with a
+    convert-to-Word button as an extra step), these should hand back a
+    ready-to-use Word document directly, with convert still available to
+    get the Markdown/other formats instead.
+
+    When ``docx_url`` is given (OCR's document_intelligence engine already
+    generates and uploads a real DOCX -- real tables, OMML formulas, from
+    its own AST), that file is downloaded and sent as-is instead of being
+    re-derived from ``result`` -- re-converting the flattened Markdown
+    would be strictly lower fidelity than the original. Without a
+    ``docx_url`` (e.g. "minutes"), ``result`` is converted fresh. Falls
+    back to the normal Markdown delivery if fetching/conversion fails, so
+    a toolkit hiccup never means the user gets nothing.
+    """
+    docx_bytes: bytes | None = None
+    if docx_url:
+        try:
+            import httpx
+
+            async with httpx.AsyncClient(timeout=60) as client:
+                resp = await client.get(docx_url)
+                resp.raise_for_status()
+                docx_bytes = resp.content
+        except Exception:
+            logger.exception(
+                "Failed to fetch pre-generated OCR DOCX, falling back to conversion"
+            )
+
+    if docx_bytes is None:
+        from utils.clients.toolkit import convert_markdown_to_docx
+
+        try:
+            docx_bytes = await convert_markdown_to_docx(result, title=docx_title)
+        except Exception:
+            logger.exception("DOCX conversion failed, falling back to Markdown")
+            return await deliver_result(
+                renderer,
+                chat_id=chat_id,
+                message_id=message_id,
+                result=result,
+                content_type=content_type,
+                user_id=user_id,
+                workspace_id=workspace_id,
+                locale=locale,
+                file_name_hint=file_name_hint,
+                include_actions=include_actions,
+                processing_message_id=processing_message_id,
+                artifact_id=artifact_id,
+            )
+
+    base_name = _result_name(content_type, user_id, file_name_hint, content=result)
+    # Regression: naive f"{base_name}.docx" concatenation only skipped
+    # appending when base_name already ended in ".docx" -- for any other
+    # original extension (e.g. a hint of "ai-olympiad.md") it left that
+    # extension in place and appended ".docx" on top, producing
+    # "ai-olympiad.md.docx". _named_file already solves this correctly
+    # (strips whatever extension is present, then appends the target one)
+    # and is exactly what the Convert-menu handlers use for the same
+    # problem -- reuse it here instead of a second, buggy implementation.
+    file_name = _named_file(base_name, ".docx")
+    keyboard = kb.md_result_keyboard(content_type) if include_actions else None
+
+    media_url: str | None = None
+    media_file_id: str | None = None
+    if include_actions and user_id:
+        try:
+            md_name = _markdown_file_name(base_name)
+            media_url, media_file_id = await MediaClient.upload_with_id(
+                result.encode("utf-8"),
+                md_name,
+                user_id=user_id,
+                workspace_id=workspace_id,
+            )
+        except Exception:
+            logger.exception("Failed to upload MD companion for docx-first viewer")
+
+    try:
+        sent = await renderer.send_document(
+            chat_id=chat_id,
+            file_data=docx_bytes,
+            file_name=file_name,
+            caption=text("messages.result_document_caption", locale=locale),
+            inline_keyboard=keyboard,
+            reply_to=message_id,
+        )
+    except Exception:
+        logger.exception("Failed to send minutes DOCX")
+        return DeliveryOutcome()
+
+    await _try_delete(renderer, chat_id, processing_message_id)
+
+    sent_id = getattr(sent, "id", None) or getattr(sent, "message_id", None)
+    return DeliveryOutcome(
+        message_id=sent_id,
+        media_url=media_url,
+        media_file_id=media_file_id,
+        current_format="docx",
+        docx_url=docx_url,
+        toolkit_artifact_id=artifact_id,
+    )
+
+
+async def deliver_md_result(
+    renderer: BotRenderer,
+    *,
+    chat_id: int | str,
+    message_id: int | str,
+    result: str,
+    content_type: str,
+    user_id: str | None = None,
+    workspace_id: str | None = None,
+    locale: str = "fa",
+    file_name_hint: str | None = None,
+    reply_to: int | str | None = None,
+    include_actions: bool = True,
+    processing_message_id: int | str | None = None,
+    docx_url: str | None = None,
+    artifact_id: str | None = None,
+) -> DeliveryOutcome:
+    """Legacy wrapper; delegates to deliver_result."""
+    return await deliver_result(
+        renderer,
+        chat_id=chat_id,
+        message_id=reply_to or message_id,
+        result=result,
+        content_type=content_type,
+        user_id=user_id,
+        workspace_id=workspace_id,
+        locale=locale,
+        file_name_hint=file_name_hint,
+        include_actions=include_actions,
+        processing_message_id=processing_message_id,
+        docx_url=docx_url,
+        artifact_id=artifact_id,
+    )
+
+
+def is_insufficient_credit_error(error_text: str) -> bool:
+    """Detect quota/credit errors from AI Toolkit."""
+    lowered = error_text.lower()
+    markers = (
+        "insufficient",
+        "quota",
+        "credit",
+        "not enough",
+        "موجودی",
+        "اعتبار",
+        "کافی نیست",
+    )
+    return any(marker in lowered for marker in markers)

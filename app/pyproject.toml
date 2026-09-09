@@ -1,0 +1,124 @@
+[project]
+name = "mirza-bot"
+version = "0.2.12"
+description = "Mirza Bot — multi-messenger AI bot gateway (Telegram/Bale) with OCR, transcription, chat, webpage extraction, and credit-based billing"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "aiocache>=0.12.3",
+    "fastapi>=0.139.0",
+    "fastapi-mongo-base[sentry]>=1.8.8",
+    "httpx>=0.28.1",
+    "python-dotenv>=1.2.2",
+    "pyyaml>=6.0.3",
+    "redis>=8.0.1",
+    "telegram-bale-bot[aiohttp]>=4.27.0",
+    "python-docx>=1.1.2",
+    "python-pptx>=1.0.2",
+    "openpyxl>=3.1.5",
+    "usso>=0.31.12",
+    "kurigram>=2.2.24",
+    "tgcrypto>=1.2.5",
+]
+
+[dependency-groups]
+dev = [
+    # "beanie<2",
+    "ipython>=9.15.0",
+    "mongomock-motor>=0.0.36",
+    "mypy>=2.2.0",
+    "pytest>=9.1.1",
+    "pytest-asyncio>=1.4.0",
+    "pytest-cov>=7.1.0",
+    "pytest-httpx>=0.36.2",
+    "pytest-timeout>=2.4.0",
+    "ruff>=0.15.20",
+    "ty>=0.0.57",
+    "types-aiofiles>=25.1.0.20260518",
+]
+
+[tool.ruff]
+line-length = 88         # Black's default line length
+target-version = "py313"
+fix = true
+# unsafe-fixes = true
+preview = true
+
+[tool.ruff.lint]
+select = [
+    "F",     # Pyflakes: critical errors and unused code
+    "E",     # Pyflakes: errors
+    "W",     # PEP8: formatting issues
+    "I",     # isort: import sorting
+    "UP",    # pyupgrade: modern syntax
+    "B",     # bugbear: potential bugs
+    "T",     # debugger / print statement checks
+    "C",     # complexity: complexity checking
+    "A",     # avoids shadowing Python built-ins
+    "ASYNC", # async/await syntax
+    "SIM",   # simplify: cleaner code
+    "PERF",  # performance optimizations
+    "TRY",   # better try/excepts
+    "N",     # naming conventions
+    "S",     # security checks
+    "ANN",   # type annotation checks
+    "T20",   # no print()
+    "C4",    # comprehension: better loops
+    "COM",   # enforces trailing commas where needed.
+    "EXE",   # executable: executable checking
+    "ISC",   # implicit string concatenation
+    "G",     # misuse of logging string interpolation
+    "D",     # docstrings: docstring checking
+    "ERA",   # remove commented code
+    "RUF",   # ruff-specific improvements
+]
+# Same baseline as before; names required by preview `rule-codes-in-selectors`.
+ignore = [
+    "raise-vanilla-args",
+    "missing-trailing-comma",
+    "function-call-in-default-argument",
+    "blank-line-after-function",
+    "incorrect-blank-line-before-class",
+    "new-line-after-last-paragraph",
+    "multi-line-summary-first-line",
+    "missing-blank-line-after-last-section",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = [
+    "undocumented-public-module",  # Test modules are named by behavior, not public API docs.
+    "undocumented-public-class",
+    "undocumented-public-method",
+    "undocumented-public-function",
+    "undocumented-public-package",
+    "undocumented-magic-method",
+    "undocumented-public-init",
+    "ANN",
+    "unused-async",
+    "indentation-with-invalid-multiple",
+    "line-too-long",
+    "logging-f-string",
+    "stdlib-module-shadowing",
+    "assert",
+    "hardcoded-password-string",  # Tests use fake tokens and API keys.
+    "hardcoded-password-func-arg",
+]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.mypy]
+python_version = "3.13"
+ignore_missing_imports = true
+check_untyped_defs = false
+disallow_untyped_defs = false
+exclude = ["(^|/)tests/", "htmlcov/", "\\.venv/"]
+
+[tool.ty.src]
+include = ["apps", "server", "utils"]
+exclude = ["tests", "htmlcov", ".venv"]
+
+[tool.pytest.ini_options]
+filterwarnings = [
+    "ignore:Accessing the 'model_fields' attribute on the instance is deprecated:DeprecationWarning:lazy_model\\.parser\\.new",
+]
