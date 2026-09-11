@@ -43,6 +43,8 @@ class Settings(config.Settings):
         "MEDIA_BASE_URL", "https://media.uln.me/api/media/v1"
     )
     ai_api_key: str | None = os.getenv("AI_API_KEY")
+    # Dedicated key for the append-only Mirza event API in AI Toolkit.
+    mirza_events_api_key: str | None = os.getenv("MIRZA_EVENTS_API_KEY")
     caption_classifier_model: str = os.getenv(
         "CAPTION_CLASSIFIER_MODEL", "deepseek/deepseek-v4-flash"
     )

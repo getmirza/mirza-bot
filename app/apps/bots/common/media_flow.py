@@ -189,6 +189,30 @@ def toolkit_task_meta(
     }
 
 
+async def _record_job_received(
+    *, task_uid: str, meta: dict, source_type: str
+) -> None:
+    """Emit a job-received event after the task has a durable provider id."""
+    from apps.ai.insights import emit_job_event
+
+    user_id = str(meta.get("user_id") or "")
+    if not user_id:
+        return
+    await emit_job_event(
+        "job_received",
+        job_id=task_uid,
+        user_id=user_id,
+        workspace_id=str(meta.get("workspace_id") or "") or None,
+        source_type=source_type,
+        channel=str(meta.get("platform") or "") or None,
+        attributes={
+            "has_instruction": bool(meta.get("user_prompt")),
+            "has_caption_metadata": bool(meta.get("caption_metadata")),
+            "audio_duration_seconds": meta.get("audio_duration_seconds"),
+        },
+    )
+
+
 def _audio_duration_meta(event: MessageEvent) -> dict[str, float]:
     """Copy messenger duration onto toolkit task meta when known."""
     file_ref = event.file
@@ -356,6 +380,9 @@ async def submit_youtube(
             user_id=user_id,
             meta_data=meta_data,
         )
+        await _record_job_received(
+            task_uid=task_uid, meta=meta_data, source_type="youtube"
+        )
     return task_uid
 
 
@@ -382,6 +409,9 @@ async def submit_webpage(
             task_type="webpage",
             user_id=user_id,
             meta_data=meta_data,
+        )
+        await _record_job_received(
+            task_uid=task_uid, meta=meta_data, source_type="webpage"
         )
     return task_uid
 
@@ -445,6 +475,9 @@ async def submit_file_bytes(
             user_id=user_id,
             meta_data=meta,
         )
+        await _record_job_received(
+            task_uid=task_uid, meta=meta, source_type=effective_type
+        )
     return task_uid
 
 
@@ -501,6 +534,11 @@ async def submit_url(
                 task_type=task_type,
                 user_id=user_id,
                 meta_data=meta,
+            )
+            await _record_job_received(
+                task_uid=task_uid,
+                meta=meta,
+                source_type="audio" if wants_transcribe else "document",
             )
         return task_uid
 

@@ -359,6 +359,23 @@ async def _store_completed_delivery(
             "media_file_id": delivery.media_file_id,
         },
     )
+    from apps.ai.insights import emit_job_event
+
+    task_uid = str(meta.get("task_uid") or "")
+    if task_uid:
+        await emit_job_event(
+            "job_delivered",
+            job_id=task_uid,
+            user_id=str(user_id),
+            workspace_id=workspace_id or None,
+            source_type=content_type,
+            channel=str(meta.get("platform") or "") or None,
+            attributes={
+                "format": delivery.current_format,
+                "has_docx": bool(delivery.docx_url),
+                "toolkit_artifact_id": toolkit_id,
+            },
+        )
 
 
 async def _deliver_completed_content(
@@ -552,6 +569,10 @@ async def _deliver_result(payload: TaskWebhookPayload, content_type: str) -> Non
         return
 
     meta = await _resolve_delivery_meta(payload)
+    # Provider payload metadata is intentionally ignored for routing. This
+    # derived id is safe to add after resolving the trusted pending record and
+    # lets the event stream correlate delivery with submission.
+    meta["task_uid"] = payload.uid
     _apply_provider_file_name(meta, payload, content_type)
     chat_id = _as_chat_id(meta.get("chat_id"))
     response_message_id = _as_message_id(meta.get("message_id"))
@@ -788,6 +809,22 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
     should_notify_admin = (
         not insufficient and bool(raw_error) and raw_error.strip() != generic_task_error
     )
+
+    if user_id:
+        from apps.ai.insights import emit_job_event
+
+        await emit_job_event(
+            "job_failed",
+            job_id=payload.uid,
+            user_id=str(user_id),
+            workspace_id=str(meta.get("workspace_id") or "") or None,
+            source_type=str(meta.get("content_type") or "unknown"),
+            channel=str(meta.get("platform") or "") or None,
+            attributes={
+                "reason": "insufficient_quota" if insufficient else "processing_error",
+                "provider_report_present": bool(raw_error),
+            },
+        )
 
     renderer = get_renderer(str(bot_name)) if bot_name else None
     if chat_id and bot_name and renderer and message_id is not None:

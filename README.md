@@ -75,6 +75,14 @@ docker compose up -d --build
 | `WEBHOOK_API_KEY` | Shared secret برای inbound webhookها (جدا از `AI_API_KEY`؛ fail-closed) |
 | `USSO_BASE_URL` | آدرس سرویس USSO |
 | `AI_TOOLKIT_BASE_URL` | آدرس ai-toolkit |
+| `MIRZA_EVENTS_API_KEY` | کلید مشترک event stream داخلی Mirza |
+
+### Observability
+
+برای هر job ورودی، تحویل‌شده یا شکست‌خورده، bot یک event کم‌حساسیت به AI Toolkit
+می‌فرستد. این رویدادها فقط شناسهٔ job، نوع ورودی، کانال، زمان و status را دارند؛
+متن، prompt، transcript و فایل را کپی نمی‌کنند. اگر endpoint analytics موقتاً در
+دسترس نباشد، job کاربر ادامه پیدا می‌کند.
 
 ---
 
