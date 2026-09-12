@@ -193,19 +193,31 @@ async def deliver_result(
     Send AI result — always as reply to the original user message.
 
     - Result ≤ 4096 chars → send as text (chunked if needed)
-    - Result > 4096 chars  → upload as .md file and send as document
+    - Result > 4096 chars  → upload as a document
+      (DOCX on Bale; Markdown elsewhere)
     - If docx_url is provided, send DOCX file along with the result
     - processing_message_id is deleted after successful delivery.
     """
+    render_markdown = getattr(type(renderer), "render_markdown", None)
+    rendered_result = (
+        render_markdown(result)
+        if callable(render_markdown)
+        else markdown_to_telegram_html(result)
+    )
+    needs_file_delivery = (
+        len(result) > FILE_THRESHOLD or len(rendered_result) > TEXT_CHUNK_LIMIT
+    )
     should_deliver_docx = (
         force_docx
         if force_docx is not None
-        else getattr(renderer, "platform", None) == "bale"
+        # Bale cannot use Markdown files comfortably, but short answers
+        # belong in the chat—not in a needless Word attachment.  Only swap
+        # the normal file fallback to DOCX.
+        else getattr(renderer, "platform", None) == "bale" and needs_file_delivery
     )
     if should_deliver_docx:
-        # Bale does not provide a useful Markdown-reading experience. A Word
-        # document is therefore the default delivery contract, not an extra
-        # conversion button the user has to discover.
+        # Bale does not provide a useful Markdown-reading experience, so its
+        # default *file* delivery is Word rather than Markdown.
         return await deliver_docx_first_result(
             renderer,
             chat_id=chat_id,
@@ -224,13 +236,6 @@ async def deliver_result(
         )
 
     keyboard = kb.md_result_keyboard(content_type) if include_actions else None
-    render_markdown = getattr(type(renderer), "render_markdown", None)
-    rendered_result = (
-        render_markdown(result)
-        if callable(render_markdown)
-        else markdown_to_telegram_html(result)
-    )
-
     if len(result) <= FILE_THRESHOLD and len(rendered_result) <= TEXT_CHUNK_LIMIT:
         media_url: str | None = None
         media_file_id: str | None = None
