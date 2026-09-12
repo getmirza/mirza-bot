@@ -368,12 +368,20 @@ async def _store_completed_delivery(
             job_id=task_uid,
             user_id=str(user_id),
             workspace_id=workspace_id or None,
-            source_type=content_type,
+            source_type=str(meta.get("source_type") or content_type),
             channel=str(meta.get("platform") or "") or None,
+            phone_number=str(meta.get("phone_number") or "") or None,
+            telegram_user_id=str(meta.get("telegram_user_id") or "") or None,
+            workspace_name=str(meta.get("workspace_name") or "") or None,
             attributes={
                 "format": delivery.current_format,
                 "has_docx": bool(delivery.docx_url),
                 "toolkit_artifact_id": toolkit_id,
+                "prompt_title": (
+                    str(meta.get("action_name"))
+                    if meta.get("action_name")
+                    else "custom_instruction" if meta.get("user_prompt") else None
+                ),
             },
         )
 
@@ -818,11 +826,21 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
             job_id=payload.uid,
             user_id=str(user_id),
             workspace_id=str(meta.get("workspace_id") or "") or None,
-            source_type=str(meta.get("content_type") or "unknown"),
+            source_type=str(
+                meta.get("source_type") or meta.get("content_type") or "unknown"
+            ),
             channel=str(meta.get("platform") or "") or None,
+            phone_number=str(meta.get("phone_number") or "") or None,
+            telegram_user_id=str(meta.get("telegram_user_id") or "") or None,
+            workspace_name=str(meta.get("workspace_name") or "") or None,
             attributes={
                 "reason": "insufficient_quota" if insufficient else "processing_error",
                 "provider_report_present": bool(raw_error),
+                "prompt_title": (
+                    str(meta.get("action_name"))
+                    if meta.get("action_name")
+                    else "custom_instruction" if meta.get("user_prompt") else None
+                ),
             },
         )
 

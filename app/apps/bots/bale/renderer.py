@@ -84,6 +84,8 @@ def _bale_safe_html(text_value: str) -> str:
 class BaleEventRenderer:
     """Send and edit Bale messages through AsyncTeleBot."""
 
+    platform = "bale"
+
     def __init__(self, bot: BaleBot) -> None:
         """Bind the renderer to a running Bale bot client."""
         self.bot = bot
@@ -230,20 +232,19 @@ class BaleEventRenderer:
             try:
                 async with httpx.AsyncClient(
                     timeout=BALE_FILE_DOWNLOAD_TIMEOUT
-                ) as client:
-                    async with client.stream("GET", url) as resp:
-                        resp.raise_for_status()
-                        chunks: list[bytes] = []
-                        async for chunk in resp.aiter_bytes():
-                            chunks.append(chunk)
-                        data = b"".join(chunks)
-                        expected = resp.headers.get("content-length")
-                        if expected and len(data) < int(expected):
-                            raise httpx.RemoteProtocolError(
-                                f"incomplete bale download: got {len(data)} "
-                                f"of {expected} bytes"
-                            )
-                        return data
+                ) as client, client.stream("GET", url) as resp:
+                    resp.raise_for_status()
+                    chunks: list[bytes] = []
+                    async for chunk in resp.aiter_bytes():
+                        chunks.append(chunk)
+                    data = b"".join(chunks)
+                    expected = resp.headers.get("content-length")
+                    if expected and len(data) < int(expected):
+                        raise httpx.RemoteProtocolError(
+                            f"incomplete bale download: got {len(data)} "
+                            f"of {expected} bytes"
+                        )
+                    return data
             except (httpx.RemoteProtocolError, httpx.TransportError) as exc:
                 last_error = exc
                 logger.warning(

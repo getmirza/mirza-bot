@@ -22,6 +22,9 @@ async def emit_job_event(
     workspace_id: str | None,
     source_type: str,
     channel: str | None = None,
+    phone_number: str | None = None,
+    telegram_user_id: str | None = None,
+    workspace_name: str | None = None,
     attributes: dict[str, str | int | float | bool | None] | None = None,
 ) -> None:
     """Record job lifecycle metadata without delaying the user-facing flow."""
@@ -35,6 +38,9 @@ async def emit_job_event(
         # workspace as the tenant scope. This mirrors the current bot routing.
         "tenant_id": workspace_id or user_id,
         "workspace_id": workspace_id,
+        "phone_number": phone_number,
+        "telegram_user_id": telegram_user_id,
+        "workspace_name": workspace_name,
         "job_id": job_id,
         "source_type": source_type,
         "channel": channel,

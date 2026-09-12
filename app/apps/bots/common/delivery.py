@@ -187,6 +187,7 @@ async def deliver_result(
     processing_message_id: int | str | None = None,
     docx_url: str | None = None,
     artifact_id: str | None = None,
+    force_docx: bool | None = None,
 ) -> DeliveryOutcome:
     """
     Send AI result — always as reply to the original user message.
@@ -196,6 +197,32 @@ async def deliver_result(
     - If docx_url is provided, send DOCX file along with the result
     - processing_message_id is deleted after successful delivery.
     """
+    should_deliver_docx = (
+        force_docx
+        if force_docx is not None
+        else getattr(renderer, "platform", None) == "bale"
+    )
+    if should_deliver_docx:
+        # Bale does not provide a useful Markdown-reading experience. A Word
+        # document is therefore the default delivery contract, not an extra
+        # conversion button the user has to discover.
+        return await deliver_docx_first_result(
+            renderer,
+            chat_id=chat_id,
+            message_id=message_id,
+            result=result,
+            content_type=content_type,
+            user_id=user_id,
+            workspace_id=workspace_id,
+            locale=locale,
+            file_name_hint=file_name_hint,
+            include_actions=include_actions,
+            processing_message_id=processing_message_id,
+            docx_url=docx_url,
+            artifact_id=artifact_id,
+            fallback_to_markdown=True,
+        )
+
     keyboard = kb.md_result_keyboard(content_type) if include_actions else None
     render_markdown = getattr(type(renderer), "render_markdown", None)
     rendered_result = (
@@ -342,6 +369,7 @@ async def deliver_docx_first_result(
     docx_title: str = "",
     docx_url: str | None = None,
     artifact_id: str | None = None,
+    fallback_to_markdown: bool = True,
 ) -> DeliveryOutcome:
     """
     Deliver a result as a .docx file by default instead of Markdown text.
@@ -395,6 +423,7 @@ async def deliver_docx_first_result(
                 include_actions=include_actions,
                 processing_message_id=processing_message_id,
                 artifact_id=artifact_id,
+                force_docx=not fallback_to_markdown,
             )
 
     base_name = _result_name(content_type, user_id, file_name_hint, content=result)

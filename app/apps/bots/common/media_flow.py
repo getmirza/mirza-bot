@@ -179,6 +179,9 @@ def toolkit_task_meta(
         "workspace_id": workspace_id,
         "locale": locale,
         "platform_user_id": str(event.sender.id) if event.sender else None,
+        "phone_number": event.metadata.get("insight_phone_number"),
+        "telegram_user_id": event.metadata.get("insight_telegram_user_id"),
+        "workspace_name": event.metadata.get("insight_workspace_name"),
         "file_name_hint": file_name_hint,
         "user_prompt": user_prompt,
         "caption_metadata": caption_metadata,
@@ -187,6 +190,25 @@ def toolkit_task_meta(
         ),
         **_audio_duration_meta(event),
     }
+
+
+def detailed_source_type(
+    content_type: str,
+    *,
+    file_name: str | None = None,
+    mime_type: str | None = None,
+) -> str:
+    """Describe a source in operations language, not a generic upload bucket."""
+    if content_type in {"youtube", "webpage"}:
+        return content_type
+    extension = ""
+    if file_name and "." in file_name:
+        extension = file_name.rsplit(".", 1)[-1].lower().strip()
+    if extension:
+        return extension
+    if mime_type:
+        return mime_type.lower()
+    return content_type
 
 
 async def _record_job_received(
@@ -203,12 +225,20 @@ async def _record_job_received(
         job_id=task_uid,
         user_id=user_id,
         workspace_id=str(meta.get("workspace_id") or "") or None,
-        source_type=source_type,
+        source_type=str(meta.get("source_type") or source_type),
         channel=str(meta.get("platform") or "") or None,
+        phone_number=str(meta.get("phone_number") or "") or None,
+        telegram_user_id=str(meta.get("telegram_user_id") or "") or None,
+        workspace_name=str(meta.get("workspace_name") or "") or None,
         attributes={
             "has_instruction": bool(meta.get("user_prompt")),
             "has_caption_metadata": bool(meta.get("caption_metadata")),
             "audio_duration_seconds": meta.get("audio_duration_seconds"),
+            "prompt_title": (
+                str(meta.get("action_name"))
+                if meta.get("action_name")
+                else "custom_instruction" if meta.get("user_prompt") else None
+            ),
         },
     )
 
@@ -454,6 +484,11 @@ async def submit_file_bytes(
         user_prompt=user_prompt,
         caption_metadata=caption_metadata,
     )
+    meta["source_type"] = detailed_source_type(
+        effective_type,
+        file_name=file_name,
+        mime_type=mime,
+    )
     file_url = await upload_bytes(
         file_bytes, upload_name, user_id=user_id, workspace_id=workspace_id
     )
@@ -508,6 +543,7 @@ async def submit_url(
     kind = classify_url(url)
 
     if kind == LinkKind.youtube:
+        meta["source_type"] = "youtube"
         return await submit_youtube(url, user_id, meta, workspace_id)
 
     if kind in (LinkKind.file, LinkKind.gdrive):
@@ -526,6 +562,10 @@ async def submit_url(
         else:
             task_uid = await submit_ocr_url(url, user_id, meta, workspace_id)
             task_type = "ocr"
+        meta["source_type"] = detailed_source_type(
+            "audio" if wants_transcribe else "document",
+            file_name=url.rsplit("/", 1)[-1].split("?", 1)[0],
+        )
         if task_uid:
             from apps.ai.pending_tasks import add as add_pending_task
 
@@ -543,6 +583,7 @@ async def submit_url(
         return task_uid
 
     if kind == LinkKind.webpage:
+        meta["source_type"] = "webpage"
         return await submit_webpage(url, user_id, meta, workspace_id)
 
     logger.warning("submit_url called for unsupported kind %s: %s", kind, url)

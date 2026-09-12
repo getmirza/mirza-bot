@@ -101,6 +101,8 @@ def _kurigram_markup(
 class KurigramEventRenderer:
     """Renderer adapter for normalized handlers running on Kurigram."""
 
+    platform = "telegram"
+
     def __init__(self, client: Client, bot_name: str = "") -> None:
         """Bind the renderer to a Kurigram client."""
         self.client = client

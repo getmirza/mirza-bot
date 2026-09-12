@@ -49,6 +49,28 @@ from utils.version import app_version
 logger = logging.getLogger(__name__)
 
 
+def _attach_insight_identity(
+    event: MessageEvent,
+    *,
+    bot_user: BotUser,
+    usso_uid: str,
+    workspace_id: str | None,
+) -> None:
+    """Attach the readable identity snapshot used by the internal event stream."""
+    workspace_name = (bot_user.known_workspaces or {}).get(workspace_id or "")
+    if not workspace_name and workspace_id in {None, usso_uid}:
+        workspace_name = "شخصی"
+    event.metadata.update({
+        "insight_phone_number": bot_user.phone_number,
+        "insight_telegram_user_id": (
+            str(event.sender.id)
+            if event.platform == "telegram" and event.sender is not None
+            else None
+        ),
+        "insight_workspace_name": workspace_name,
+    })
+
+
 async def _accept_invite_and_notify(
     event: MessageEvent,
     ctx: BotRuntimeContext,
@@ -497,6 +519,12 @@ async def handle_message_event(
             return
         usso_uid, bot_user = verified
         workspace_id = getattr(bot_user, "telegram_workspace_id", None)
+        _attach_insight_identity(
+            event,
+            bot_user=bot_user,
+            usso_uid=usso_uid,
+            workspace_id=workspace_id,
+        )
 
         menu_action = resolve_menu_action(text_value)
         if menu_action and await handle_menu_action(

@@ -80,9 +80,10 @@ docker compose up -d --build
 ### Observability
 
 برای هر job ورودی، تحویل‌شده یا شکست‌خورده، bot یک event کم‌حساسیت به AI Toolkit
-می‌فرستد. این رویدادها فقط شناسهٔ job، نوع ورودی، کانال، زمان و status را دارند؛
-متن، prompt، transcript و فایل را کپی نمی‌کنند. اگر endpoint analytics موقتاً در
-دسترس نباشد، job کاربر ادامه پیدا می‌کند.
+می‌فرستد. این رویدادها نوع دقیق منبع (مثلاً `pdf` یا `mp3`)، عنوان/برچسب prompt،
+status، شمارهٔ verified، Telegram ID در صورت وجود و نام workspace را دارند؛ متن،
+transcript و فایل را کپی نمی‌کنند. اگر endpoint analytics موقتاً در دسترس نباشد،
+job کاربر ادامه پیدا می‌کند.
 
 ---
 
