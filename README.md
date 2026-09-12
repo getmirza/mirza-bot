@@ -86,6 +86,14 @@ status، شمارهٔ verified، Telegram ID در صورت وجود و نام wo
 کپی نمی‌شوند. اگر endpoint analytics موقتاً در دسترس نباشد، job کاربر ادامه پیدا
 می‌کند.
 
+### ثبت هویت پیام‌رسان
+
+`POST /users` در USSO فقط یک identifier اولیه می‌گیرد. در onboarding، bot پس از
+پیداکردن/ساختن کاربر، شمارهٔ تأییدشده و `telegram_id` یا `bale_id` را با
+`POST /users/{uid}/identifiers` reconcile می‌کند. این identifierها بخشی از مدل
+هویتی USSO هستند، نه `meta_data`؛ بنابراین queryable و قابل استفاده در سرویس‌های
+دیگر باقی می‌مانند.
+
 ---
 
 ## پروژه‌های وابسته

@@ -46,9 +46,10 @@ async def _sync_usso_user(
     """
     Best-effort sync to USSO. Returns the USSO uid, or "" if unavailable.
 
-    First tries to find an existing USSO user by phone number (so that a user
-    who already onboarded on another platform gets their Telegram linked to
-    the same account). Falls back to looking up or creating by platform identifier.
+    First finds an existing USSO user by phone number so onboarding through a
+    second messenger joins the same account. Every successful path then
+    reconciles *both* the verified phone and the messenger identifier through
+    USSO's first-class identifier API.
     """
     identifier_type = usso_identifier_type_for_platform(platform)
     try:
@@ -57,32 +58,22 @@ async def _sync_usso_user(
             existing = await usso.get_user_by_identifier("phone", normalized_phone)
             if existing:
                 usso_uid = str(existing.uid)
-                try:
-                    await usso.link_identifier(usso_uid, identifier_type, messenger_id)
-                except Exception:
-                    logger.exception(
-                        "Failed to link %s for user %s",
-                        identifier_type,
-                        usso_uid,
-                    )
-                return usso_uid
-
-            if referrer_code:
-                usso_user = await usso.get_or_create_user_by_identifier(
-                    identifier_type,
-                    messenger_id,
-                    referrer_code=referrer_code,
-                )
             else:
-                usso_user = await usso.get_or_create_user_by_identifier(
-                    identifier_type,
-                    messenger_id,
-                )
-            usso_uid = str(usso_user.uid)
-            try:
-                await usso.link_identifier(usso_uid, "phone", normalized_phone)
-            except Exception:
-                logger.exception("Failed to link phone for user %s", usso_uid)
+                if referrer_code:
+                    usso_user = await usso.get_or_create_user_by_identifier(
+                        identifier_type,
+                        messenger_id,
+                        referrer_code=referrer_code,
+                    )
+                else:
+                    usso_user = await usso.get_or_create_user_by_identifier(
+                        identifier_type,
+                        messenger_id,
+                    )
+                usso_uid = str(usso_user.uid)
+
+            await usso.ensure_identifier(usso_uid, identifier_type, messenger_id)
+            await usso.ensure_identifier(usso_uid, "phone", normalized_phone)
             return usso_uid
     except Exception:
         logger.warning(
@@ -141,7 +132,7 @@ async def get_or_create_bot_user_from_contact(
 
     bot_user = models.BotUser(
         user_id=usso_uid or messenger_id,
-        telegram_user_id=messenger_id,
+        telegram_user_id=messenger_id if event.platform == "telegram" else "",
         platform_user_id=messenger_id,
         usso_user_id=usso_uid,
         usso_synced=synced,

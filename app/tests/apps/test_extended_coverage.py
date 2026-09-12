@@ -211,7 +211,7 @@ async def test_onboarding_create_bot_user_from_contact() -> None:
         mock_client = AsyncMock()
         mock_client.get_user_by_identifier = AsyncMock(return_value=None)
         mock_client.get_or_create_user_by_identifier = AsyncMock(return_value=mock_user)
-        mock_client.link_identifier = AsyncMock()
+        mock_client.ensure_identifier = AsyncMock()
         mock_ctx.return_value.__aenter__.return_value = mock_client
         bot_user, is_new = await onboarding.get_or_create_bot_user_from_contact(
             event, "+989121234567"
@@ -220,6 +220,7 @@ async def test_onboarding_create_bot_user_from_contact() -> None:
     assert bot_user.phone_verified
     assert bot_user.usso_user_id == "usso-555"
     assert bot_user.usso_synced is True
+    assert mock_client.ensure_identifier.await_count == 2
 
 
 @pytest.mark.asyncio

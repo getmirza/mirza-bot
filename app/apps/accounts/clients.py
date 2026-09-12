@@ -6,6 +6,7 @@ import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
+import httpx
 from usso.client import AsyncUssoClient as OfficialAsyncUssoClient
 from usso.schemas import UserResponse
 
@@ -89,6 +90,50 @@ class UssoAccountsClient:
             json={"type": identifier_type, "identifier": identifier},
         )
         resp.raise_for_status()
+
+    async def list_identifiers(self, user_uid: str) -> list[dict]:
+        """Return a user's durable USSO identifiers for reconciliation."""
+        resp = await self._client.get(
+            f"/api/sso/v1/users/{user_uid}/identifiers",
+            params={"offset": 0, "limit": 100},
+            timeout=20,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        return payload.get("items", []) if isinstance(payload, dict) else []
+
+    async def ensure_identifier(
+        self,
+        user_uid: str,
+        identifier_type: str,
+        identifier: str,
+    ) -> None:
+        """
+        Attach an identifier, accepting an already-linked exact match only.
+
+        The user-create endpoint accepts one primary identifier. Messenger and
+        phone identities must therefore be reconciled through the dedicated
+        identifier endpoint. A 409 is safe only when the existing identifier
+        belongs to this user with the same type and value.
+        """
+        try:
+            await self.link_identifier(user_uid, identifier_type, identifier)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 409:
+                raise
+        else:
+            return
+
+        identifiers = await self.list_identifiers(user_uid)
+        if any(
+            item.get("type") == identifier_type
+            and item.get("identifier") == identifier
+            for item in identifiers
+        ):
+            return
+        raise RuntimeError(
+            f"Identifier conflict for {identifier_type}={identifier} on user {user_uid}"
+        )
 
     async def create_team_workspace(self, name: str) -> dict:
         """

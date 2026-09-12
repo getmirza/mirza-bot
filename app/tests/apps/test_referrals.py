@@ -211,7 +211,7 @@ async def test_new_onboarding_threads_referrer_code() -> None:
     usso = AsyncMock()
     usso.get_user_by_identifier = AsyncMock(return_value=None)
     usso.get_or_create_user_by_identifier = AsyncMock(return_value=usso_user)
-    usso.link_identifier = AsyncMock()
+    usso.ensure_identifier = AsyncMock()
     client_cm = AsyncMock()
     client_cm.__aenter__.return_value = usso
     client_cm.__aexit__.return_value = False
@@ -250,7 +250,7 @@ async def test_existing_onboarding_does_not_thread_referrer_code() -> None:
     usso.get_or_create_user_by_identifier = AsyncMock(
         return_value=SimpleNamespace(uid="existing-usso")
     )
-    usso.link_identifier = AsyncMock()
+    usso.ensure_identifier = AsyncMock()
     client_cm = AsyncMock()
     client_cm.__aenter__.return_value = usso
     client_cm.__aexit__.return_value = False

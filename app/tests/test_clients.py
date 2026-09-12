@@ -119,6 +119,41 @@ class TestUssoClient:
         })
 
     @pytest.mark.asyncio
+    async def test_ensure_identifier_accepts_only_exact_existing_identifier(
+        self,
+    ) -> None:
+        official = AsyncMock()
+        conflict = _mock_response(status_code=409)
+        listed = _mock_response(
+            json_data={
+                "items": [{"type": "telegram_id", "identifier": "456"}],
+            }
+        )
+        official.post = AsyncMock(return_value=conflict)
+        official.get = AsyncMock(return_value=listed)
+        client = UssoAccountsClient(official)
+
+        await client.ensure_identifier("user-1", "telegram_id", "456")
+
+        official.get.assert_awaited_once_with(
+            "/api/sso/v1/users/user-1/identifiers",
+            params={"offset": 0, "limit": 100},
+            timeout=20,
+        )
+
+    @pytest.mark.asyncio
+    async def test_ensure_identifier_rejects_conflict_on_another_user(self) -> None:
+        official = AsyncMock()
+        conflict = _mock_response(status_code=409)
+        listed = _mock_response(json_data={"items": []})
+        official.post = AsyncMock(return_value=conflict)
+        official.get = AsyncMock(return_value=listed)
+        client = UssoAccountsClient(official)
+
+        with pytest.raises(RuntimeError, match="Identifier conflict"):
+            await client.ensure_identifier("user-1", "telegram_id", "456")
+
+    @pytest.mark.asyncio
     async def test_get_my_referral_code_returns_code(self) -> None:
         official = AsyncMock()
         resp = _mock_response(
