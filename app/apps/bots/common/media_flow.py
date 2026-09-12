@@ -215,7 +215,7 @@ async def _record_job_received(
     *, task_uid: str, meta: dict, source_type: str
 ) -> None:
     """Emit a job-received event after the task has a durable provider id."""
-    from apps.ai.insights import emit_job_event
+    from apps.ai.insights import emit_job_event, prompt_title
 
     user_id = str(meta.get("user_id") or "")
     if not user_id:
@@ -234,10 +234,9 @@ async def _record_job_received(
             "has_instruction": bool(meta.get("user_prompt")),
             "has_caption_metadata": bool(meta.get("caption_metadata")),
             "audio_duration_seconds": meta.get("audio_duration_seconds"),
-            "prompt_title": (
-                str(meta.get("action_name"))
-                if meta.get("action_name")
-                else "custom_instruction" if meta.get("user_prompt") else None
+            "prompt_title": prompt_title(
+                action_name=meta.get("action_name"),
+                user_prompt=meta.get("user_prompt"),
             ),
         },
     )

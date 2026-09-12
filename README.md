@@ -81,9 +81,10 @@ docker compose up -d --build
 
 برای هر job ورودی، تحویل‌شده یا شکست‌خورده، bot یک event کم‌حساسیت به AI Toolkit
 می‌فرستد. این رویدادها نوع دقیق منبع (مثلاً `pdf` یا `mp3`)، عنوان/برچسب prompt،
-status، شمارهٔ verified، Telegram ID در صورت وجود و نام workspace را دارند؛ متن،
-transcript و فایل را کپی نمی‌کنند. اگر endpoint analytics موقتاً در دسترس نباشد،
-job کاربر ادامه پیدا می‌کند.
+status، شمارهٔ verified، Telegram ID در صورت وجود و نام workspace را دارند. برای
+دستور آزاد، عنوان فقط نخستین خطِ فشرده‌شده تا ۱۲۰ کاراکتر است؛ transcript و فایل
+کپی نمی‌شوند. اگر endpoint analytics موقتاً در دسترس نباشد، job کاربر ادامه پیدا
+می‌کند.
 
 ---
 

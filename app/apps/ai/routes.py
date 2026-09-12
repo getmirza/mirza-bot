@@ -359,7 +359,7 @@ async def _store_completed_delivery(
             "media_file_id": delivery.media_file_id,
         },
     )
-    from apps.ai.insights import emit_job_event
+    from apps.ai.insights import emit_job_event, prompt_title
 
     task_uid = str(meta.get("task_uid") or "")
     if task_uid:
@@ -377,10 +377,9 @@ async def _store_completed_delivery(
                 "format": delivery.current_format,
                 "has_docx": bool(delivery.docx_url),
                 "toolkit_artifact_id": toolkit_id,
-                "prompt_title": (
-                    str(meta.get("action_name"))
-                    if meta.get("action_name")
-                    else "custom_instruction" if meta.get("user_prompt") else None
+                "prompt_title": prompt_title(
+                    action_name=meta.get("action_name"),
+                    user_prompt=meta.get("user_prompt"),
                 ),
             },
         )
@@ -819,7 +818,7 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
     )
 
     if user_id:
-        from apps.ai.insights import emit_job_event
+        from apps.ai.insights import emit_job_event, prompt_title
 
         await emit_job_event(
             "job_failed",
@@ -836,10 +835,9 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
             attributes={
                 "reason": "insufficient_quota" if insufficient else "processing_error",
                 "provider_report_present": bool(raw_error),
-                "prompt_title": (
-                    str(meta.get("action_name"))
-                    if meta.get("action_name")
-                    else "custom_instruction" if meta.get("user_prompt") else None
+                "prompt_title": prompt_title(
+                    action_name=meta.get("action_name"),
+                    user_prompt=meta.get("user_prompt"),
                 ),
             },
         )

@@ -14,6 +14,21 @@ logger = logging.getLogger(__name__)
 JobEventType = Literal["job_received", "job_delivered", "job_failed"]
 
 
+def prompt_title(
+    *, action_name: object | None, user_prompt: object | None
+) -> str | None:
+    """Return a compact, inspectable prompt label without storing its full body."""
+    if action_name:
+        return str(action_name)
+    if not isinstance(user_prompt, str):
+        return None
+    first_line = next(
+        (" ".join(line.split()) for line in user_prompt.splitlines() if line.strip()),
+        "",
+    )
+    return first_line[:120] or None
+
+
 async def emit_job_event(
     event_type: JobEventType,
     *,
