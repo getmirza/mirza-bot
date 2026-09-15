@@ -34,6 +34,28 @@ class TestLinkRouter:
     def test_classify_file(self) -> None:
         assert link_router.classify_url("https://x.com/doc.pdf") == LinkKind.file
 
+    def test_classify_x_video(self) -> None:
+        assert (
+            link_router.classify_url("https://x.com/example/status/123456789")
+            == LinkKind.x_video
+        )
+
+    def test_classify_instagram_video(self) -> None:
+        assert (
+            link_router.classify_url("https://www.instagram.com/reel/ABC123/")
+            == LinkKind.social_video
+        )
+
+    def test_classify_instagram_post_as_social_video(self) -> None:
+        assert (
+            link_router.classify_url("https://instagram.com/p/ABC123")
+            == LinkKind.social_video
+        )
+        assert (
+            link_router.classify_url("https://twitter.com/example/status/123456789")
+            == LinkKind.x_video
+        )
+
     def test_classify_webpage(self) -> None:
         assert (
             link_router.classify_url("https://example.com/article") == LinkKind.webpage

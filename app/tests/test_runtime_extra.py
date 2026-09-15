@@ -18,6 +18,7 @@ from apps.bots.common.events import FileRef, MessageEvent, Sender
 from apps.bots.common.keyboards import InlineButton, InlineKeyboard
 from apps.bots.runtime import poller, registry
 from apps.bots.runtime.handlers import BotHandler
+from apps.bots.telegram.gateway import KurigramGateway
 from server.config import Settings
 
 
@@ -114,6 +115,32 @@ async def test_supervise_telegram_gateway_restarts_then_gives_up() -> None:
 
     assert build_gateway.call_count == 2
     exit_.assert_called_once_with(1)
+
+
+@pytest.mark.asyncio
+async def test_kurigram_start_times_out_and_stops_when_client_never_starts() -> None:
+    gateway = KurigramGateway("tg_bot", 123, "hash", "token")
+    client = MagicMock()
+    ready = asyncio.get_running_loop().create_future()
+    ready.set_result(None)
+    client.start = MagicMock(return_value=ready)
+    client.stop = AsyncMock()
+    client.get_me = AsyncMock(side_effect=TimeoutError)
+
+    with (
+        patch("apps.bots.telegram.gateway.Client", return_value=client),
+        patch(
+            "apps.bots.telegram.gateway.asyncio.wait_for",
+            side_effect=TimeoutError,
+        ) as wait_for,
+        patch("sentry_sdk.capture_exception") as capture_exception,
+        pytest.raises(TimeoutError),
+    ):
+        await gateway.start()
+
+    wait_for.assert_awaited_once()
+    client.stop.assert_awaited_once()
+    capture_exception.assert_called_once_with()
 
 
 @pytest.mark.asyncio

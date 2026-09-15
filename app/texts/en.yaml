@@ -102,6 +102,7 @@ messages:
   context_limit_exceeded: "This conversation or document is too long for the model. Send a shorter message, reply to a shorter chain, or use a smaller document."
   file_processing_error: "An error occurred while processing the file."
   youtube_link_error: "The YouTube link is invalid or its video ID could not be found."
+  x_video_link_error: "I could not download the video from this X link. Please check that it is public."
   link_import_error: "I could not access this link. Please check that it is public."
   result_ready_full: "The result is ready. Use the button below to view the full version:"
   result_document_caption: "📄 Result file"

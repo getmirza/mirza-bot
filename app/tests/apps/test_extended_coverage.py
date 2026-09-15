@@ -271,6 +271,28 @@ async def test_media_flow_submit_url_webpage_uses_toolkit() -> None:
 
 
 @pytest.mark.asyncio
+async def test_media_flow_submit_url_x_video_uses_soniox_path() -> None:
+    event = MessageEvent(chat_id=1, message_id=2, sender=Sender(id=3))
+    with (
+        patch(
+            "apps.bots.common.media_flow.submit_transcribe_url",
+            AsyncMock(return_value="x-1"),
+        ) as submit_mock,
+        patch("apps.ai.pending_tasks.add", AsyncMock()) as add_pending,
+    ):
+        uid = await media_flow.submit_url(
+            event=event,
+            bot_name="bot",
+            url="https://x.com/example/status/123456789?ref=share",
+            response_message_id=2,
+            user_id="u1",
+        )
+    assert uid == "x-1"
+    submit_mock.assert_awaited_once()
+    add_pending.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_media_flow_submit_url_gdrive_routes_to_ocr() -> None:
     event = MessageEvent(chat_id=1, message_id=2, sender=Sender(id=3))
     with (

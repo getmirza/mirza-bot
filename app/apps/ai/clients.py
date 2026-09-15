@@ -1,7 +1,7 @@
 """
 AI Toolkit HTTP clients.
 
-Verified against live OpenAPI at https://toolkit.uln.me/api/ai/v1/openapi.json
+Verified against live OpenAPI at https://getmirza.ir/api/ai/v1/openapi.json
 """
 
 from __future__ import annotations

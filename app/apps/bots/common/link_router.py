@@ -12,6 +12,13 @@ YOUTUBE_PATTERN = re.compile(
     r"(?:youtube\.com|youtu\.be)",
     re.IGNORECASE,
 )
+X_VIDEO_PATTERN = re.compile(
+    r"^/[^/]+/status/\d+(?:/|$)",
+)
+INSTAGRAM_VIDEO_PATTERN = re.compile(
+    r"^/(?:reel|reels|p|tv|stories)/[^/]+(?:/|$)",
+    re.IGNORECASE,
+)
 GDRIVE_PATTERN = re.compile(
     r"(?:drive\.google\.com|docs\.google\.com)",
     re.IGNORECASE,
@@ -32,6 +39,8 @@ class LinkKind(StrEnum):
     """Classification of a URL found in a user message."""
 
     youtube = "youtube"
+    x_video = "x_video"
+    social_video = "social_video"
     gdrive = "gdrive"
     file = "file"
     webpage = "webpage"
@@ -41,11 +50,33 @@ def classify_url(url: str) -> LinkKind:
     """Classify a single URL."""
     if YOUTUBE_PATTERN.search(url):
         return LinkKind.youtube
+    if is_x_video_url(url):
+        return LinkKind.x_video
+    if is_social_video_url(url):
+        return LinkKind.social_video
     if GDRIVE_PATTERN.search(url):
         return LinkKind.gdrive
     if FILE_EXT_PATTERN.search(url):
         return LinkKind.file
     return LinkKind.webpage
+
+
+def is_x_video_url(url: str) -> bool:
+    """Return whether a URL points to a public X/Twitter status."""
+    parsed = urlparse(url.strip())
+    host = parsed.netloc.lower().removeprefix("www.")
+    return host in {"x.com", "twitter.com"} and X_VIDEO_PATTERN.search(
+        parsed.path
+    ) is not None
+
+
+def is_social_video_url(url: str) -> bool:
+    """Return whether a URL points to a supported public social video."""
+    parsed = urlparse(url.strip())
+    host = parsed.netloc.lower().removeprefix("www.")
+    return host in {"instagram.com", "instagr.am"} and (
+        INSTAGRAM_VIDEO_PATTERN.search(parsed.path) is not None
+    )
 
 
 def classify_urls_in_text(text_value: str) -> list[tuple[str, LinkKind]]:

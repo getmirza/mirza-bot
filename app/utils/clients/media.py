@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -81,8 +82,13 @@ class MediaClient:
             # Prefer Media's own URL field. Never hand raw S3/RFS Location
             # headers to bots/viewers — that leaks storage credentials into
             # user-facing links.
-            url = payload.get("url") or MediaClient.media_file_url(
-                str(file_id), filename
+            returned_url = str(payload.get("url") or "").strip()
+            returned_path = urlsplit(returned_url).path.rstrip("/")
+            bare_file_url = returned_path.endswith(f"/f/{file_id}")
+            url = (
+                MediaClient.media_file_url(str(file_id), filename)
+                if not returned_url or bare_file_url
+                else returned_url
             )
 
             # Wait until Media metadata is readable. Prefer HEAD over a Range

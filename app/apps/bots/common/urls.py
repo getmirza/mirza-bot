@@ -163,6 +163,8 @@ async def _submit_async_urls(
         err_key = (
             "messages.youtube_link_error"
             if "youtube.com" in url.lower() or "youtu.be" in url.lower()
+            else "messages.x_video_link_error"
+            if "x.com" in url.lower() or "twitter.com" in url.lower()
             else "messages.file_processing_error"
         )
         await ctx.renderer.edit_message(

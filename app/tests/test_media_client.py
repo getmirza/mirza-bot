@@ -108,6 +108,31 @@ async def test_upload_falls_back_to_constructed_media_url() -> None:
 
 
 @pytest.mark.asyncio
+async def test_upload_repairs_media_url_without_filename() -> None:
+    upload_resp = _mock_response(
+        json_data={
+            "uid": "file-md",
+            "url": "https://media.example.com/api/media/v1/f/file-md",
+        },
+    )
+    probe_resp = _mock_response()
+    mock_client = _make_mock_httpx_client(upload_resp, probe_resp)
+
+    with (
+        patch("utils.clients.media.httpx.AsyncClient", return_value=mock_client),
+        patch(
+            "utils.clients.media.Settings.media_base_url",
+            "https://media.example.com/api/media/v1",
+        ),
+    ):
+        result = await MediaClient.upload(
+            b"# Report\n", "report.md", user_id="user-1"
+        )
+
+    assert result == "https://media.example.com/api/media/v1/f/file-md/report.md"
+
+
+@pytest.mark.asyncio
 async def test_upload_includes_user_and_workspace_id() -> None:
     """
     Without user_id, media attributes every upload to mirza-bot's own key.

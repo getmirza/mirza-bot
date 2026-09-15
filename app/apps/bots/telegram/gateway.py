@@ -13,6 +13,7 @@ import logging
 import os
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
+from typing import Final
 
 from pyrogram import Client, filters
 from pyrogram.handlers import CallbackQueryHandler, InlineQueryHandler, MessageHandler
@@ -34,6 +35,7 @@ from apps.bots.telegram.normalizer import (
 from apps.bots.telegram.renderer import KurigramEventRenderer
 
 logger = logging.getLogger(__name__)
+KURIGRAM_STARTUP_TIMEOUT_SECONDS: Final[float] = 60.0
 
 MessageHandlerFn = Callable[[MessageEvent, Client], Awaitable[None]]
 CallbackHandlerFn = Callable[[CallbackEvent, Client], Awaitable[None]]
@@ -239,7 +241,29 @@ class KurigramGateway:
         self._stop_event = asyncio.Event()
 
         logger.info("Starting Kurigram client for %s", self.bot_name)
-        await client.start()
+        try:
+            await asyncio.wait_for(
+                client.start(),
+                timeout=KURIGRAM_STARTUP_TIMEOUT_SECONDS,
+            )
+        except TimeoutError:
+            logger.warning(
+                "Kurigram client startup timed out for %s after %ss",
+                self.bot_name,
+                KURIGRAM_STARTUP_TIMEOUT_SECONDS,
+            )
+            try:
+                import sentry_sdk
+            except ImportError:
+                pass
+            else:
+                with sentry_sdk.new_scope() as scope:
+                    scope.set_tag("bot_name", self.bot_name)
+                    scope.set_tag("runtime", "kurigram")
+                    sentry_sdk.capture_exception()
+            with suppress(Exception):
+                await client.stop()
+            raise
         me = await client.get_me()
         self._bot_user_id = getattr(me, "id", None)
         self._bot_username = getattr(me, "username", None)

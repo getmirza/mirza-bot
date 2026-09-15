@@ -55,6 +55,10 @@ async def handle_callback_event(
             )
 
         data = event.data or ""
+        from apps.bots.blog_automation import handle_callback as handle_blog_callback
+
+        if await handle_blog_callback(event, ctx):
+            return
         ok, lookup_user_id = await _lookup_user_id(
             data, event, ctx, locale, platform_user_id
         )

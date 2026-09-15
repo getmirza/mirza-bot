@@ -492,6 +492,11 @@ async def handle_message_event(
     text_value = (event.text or event.caption or "").strip()
     locale = await resolve_locale(event)
 
+    from apps.bots.blog_automation import handle_message as handle_blog_message
+
+    if await handle_blog_message(event, ctx):
+        return
+
     if is_typed_phone_rejection(text_value):
         await ctx.renderer.send_text(
             event.chat_id,

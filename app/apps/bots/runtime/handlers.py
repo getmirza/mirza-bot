@@ -64,6 +64,7 @@ class BotHandler(metaclass=singleton.Singleton):
 
     is_setup = False
     _runtime_tasks: ClassVar[list[asyncio.Task]] = []
+    _blog_task_started: ClassVar[bool] = False
 
     async def setup(self) -> None:
         """Initialize Telegram (Kurigram) and Bale (telebot) adapters."""
@@ -144,6 +145,14 @@ class BotHandler(metaclass=singleton.Singleton):
 
             context = _make_runtime_context(client)
             register_renderer(bot_name, context.renderer)
+            if not self._blog_task_started:
+                from apps.bots.blog_automation import start as start_blog_automation
+
+                task = start_blog_automation(context.renderer)
+                if task:
+                    task.add_done_callback(self._log_runtime_task_result)
+                    self._runtime_tasks.append(task)
+                    self._blog_task_started = True
             await self._notify_admin_started(
                 bot_name,
                 "kurigram",

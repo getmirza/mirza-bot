@@ -24,7 +24,7 @@ class Settings(config.Settings):
     mongo_uri: str = os.getenv("MONGO_URI", default="mongodb://localhost:27017/")
     redis_uri: str = os.getenv("REDIS_URI", default="redis://localhost:6379/")
 
-    usso_base_url: str = os.getenv("USSO_BASE_URL", "https://usso.uln.me")
+    usso_base_url: str = os.getenv("USSO_BASE_URL", "https://sso.getmirza.ir")
     usso_namespace: str = os.getenv("USSO_NAMESPACE", "bot")
 
     coverage_dir: Path = base_dir / "htmlcov"
@@ -34,13 +34,19 @@ class Settings(config.Settings):
     usso_api_key: str | None = os.getenv("USSO_API_KEY")
     admin_chat_id: str | None = os.getenv("ADMIN_CHAT_ID")
     bale_admin_chat_id: str | None = os.getenv("BALE_ADMIN_CHAT_ID", "2029068767")
+    blog_automation_url: str = os.getenv(
+        "BLOG_AUTOMATION_URL", "http://mirza-blog:4321/blog/api/automation/publish"
+    )
+    blog_automation_token: str | None = os.getenv("BLOG_AUTOMATION_TOKEN")
+    blog_image_model: str = os.getenv("BLOG_IMAGE_MODEL", "openai/dall-e-3")
+    blog_image_user_id: str = os.getenv("BLOG_IMAGE_USER_ID", "blog-automation")
 
     # Unified AI Toolkit API. It owns AI task execution and AI usage billing.
     ai_toolkit_base_url: str = os.getenv(
-        "AI_TOOLKIT_BASE_URL", "https://toolkit.uln.me/api/ai/v1"
+        "AI_TOOLKIT_BASE_URL", "https://getmirza.ir/api/ai/v1"
     )
     media_base_url: str = os.getenv(
-        "MEDIA_BASE_URL", "https://media.uln.me/api/media/v1"
+        "MEDIA_BASE_URL", "https://getmirza.ir/api/media/v1"
     )
     ai_api_key: str | None = os.getenv("AI_API_KEY")
     # Dedicated key for the append-only Mirza event API in AI Toolkit.
@@ -82,11 +88,11 @@ class Settings(config.Settings):
     )
 
     # Viewer base URL for long MD results
-    viewer_base_url: str = os.getenv("VIEWER_BASE_URL", "https://view.uln.me")
+    viewer_base_url: str = os.getenv("VIEWER_BASE_URL", "https://getmirza.ir/view")
 
     # Shop and SaaS service URLs
-    shop_base_url: str = os.getenv("SHOP_BASE_URL", "https://shop.uln.me/api/shop/v1")
-    saas_base_url: str = os.getenv("SAAS_BASE_URL", "https://saas.uln.me/api/saas/v1")
+    shop_base_url: str = os.getenv("SHOP_BASE_URL", "https://getmirza.ir/api/shop/v1")
+    saas_base_url: str = os.getenv("SAAS_BASE_URL", "https://getmirza.ir/api/saas/v1")
 
     # Telegram uses Kurigram (Pyrogram fork). Bale uses telebot + getUpdates polling.
     telegram_api_id: int = int(os.getenv("TELEGRAM_API_ID", "0"))
