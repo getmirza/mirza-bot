@@ -481,6 +481,95 @@ class TestAiClientMisses:
             await PrompticClient.execute("p", {"x": 1})
 
     @pytest.mark.asyncio
+    async def test_promptic_execute_retries_sso_502_mapped_to_401(self) -> None:
+        import httpx
+
+        transient = MagicMock()
+        transient.status_code = 401
+        transient.text = (
+            "Server error '502 Bad Gateway' for url "
+            "'https://sso.getmirza.ir/api/sso/v1/apikeys/verify'"
+        )
+        transient.raise_for_status.side_effect = httpx.HTTPStatusError(
+            "401 Unauthorized", request=MagicMock(), response=transient
+        )
+        success = MagicMock()
+        success.status_code = 201
+        success.json.return_value = {"uid": "task-1"}
+        client = AsyncMock()
+        client.post = AsyncMock(side_effect=[transient, success])
+
+        @asynccontextmanager
+        async def _toolkit(*_args: object, **_kwargs: object):
+            yield client
+
+        with (
+            patch("apps.ai.clients.toolkit_client", _toolkit),
+            patch("apps.ai.clients.asyncio.sleep", AsyncMock()),
+        ):
+            result = await PrompticClient.execute(
+                "blog_article", {"topic": "test"}, retry_once=True
+            )
+
+        assert result == {"uid": "task-1"}
+        assert client.post.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_promptic_execute_does_not_retry_permanent_401(self) -> None:
+        import httpx
+
+        response = MagicMock()
+        response.status_code = 401
+        response.text = '{"detail":"Invalid API key"}'
+        response.raise_for_status.side_effect = httpx.HTTPStatusError(
+            "401 Unauthorized", request=MagicMock(), response=response
+        )
+        client = AsyncMock()
+        client.post = AsyncMock(return_value=response)
+
+        @asynccontextmanager
+        async def _toolkit(*_args: object, **_kwargs: object):
+            yield client
+
+        with (
+            patch("apps.ai.clients.toolkit_client", _toolkit),
+            pytest.raises(httpx.HTTPStatusError),
+        ):
+            await PrompticClient.execute(
+                "blog_article", {"topic": "test"}, retry_once=True
+            )
+
+        client.post.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_promptic_execute_stops_after_one_transient_retry(self) -> None:
+        import httpx
+
+        response = MagicMock()
+        response.status_code = 503
+        response.text = "temporary unavailable"
+        response.raise_for_status.side_effect = httpx.HTTPStatusError(
+            "503 Service Unavailable", request=MagicMock(), response=response
+        )
+        client = AsyncMock()
+        client.post = AsyncMock(side_effect=[response, response])
+
+        @asynccontextmanager
+        async def _toolkit(*_args: object, **_kwargs: object):
+            yield client
+
+        with (
+            patch("apps.ai.clients.toolkit_client", _toolkit),
+            patch("apps.ai.clients.asyncio.sleep", AsyncMock()),
+            pytest.raises(httpx.HTTPStatusError),
+        ):
+            await PrompticClient.execute(
+                "blog_article", {"topic": "test"}, retry_once=True
+            )
+
+        assert client.post.await_count == 2
+
+    @pytest.mark.asyncio
     async def test_completion_402_json_and_bad_json(self) -> None:
         resp = MagicMock()
         resp.status_code = 402

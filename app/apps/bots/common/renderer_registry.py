@@ -50,6 +50,15 @@ class BotRenderer(Protocol):
         """Delete a chat message."""
         ...
 
+    async def forward_message(
+        self,
+        from_chat_id: int | str,
+        message_id: int | str,
+        to_chat_id: int | str,
+    ) -> object | None:
+        """Forward one message to another chat (admin alerts)."""
+        ...
+
     async def download_document(
         self, chat_id: int | str, message_id: int | str
     ) -> bytes | None:
@@ -70,11 +79,34 @@ class BotRenderer(Protocol):
 _renderers: dict[str, BotRenderer] = {}
 
 
-def register_renderer(bot_name: str, renderer: BotRenderer) -> None:
-    """Register a live renderer for a bot username."""
-    _renderers[bot_name] = renderer
+def register_renderer(
+    bot_name: str,
+    renderer: BotRenderer,
+    *,
+    platform: str = "telegram",
+) -> None:
+    """Register a live renderer for a bot username (outbound sends are audited)."""
+    from apps.bots.common.message_log import wrap_logging_renderer
+
+    _renderers[bot_name] = wrap_logging_renderer(
+        renderer, platform=platform, bot_name=bot_name
+    )
 
 
 def get_renderer(bot_name: str) -> BotRenderer | None:
     """Return the renderer for a bot, if connected."""
     return _renderers.get(bot_name)
+
+
+def get_renderer_for_platform(platform: str | None) -> BotRenderer | None:
+    """Prefer a live renderer whose wrapped platform matches."""
+    wanted = (platform or "telegram").lower()
+    for renderer in _renderers.values():
+        inner = getattr(renderer, "_renderer", renderer)
+        plat = getattr(inner, "platform", None)
+        if plat and str(plat).lower() == wanted:
+            return renderer
+    # Fallback: first registered (better than nothing for single-bot deploys)
+    if _renderers:
+        return next(iter(_renderers.values()))
+    return None

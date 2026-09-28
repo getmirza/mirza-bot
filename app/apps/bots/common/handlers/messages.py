@@ -427,7 +427,12 @@ async def _handle_chat_text(
     text_value: str,
     workspace_id: str | None = None,
 ) -> None:
-    """Store user text, complete via AI, and store the assistant reply."""
+    """Store user text, complete via AI, and store the assistant reply.
+
+    Long pasted content (e.g. a Twitter thread copy-paste) is stored as an
+    artifact with action buttons so the user can summarize without relying
+    on free-form chat.
+    """
     cleaned = strip_bot_mention(text_value, ctx.bot_username)
     await context.store_message(
         platform=event.platform,
@@ -440,6 +445,42 @@ async def _handle_chat_text(
             str(event.reply_to.message_id) if event.reply_to else None
         ),
     )
+
+    if _is_long_paste_for_actions(cleaned):
+        delivery = await deliver_md_result(
+            ctx.renderer,
+            chat_id=event.chat_id,
+            message_id=event.message_id,
+            result=cleaned,
+            content_type="text",
+            user_id=usso_uid,
+            workspace_id=workspace_id,
+            locale=locale,
+            include_actions=True,
+        )
+        if delivery and delivery.message_id:
+            await context.store_artifact_message(
+                platform=event.platform,
+                platform_chat_id=str(event.chat_id),
+                platform_message_id=str(delivery.message_id),
+                reply_to_platform_message_id=str(event.message_id),
+                user_id=usso_uid,
+                workspace_id=workspace_id,
+                source_type="text",
+                artifact_content=cleaned,
+            )
+            try:
+                await ctx.renderer.send_text(
+                    event.chat_id,
+                    text("messages.long_text_actions_hint", locale=locale),
+                    reply_to=delivery.message_id,
+                )
+            except Exception:
+                logger.debug(
+                    "long-text actions hint failed chat=%s", event.chat_id, exc_info=True
+                )
+        return
+
     try:
         response = await context.chat_completion(
             event,
@@ -484,11 +525,24 @@ async def _handle_chat_text(
     )
 
 
+def _is_long_paste_for_actions(cleaned: str) -> bool:
+    """Heuristic: long paste / thread dump should get summarize buttons."""
+    text_value = (cleaned or "").strip()
+    if len(text_value) >= 500:
+        return True
+    lines = [ln for ln in text_value.splitlines() if ln.strip()]
+    return len(text_value) >= 180 and len(lines) >= 6
+
+
 async def handle_message_event(
     event: MessageEvent,
     ctx: BotRuntimeContext,
 ) -> None:
     """Handle a normalized inbound user message."""
+    from apps.bots.common.message_log import log_inbound
+
+    await log_inbound(event, bot_name=ctx.bot_name)
+
     text_value = (event.text or event.caption or "").strip()
     locale = await resolve_locale(event)
 

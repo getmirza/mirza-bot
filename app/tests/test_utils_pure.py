@@ -205,9 +205,9 @@ pytestmark = pytest.mark.usefixtures("_clear_i18n_cache")
 
 @pytest.fixture
 def _clear_i18n_cache() -> None:
-    from utils.i18n import _load_locale
+    from utils.i18n import clear_locale_cache
 
-    _load_locale.cache_clear()
+    clear_locale_cache()
 
 
 class TestI18n:

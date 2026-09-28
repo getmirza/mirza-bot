@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from apps.bots.common import settings
+from apps.bots.common import actions, settings
 from apps.bots.common.callbacks.billing import handle_billing_callback
 from apps.bots.common.callbacks.chat import handle_action_callback, handle_chat_callback
 from apps.bots.common.callbacks.convert import handle_convert_callback
@@ -15,7 +15,6 @@ from apps.bots.common.handler_context import (
     require_verified_callback,
 )
 from apps.bots.common.typing_keepalive import keep_typing
-from utils.i18n import text
 
 
 async def _lookup_user_id(
@@ -50,7 +49,7 @@ async def handle_callback_event(
         if event.callback_id:
             await ctx.renderer.answer_callback(
                 event.callback_id,
-                text("messages.processing", locale=locale),
+                actions.processing_text_for_callback(event.data, locale),
                 raw_event=event.raw,
             )
 

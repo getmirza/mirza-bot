@@ -186,6 +186,57 @@ class TestSubmitUrlRouting:
         webpage.assert_awaited()
         assert uid == "web-1"
 
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://www.linkedin.com/posts/user_title-123",
+            "https://t.me/channel_name/123",
+        ],
+    )
+    async def test_text_social_post_goes_to_webpage_task(self, url: str) -> None:
+        webpage = AsyncMock(return_value="social-1")
+        with patch("apps.bots.common.media_flow.submit_webpage", webpage):
+            uid = await submit_url(
+                event=_message(),
+                bot_name="test-bot",
+                url=url,
+                response_message_id=11,
+                user_id="u1",
+            )
+
+        webpage.assert_awaited_once()
+        assert webpage.await_args.args[2]["social_platform"] in {
+            "linkedin",
+            "telegram",
+        }
+        assert uid == "social-1"
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://x.com/example/status/123456789",
+            "https://www.instagram.com/p/ABC123",
+        ],
+    )
+    async def test_media_social_post_goes_to_transcribe_task(self, url: str) -> None:
+        transcribe = AsyncMock(return_value="social-1")
+        with (
+            patch("apps.bots.common.media_flow.submit_transcribe_url", transcribe),
+            patch("apps.ai.pending_tasks.add", AsyncMock()),
+            patch("apps.bots.common.media_flow._record_job_received", AsyncMock()),
+        ):
+            uid = await submit_url(
+                event=_message(),
+                bot_name="test-bot",
+                url=url,
+                response_message_id=11,
+                user_id="u1",
+            )
+
+        transcribe.assert_awaited_once()
+        assert transcribe.await_args.args[2]["social_platform"] in {"x", "instagram"}
+        assert uid == "social-1"
+
     @pytest.mark.asyncio
     async def test_direct_pdf_goes_to_ocr(self) -> None:
         ocr = AsyncMock(return_value="ocr-1")

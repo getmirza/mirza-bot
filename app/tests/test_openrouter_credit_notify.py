@@ -90,7 +90,7 @@ async def test_message_for_credit_failure_notifies_only_for_openrouter() -> None
             chat_id=1,
             locale="fa",
         )
-    assert "موقتاً" in or_msg or "در دسترس" in or_msg
+    assert "یه کم بعد" in or_msg
     renderer.send_text.assert_awaited()
     assert renderer.send_text.await_args.args[1] == (
         "⚠️ اعتبار سرویس هوش مصنوعی تمام شده است. لطفاً حساب را شارژ کنید."

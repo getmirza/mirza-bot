@@ -626,6 +626,45 @@ async def test_deliver_result_uses_renderer_registry() -> None:
 
 
 @pytest.mark.asyncio
+async def test_deliver_result_webhook_sends_long_completion_as_file() -> None:
+    from apps.ai.routes import TaskWebhookPayload, _deliver_result
+    from apps.bots.common.renderer_registry import register_renderer
+
+    renderer = AsyncMock()
+    renderer.send_document.return_value = MagicMock(id=101)
+    register_renderer("bot-long-result", renderer)
+    meta = {
+        "chat_id": 1,
+        "bot_name": "bot-long-result",
+        "message_id": 2,
+        "user_id": "u1",
+        "locale": "fa",
+    }
+    payload = TaskWebhookPayload(
+        uid="long-result-1",
+        task_status="completed",
+        result="x" * 4097,
+        meta_data={},
+    )
+    with (
+        patch("apps.ai.pending_tasks.remove", AsyncMock()),
+        patch(
+            "apps.ai.pending_tasks.get",
+            AsyncMock(return_value={"meta_data": meta}),
+        ),
+        patch(
+            "apps.bots.common.delivery.MediaClient.upload_with_id",
+            AsyncMock(return_value=("https://media.test/long.md", "file-long")),
+        ),
+    ):
+        await _deliver_result(payload, "document")
+
+    renderer.send_document.assert_awaited_once()
+    renderer.send_text.assert_not_awaited()
+    renderer.send_inline_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_deliver_result_skips_when_delivery_already_claimed() -> None:
     """
     A task noticed by both the webhook and the poller delivers only once.
@@ -912,6 +951,57 @@ async def test_notify_task_error_insufficient_credits_renderer() -> None:
     ):
         await _notify_task_error(payload)
     renderer.edit_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_notify_task_error_upstream_credits_alerts_admin_and_not_user_balance(
+) -> None:
+    """Upstream provider credit failures must not be presented as user quota failures."""
+    from apps.ai.routes import TaskWebhookPayload, _notify_task_error
+    from apps.bots.common.renderer_registry import register_renderer
+    from utils.i18n import text as i18n_text
+
+    renderer = AsyncMock()
+    register_renderer("bot-upstream-credit", renderer)
+    meta = {
+        "chat_id": 1,
+        "bot_name": "bot-upstream-credit",
+        "message_id": 2,
+        "locale": "fa",
+        "user_id": "u1",
+    }
+    payload = TaskWebhookPayload(
+        uid="err-upstream-credit",
+        task_status="error",
+        meta_data={},
+        task_report=(
+            "Upstream HTTP 402: This request requires more credits, or fewer max_tokens."
+        ),
+    )
+    with (
+        patch("apps.ai.pending_tasks.remove", AsyncMock()),
+        patch(
+            "apps.ai.pending_tasks.get",
+            AsyncMock(return_value={"meta_data": meta}),
+        ),
+        patch(
+            "apps.ai.routes.Settings.admin_chat_id",
+            99,
+        ),
+        patch(
+            "apps.bots.common.context.notify_admin_openrouter_credits_exhausted",
+            AsyncMock(),
+        ) as notify_admin,
+    ):
+        await _notify_task_error(payload)
+
+    assert renderer.edit_message.await_args.args[2] == i18n_text(
+        "messages.openrouter_unavailable", locale="fa"
+    )
+    assert renderer.edit_message.await_args.kwargs["inline_keyboard"] is None
+    wrapped_renderer = notify_admin.await_args.args[0]
+    assert wrapped_renderer._renderer is renderer
+    notify_admin.assert_awaited_once_with(wrapped_renderer, 1)
 
 
 @pytest.mark.asyncio
@@ -1233,11 +1323,13 @@ async def test_deliver_md_result_converts_markdown_for_inline_send() -> None:
 
 
 @pytest.mark.asyncio
-async def test_deliver_md_result_long_text_uploads_file() -> None:
+async def test_deliver_md_result_long_text_uploads_md_file() -> None:
     from apps.bots.common import media_flow
     from apps.bots.common.delivery import deliver_md_result
 
     renderer = AsyncMock()
+    renderer.platform = "telegram"
+    renderer.send_document.return_value = MagicMock(id=100)
     long_text = "x" * (media_flow.MD_FILE_THRESHOLD_CHARS + 1)
     with patch(
         "apps.bots.common.delivery.MediaClient.upload_with_id",
@@ -1253,6 +1345,9 @@ async def test_deliver_md_result_long_text_uploads_file() -> None:
             locale="en",
         )
     renderer.send_document.assert_awaited_once()
+    assert renderer.send_document.await_args.kwargs["file_name"].endswith(".md")
+    renderer.send_text.assert_not_awaited()
+    renderer.send_inline_text.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1278,6 +1373,7 @@ async def test_deliver_md_result_long_text_caches_raw_markdown_too() -> None:
         )
     assert outcome.message_id == 777
     assert outcome.current_format == "md"
+    assert outcome.media_url == "https://media.test/r.md"
 
 
 @pytest.mark.asyncio
@@ -1306,6 +1402,7 @@ async def test_deliver_md_file_caches_markdown_current_format() -> None:
     assert outcome.media_file_id == "file-1"
     assert outcome.current_format == "md"
     assert outcome.toolkit_artifact_id == "artifact-long"
+    assert renderer.send_document.await_args.kwargs["file_name"].endswith(".md")
 
 
 @pytest.mark.asyncio
@@ -1364,6 +1461,7 @@ async def test_deliver_md_result_long_text_upload_keeps_raw_markdown() -> None:
     from apps.bots.common.delivery import deliver_md_result
 
     renderer = AsyncMock()
+    renderer.send_document.return_value = MagicMock(id=1)
     long_text = "**bold**\n" + "x" * media_flow.MD_FILE_THRESHOLD_CHARS
     upload_mock = AsyncMock(return_value=("https://media.test/r.md", "media-1"))
     with patch("apps.bots.common.delivery.MediaClient.upload_with_id", upload_mock):
@@ -1381,6 +1479,8 @@ async def test_deliver_md_result_long_text_upload_keeps_raw_markdown() -> None:
     assert uploaded_bytes == long_text.encode("utf-8")
     assert upload_mock.await_args.kwargs["user_id"] == "u1"
     assert upload_mock.await_args.kwargs["workspace_id"] == "w1"
+    assert upload_mock.await_args.args[1].endswith(".md")
+    assert renderer.send_document.await_args.kwargs["file_name"].endswith(".md")
 
 
 def test_is_insufficient_credit_error() -> None:
@@ -1389,6 +1489,7 @@ def test_is_insufficient_credit_error() -> None:
     assert is_insufficient_credit_error("Insufficient quota")
     assert is_insufficient_credit_error("موجودی کافی نیست")
     assert not is_insufficient_credit_error("network timeout")
+    assert not is_insufficient_credit_error("Upstream HTTP 402: requires more credits")
 
 
 def test_renderer_registry() -> None:
@@ -1396,7 +1497,9 @@ def test_renderer_registry() -> None:
 
     renderer = object()
     register_renderer("test-bot", renderer)
-    assert get_renderer("test-bot") is renderer
+    registered_renderer = get_renderer("test-bot")
+    assert registered_renderer is not renderer
+    assert registered_renderer._renderer is renderer
     assert get_renderer("missing") is None
 
     from apps.bots.common import keyboards as kb

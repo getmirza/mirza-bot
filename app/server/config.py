@@ -38,7 +38,9 @@ class Settings(config.Settings):
         "BLOG_AUTOMATION_URL", "http://mirza-blog:4321/blog/api/automation/publish"
     )
     blog_automation_token: str | None = os.getenv("BLOG_AUTOMATION_TOKEN")
-    blog_image_model: str = os.getenv("BLOG_IMAGE_MODEL", "openai/dall-e-3")
+    blog_image_model: str = os.getenv(
+        "BLOG_IMAGE_MODEL", "openai/gpt-5-image-mini"
+    )
     blog_image_user_id: str = os.getenv("BLOG_IMAGE_USER_ID", "blog-automation")
 
     # Unified AI Toolkit API. It owns AI task execution and AI usage billing.
@@ -86,6 +88,15 @@ class Settings(config.Settings):
     file_download_max_attempts: int = int(
         os.getenv("FILE_DOWNLOAD_MAX_ATTEMPTS", "3")
     )
+    # Admin DM if a user request stays unanswered this long (pending or silence).
+    unanswered_watchdog_seconds: int = int(
+        os.getenv("UNANSWERED_WATCHDOG_SECONDS", "600")
+    )
+    # Periodic digest: are content requests actually getting real answers?
+    needs_digest_seconds: int = int(
+        os.getenv("NEEDS_DIGEST_SECONDS", str(3 * 60 * 60))
+    )
+    needs_lookback_hours: int = int(os.getenv("NEEDS_LOOKBACK_HOURS", "24"))
 
     # Viewer base URL for long MD results
     viewer_base_url: str = os.getenv("VIEWER_BASE_URL", "https://getmirza.ir/view")

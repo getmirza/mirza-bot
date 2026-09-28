@@ -37,23 +37,33 @@ class TestLinkRouter:
     def test_classify_x_video(self) -> None:
         assert (
             link_router.classify_url("https://x.com/example/status/123456789")
-            == LinkKind.x_video
+            == LinkKind.social_post
         )
 
-    def test_classify_instagram_video(self) -> None:
+    def test_classify_social_post_urls(self) -> None:
         assert (
             link_router.classify_url("https://www.instagram.com/reel/ABC123/")
-            == LinkKind.social_video
+            == LinkKind.social_post
         )
-
-    def test_classify_instagram_post_as_social_video(self) -> None:
         assert (
             link_router.classify_url("https://instagram.com/p/ABC123")
-            == LinkKind.social_video
+            == LinkKind.social_post
         )
         assert (
             link_router.classify_url("https://twitter.com/example/status/123456789")
-            == LinkKind.x_video
+            == LinkKind.social_post
+        )
+        assert (
+            link_router.classify_url("https://www.linkedin.com/posts/user_title-123")
+            == LinkKind.social_post
+        )
+        assert (
+            link_router.classify_url("https://t.me/channel_name/123")
+            == LinkKind.social_post
+        )
+        assert (
+            link_router.classify_url("https://t.me/s/channel_name/123")
+            == LinkKind.social_post
         )
 
     def test_classify_webpage(self) -> None:
@@ -162,6 +172,24 @@ class TestActions:
     def test_map_callback_action(self) -> None:
         assert actions.map_callback_action("summarize") == "summarize"
         assert actions.map_callback_action("unknown") is None
+
+    def test_processing_status_names_the_order(self) -> None:
+        from utils.i18n import clear_locale_cache
+
+        clear_locale_cache()
+        assert actions.processing_status_text("summarize", locale="fa") == (
+            "در حال خلاصه‌سازی..."
+        )
+        assert actions.processing_status_text("structure", locale="fa") == (
+            "در حال جزوه‌برداری..."
+        )
+        assert actions.processing_text_for_callback("action:quiz", "fa") == (
+            "در حال ساخت کوییز..."
+        )
+        assert "خلاصه‌سازی" in actions.processing_status_text(
+            "summarize", locale="fa", minutes=2
+        )
+        assert actions.processing_status_text(None, locale="fa") == "در حال پردازش..."
 
     def test_resolve_translate_target_language_persian_to_english(self) -> None:
         assert (

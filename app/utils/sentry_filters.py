@@ -2,10 +2,41 @@
 
 from __future__ import annotations
 
+import re
+import urllib.parse
+
 from sentry_sdk.types import Event, Hint
 
 _INSTALLED = False
 _HTTP_402 = 402
+_URL_PATTERN = re.compile(r"https?://[^\s'\"<>]+")
+
+
+def _remove_url_query(value: str) -> str:
+    def replace(match: re.Match[str]) -> str:
+        parsed = urllib.parse.urlsplit(match.group(0))
+        return urllib.parse.urlunsplit(
+            (parsed.scheme, parsed.netloc, parsed.path, "", "")
+        )
+
+    return _URL_PATTERN.sub(replace, value)
+
+
+def scrub_sensitive_request_data(event: Event, hint: Hint) -> Event:
+    """Remove query strings and request bodies before Sentry transport."""
+    request = event.get("request")
+    if isinstance(request, dict):
+        url = request.get("url")
+        if isinstance(url, str):
+            request["url"] = _remove_url_query(url)
+        request.pop("query_string", None)
+        request.pop("data", None)
+    exception = event.get("exception")
+    if isinstance(exception, dict):
+        for value in exception.get("values") or []:
+            if isinstance(value, dict) and isinstance(value.get("value"), str):
+                value["value"] = _remove_url_query(value["value"])
+    return event
 
 
 def _status_code(exc: BaseException | None) -> int | None:
@@ -81,6 +112,7 @@ def install_http_402_filter() -> bool:
     client = sentry_sdk.get_client()
     if not client.is_active():
         return False
+    sentry_sdk.get_global_scope().add_event_processor(scrub_sensitive_request_data)
     sentry_sdk.get_global_scope().add_event_processor(drop_http_402_event)
     _INSTALLED = True
     return True

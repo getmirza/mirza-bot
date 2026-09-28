@@ -123,3 +123,71 @@ async def run_promptic_action(
 def map_callback_action(action: str) -> str | None:
     """Map callback action key to prompt template name."""
     return ACTION_PROMPTS.get(action)
+
+
+def progress_action_label(action_key: str | None, locale: str = "fa") -> str | None:
+    """Localized in-progress noun for an action/convert/chat key, if known."""
+    from utils.i18n import text
+
+    key = (action_key or "").strip()
+    if not key:
+        return None
+    label = text(f"action_progress.{key}", locale=locale)
+    if label == f"action_progress.{key}":
+        return None
+    return label
+
+
+def processing_status_text(
+    action_key: str | None = None,
+    *,
+    locale: str = "fa",
+    minutes: int | None = None,
+) -> str:
+    """
+    User-facing status while an order runs.
+
+    Named when we know the order (خلاصه/جزوه/…); generic otherwise.
+    When ``minutes`` is set, use the still-processing heartbeat form.
+    """
+    from utils.i18n import text
+
+    label = progress_action_label(action_key, locale)
+    if minutes is not None:
+        if label:
+            return text(
+                "messages.task_still_processing_named",
+                locale=locale,
+                action=label,
+                minutes=minutes,
+            )
+        return text(
+            "messages.task_still_processing",
+            locale=locale,
+            minutes=minutes,
+        )
+    if label:
+        return text("messages.processing_named", locale=locale, action=label)
+    return text("messages.processing", locale=locale)
+
+
+def processing_text_for_callback(data: str | None, locale: str = "fa") -> str:
+    """Pick the processing toast/message from inline callback payload."""
+    raw = (data or "").strip()
+    if raw.startswith("action:"):
+        return processing_status_text(raw.split(":", 1)[1], locale=locale)
+    if raw.startswith("convert:"):
+        parts = raw.split(":")
+        kind = parts[1] if len(parts) > 1 else ""
+        if kind and kind != "menu" and progress_action_label(
+            f"convert_{kind}", locale
+        ):
+            return processing_status_text(f"convert_{kind}", locale=locale)
+        if kind:
+            return processing_status_text("convert", locale=locale)
+        return processing_status_text(None, locale=locale)
+    if raw == "chat:voice":
+        return processing_status_text("chat_voice", locale=locale)
+    if raw == "chat:transcript":
+        return processing_status_text("chat_transcript", locale=locale)
+    return processing_status_text(None, locale=locale)

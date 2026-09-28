@@ -86,7 +86,7 @@ async def handle_action_callback(
         )
         processing_msg = await ctx.renderer.send_text(
             event.chat_id,
-            text("messages.processing", locale=ui_locale),
+            actions.processing_status_text(action_name, locale=ui_locale),
             reply_to=event.message_id,
         )
         processing_msg_id = sent_message_id(processing_msg, event.message_id)

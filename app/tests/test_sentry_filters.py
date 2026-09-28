@@ -153,6 +153,9 @@ def test_install_attaches_processor_when_sentry_active(monkeypatch: object) -> N
     monkeypatch.setattr("sentry_sdk.get_global_scope", lambda: _Scope())
     try:
         assert install_http_402_filter() is True
-        assert added == [sentry_filters.drop_http_402_event]
+        assert added == [
+            sentry_filters.scrub_sensitive_request_data,
+            sentry_filters.drop_http_402_event,
+        ]
     finally:
         sentry_filters._INSTALLED = False

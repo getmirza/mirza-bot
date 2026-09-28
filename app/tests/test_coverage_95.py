@@ -810,11 +810,19 @@ class TestBaleCoverage95:
         )
 
         with patch("apps.bots.bale.renderer.httpx.AsyncClient") as client_cls:
-            client = AsyncMock()
+            client = MagicMock()
             resp = MagicMock()
-            resp.content = b"bytes"
+
+            async def _iter_bytes():
+                yield b"bytes"
+
+            resp.aiter_bytes = _iter_bytes
             resp.raise_for_status = MagicMock()
-            client.get = AsyncMock(return_value=resp)
+            resp.headers = {}
+            response_context = MagicMock()
+            response_context.__aenter__ = AsyncMock(return_value=resp)
+            response_context.__aexit__ = AsyncMock(return_value=None)
+            client.stream = MagicMock(return_value=response_context)
             client.__aenter__ = AsyncMock(return_value=client)
             client.__aexit__ = AsyncMock(return_value=None)
             client_cls.return_value = client

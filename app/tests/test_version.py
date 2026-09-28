@@ -1,16 +1,28 @@
 """Public application version behavior."""
 
-import re
+import tomllib
+from importlib.metadata import PackageNotFoundError
+from pathlib import Path
+from unittest.mock import patch
 
 from apps.bots.common.menu import resolve_menu_action
 from utils.version import app_version
 
 
 def test_installed_version_matches_release() -> None:
-    # A hardcoded exact string here would need editing on every version
-    # bump (expected each deploy, see utils/version.py) -- assert the
-    # format instead of a specific release number.
-    assert re.fullmatch(r"\d+\.\d+\.\d+", app_version())
+    with patch("importlib.metadata.version", return_value="9.9.9"):
+        assert app_version() == "9.9.9"
+
+
+def test_source_checkout_version_matches_pyproject() -> None:
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    expected = str(tomllib.loads(pyproject.read_text())["project"]["version"])
+
+    with patch(
+        "importlib.metadata.version",
+        side_effect=PackageNotFoundError,
+    ):
+        assert app_version() == expected
 
 
 def test_version_command_is_routable() -> None:

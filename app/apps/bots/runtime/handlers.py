@@ -107,7 +107,7 @@ class BotHandler(metaclass=singleton.Singleton):
 
         await bot.resolve_me()
         registry.register(bot)
-        register_renderer(bot.me, BaleEventRenderer(bot))
+        register_renderer(bot.me, BaleEventRenderer(bot), platform="bale")
         await self._notify_admin_started(bot.me, "bale-polling", bot=bot)
 
     def _build_telegram_gateway(self, bot_name: str, token: str) -> KurigramGateway:
@@ -120,10 +120,17 @@ class BotHandler(metaclass=singleton.Singleton):
         )
 
         def _make_runtime_context(client: Client) -> BotRuntimeContext:
+            from apps.bots.common.message_log import wrap_logging_renderer
+
+            renderer = wrap_logging_renderer(
+                KurigramEventRenderer(client, bot_name),
+                platform="telegram",
+                bot_name=bot_name,
+            )
             return BotRuntimeContext(
                 bot_name=bot_name,
                 platform="telegram",
-                renderer=KurigramEventRenderer(client, bot_name),
+                renderer=renderer,
                 capabilities=gateway.capabilities,
                 bot_user_id=gateway._bot_user_id,
                 bot_username=gateway._bot_username,

@@ -94,11 +94,11 @@ def _split_paragraph(
         if current_chunk.count("```") % 2 == 1:
             chunks.append(current_chunk[: current_chunk.rfind("```")].strip())
             current_chunk = current_chunk[current_chunk.rfind("```") :]
-            return chunks, current_chunk
-
-        chunks.append(current_chunk.strip())
-        current_chunk = ""
-        return chunks, current_chunk
+        else:
+            chunks.append(current_chunk.strip())
+            current_chunk = ""
+        # Fall through so ``paragraph`` is still processed (returning here
+        # used to drop the paragraph that triggered the flush).
 
     if len(paragraph) > max_chunk_size:
         # Split paragraph into sentences

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 
@@ -15,6 +14,7 @@ from apps.bots.common.delivery import (
     deliver_docx_first_result,
     deliver_md_result,
     is_insufficient_credit_error,
+    is_upstream_credit_error,
 )
 from apps.bots.common.delivery_types import DeliveryOutcome
 from apps.bots.common.renderer_registry import BotRenderer, get_renderer
@@ -40,6 +40,22 @@ __all__ = [
 ]
 
 _PAGE_PROGRESS_RE = re.compile(r"^(\d+)/(\d+)")
+
+
+def _blog_publish_error_message(error: Exception) -> str:
+    response = getattr(error, "response", None)
+    status_code = getattr(response, "status_code", None)
+    if status_code == 402:
+        return "انتشار مقاله متوقف شد چون اعتبار سرویس لازم تمام شده است؛ مقاله منتشر نشد و پیشنهاد شما حفظ شد."
+    if status_code in {401, 403}:
+        return "انتشار مقاله متوقف شد چون دسترسی سرویس Blog معتبر نیست؛ پیشنهاد شما حفظ شد."
+    if status_code and status_code >= 500:
+        return "سرویس Blog موقتاً پاسخ نداد؛ مقاله منتشر نشد و پیشنهاد شما حفظ شد."
+    if "image" in str(error).lower() or "تصویر" in str(error):
+        return "انتشار مقاله متوقف شد چون تصویر مقاله آماده نشد؛ پیشنهاد شما حفظ شد."
+    if "quality" in str(error).lower() or "گیت کیفیت" in str(error):
+        return "پیش‌نویس مقاله از گیت کیفیت عبور نکرد؛ پیشنهاد شما حفظ شد تا اصلاح شود."
+    return "تکمیل انتشار مقاله با خطا روبه‌رو شد؛ پیشنهاد شما حفظ شد و دوباره قابل‌تلاش است."
 
 
 def _as_chat_id(value: object) -> int | str | None:
@@ -611,6 +627,34 @@ async def _deliver_result(payload: TaskWebhookPayload, content_type: str) -> Non
             await pending_tasks.remove(payload.uid)
         return
 
+    if meta.get("blog_publish"):
+        from apps.bots.blog_automation import finish_async_publish
+
+        try:
+            await finish_async_publish(
+                result_text=result,
+                meta=meta,
+                renderer=renderer,
+                chat_id=chat_id,
+                message_id=response_message_id,
+            )
+        except Exception:
+            logger.exception("Failed to finish async blog publish for %s", payload.uid)
+            try:
+                from apps.bots.blog_automation import notify_async_publish_failure
+
+                await notify_async_publish_failure(
+                    renderer=renderer,
+                    chat_id=chat_id,
+                    message_id=response_message_id,
+                    title=str(meta.get("blog_title") or meta.get("blog_topic") or "مقاله"),
+                    token=str(meta.get("blog_token") or ""),
+                )
+            except Exception:
+                logger.exception("Failed to notify blog publish error for %s", payload.uid)
+        await pending_tasks.remove(payload.uid)
+        return
+
     artifact_content = result
     prepared = await _transform_completed_result(
         payload=payload,
@@ -747,7 +791,9 @@ async def _notify_admin_task_error(
     raw_error: str,
     user_chat_id: int | str | None,
 ) -> None:
-    """Send technical task failure details to the platform admin only."""
+    """Forward the user's request to admin, then send technical failure context."""
+    from apps.bots.common.admin_notify import notify_admin_with_user_message
+
     platform = str(meta.get("platform") or "telegram")
     admin_id = _admin_chat_id_for_platform(platform)
     if not admin_id:
@@ -766,19 +812,27 @@ async def _notify_admin_task_error(
         f"user: {meta.get('user_id') or '?'}",
         f"chat: {user_chat_id or '?'}",
     ]
+    username = meta.get("username") or meta.get("platform_user_id")
+    if username:
+        lines.append(f"username: {username}")
     action = meta.get("action_name") or meta.get("prompt_name")
     if action:
         lines.append(f"action: {action}")
+    content_type = meta.get("content_type") or meta.get("source_type")
+    if content_type:
+        lines.append(f"type: {content_type}")
     lines.extend(["error:", detail])
-    message = "\n".join(lines)
+    context = "\n".join(lines)
 
-    try:
-        await asyncio.wait_for(
-            renderer.send_text(admin_id, message),
-            timeout=10,
-        )
-    except Exception:
-        logger.exception("Failed to notify admin about task error for %s", payload.uid)
+    user_message_id = meta.get("reply_to_message_id")
+    await notify_admin_with_user_message(
+        renderer,
+        admin_id=admin_id,
+        user_chat_id=user_chat_id,
+        user_message_id=user_message_id,
+        context_text=context,
+        platform=platform,
+    )
 
 
 async def _notify_task_error(payload: TaskWebhookPayload) -> None:
@@ -801,6 +855,7 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
     raw_error = payload.task_report or payload.error or ""
     if not raw_error and payload.task_status == "error" and payload.result:
         raw_error = str(payload.result)
+    upstream_credit = bool(raw_error) and is_upstream_credit_error(raw_error)
     insufficient = bool(raw_error) and is_insufficient_credit_error(raw_error)
     error_text = (
         await _insufficient_quota_message(
@@ -810,11 +865,18 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
             raw_error=raw_error,
         )
         if insufficient
-        else text("messages.task_error", locale=locale)
+        else (
+            text("messages.openrouter_unavailable", locale=locale)
+            if upstream_credit
+            else text("messages.task_error", locale=locale)
+        )
     )
     generic_task_error = text("messages.task_error", locale=locale)
     should_notify_admin = (
-        not insufficient and bool(raw_error) and raw_error.strip() != generic_task_error
+        not insufficient
+        and not upstream_credit
+        and bool(raw_error)
+        and raw_error.strip() != generic_task_error
     )
 
     if user_id:
@@ -833,7 +895,13 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
             telegram_user_id=str(meta.get("telegram_user_id") or "") or None,
             workspace_name=str(meta.get("workspace_name") or "") or None,
             attributes={
-                "reason": "insufficient_quota" if insufficient else "processing_error",
+                "reason": (
+                    "upstream_credit"
+                    if upstream_credit
+                    else "insufficient_quota"
+                    if insufficient
+                    else "processing_error"
+                ),
                 "provider_report_present": bool(raw_error),
                 "prompt_title": prompt_title(
                     action_name=meta.get("action_name"),
@@ -843,8 +911,30 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
         )
 
     renderer = get_renderer(str(bot_name)) if bot_name else None
+    if meta.get("blog_publish") and chat_id and bot_name and renderer:
+        from apps.bots.blog_automation import notify_async_publish_failure
+
+        try:
+            await notify_async_publish_failure(
+                renderer=renderer,
+                chat_id=chat_id,
+                message_id=message_id,
+                title=str(meta.get("blog_title") or meta.get("blog_topic") or "مقاله"),
+                token=str(meta.get("blog_token") or ""),
+            )
+        except Exception:
+            logger.exception("Failed to notify blog retry controls for %s", payload.uid)
+        await pending_tasks.remove(payload.uid)
+        return
+
     if chat_id and bot_name and renderer and message_id is not None:
         try:
+            if upstream_credit:
+                from apps.bots.common.context import (
+                    notify_admin_openrouter_credits_exhausted,
+                )
+
+                await notify_admin_openrouter_credits_exhausted(renderer, chat_id)
             keyboard = kb.buy_credits_keyboard() if insufficient else None
             await renderer.edit_message(
                 chat_id,

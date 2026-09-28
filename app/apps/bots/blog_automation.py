@@ -6,13 +6,16 @@ import logging
 import re
 import secrets
 from datetime import datetime, timedelta
+from html import escape
 from pathlib import Path
+from typing import Protocol
 from zoneinfo import ZoneInfo
 
 import httpx
 
 from apps.ai.clients import CompletionClient
 from apps.bots.blog_image_prompt import generate_and_store_blog_image
+from apps.bots.blog_quality import article_quality_issues
 from apps.bots.common import keyboards as kb
 from apps.bots.common.events import CallbackEvent, MessageEvent
 from apps.bots.common.handler_context import BotRuntimeContext
@@ -21,11 +24,88 @@ from server.config import Settings
 logger = logging.getLogger(__name__)
 TEHRAN = ZoneInfo("Asia/Tehran")
 STATE_PATH = Path("sessions/blog_automation.json")
+
+
+class _BlogRenderer(Protocol):
+    async def send_text(self, chat_id: int | str, text_value: str) -> object | None: ...
+
+    async def edit_message(
+        self,
+        chat_id: int | str,
+        message_id: int | str,
+        text: str | None = None,
+        inline_keyboard: kb.InlineKeyboard | None = None,
+    ) -> None: ...
+
+    async def send_inline_text(
+        self,
+        chat_id: int | str,
+        text_value: str,
+        inline_keyboard: kb.InlineKeyboard,
+        reply_to: int | str | None = None,
+    ) -> object | None: ...
+
+
 DAILY_TOPIC_PROMPT = (
     "برای وبلاگ فارسی میرزا یک موضوع به‌روز و کاربردی برای مقاله‌ی امروز انتخاب کن. "
-    "موضوع باید برای مخاطب فنی اما عمومی قابل‌فهم باشد و به هوش مصنوعی، بهره‌وری "
-    "یا ابزارهای دیجیتال مرتبط باشد."
+    "موضوع باید برای مخاطب فنی اما عمومی قابل‌فهم باشد و یکی از این سه محور را "
+    "پوشش دهد: آموزش و تحلیل ابزار تازه همراه با نمونه‌کد و آثار واقعی دیگران؛ "
+    "معرفی مدل هوش مصنوعی و کاربرد عملی آن؛ "
+    "یا مسیر ساخت ابزار و استارتاپ در عصر هوش مصنوعی با تأکید ویژه بر متن‌باز بودن، "
+    "پروژه متن‌باز و شیوه مشارکت در آن. موضوع تکراری یا کلی انتخاب نکن."
 )
+
+EDITORIAL_CALENDAR: dict[str, dict[str, str]] = {
+    "2026-09-21": {
+        "title": "از روی داده‌ی واقعی انتخاب کن: دقیق‌ترین مدل فارسی یا سریع‌ترین؟",
+        "deliverable": "گزارش آماری بنچمارک با فایل‌های صوتی، کد اجرا، CSV، جدول و نمودار",
+        "audience": "توسعه‌دهنده‌ای که باید برای محصول فارسی یک سرویس transcription انتخاب کند",
+    },
+    "2026-09-22": {
+        "title": "برای فایل فارسی کدام را انتخاب کنیم: OpenAI یا Whisper؟ یک تست قابل‌تکرار",
+        "deliverable": "کد فایل، realtime و diarization با خروجی واقعی",
+        "audience": "توسعه‌دهنده‌ای که می‌خواهد اولین pipeline صوتی فارسی را اجرا کند",
+    },
+    "2026-09-23": {
+        "title": "WER و CER دقیقاً چه چیزی را در خروجی فارسی اندازه می‌گیرند؟",
+        "deliverable": "تعریف ساده، evaluator و نمونه خطاهای عدد و نام خاص",
+        "audience": "خواننده‌ای که می‌خواهد کیفیت مدل‌ها را منصفانه مقایسه کند",
+    },
+    "2026-09-24": {
+        "title": "اگر realtime فارسی می‌خواهی، Speechmatics را با این کد اجرا کن",
+        "deliverable": "کد Batch و Realtime و توضیح partial، final و latency",
+        "audience": "تیمی که به متن زنده برای تماس یا جلسه نیاز دارد",
+    },
+    "2026-09-25": {
+        "title": "متن زنده‌ی Soniox را بدون پرش بساز: از chunk تا final",
+        "deliverable": "کد streaming، endpointing و خروجی قابل بازتولید",
+        "audience": "توسعه‌دهنده‌ای که پایداری transcript زنده برایش مهم است",
+    },
+    "2026-09-26": {
+        "title": "برای مصاحبه‌ی فارسی ElevenLabs چقدر خوب و چقدر گران است؟",
+        "deliverable": "کد فایل، speaker labels، timestamp و تحلیل هزینه",
+        "audience": "تیمی که مصاحبه و پادکست فارسی را پردازش می‌کند",
+    },
+    "2026-09-27": {
+        "title": "از این نتایج چه تصمیمی برای محصول بگیریم؟",
+        "deliverable": "تحلیل مستقل، بازخورد جامعه و لینک‌دهی به مقاله‌های مرتبط",
+        "audience": "سازنده‌ای که باید بین کیفیت، سرعت، هزینه و self-host تصمیم بگیرد",
+    },
+}
+
+
+def _daily_topic_prompt(date: str) -> str:
+    plan = EDITORIAL_CALENDAR.get(date)
+    if not plan:
+        return DAILY_TOPIC_PROMPT
+    return (
+        "فقط برای این برنامه‌ی تحریریه پیشنهاد بساز و موضوع را عوض نکن.\n"
+        f"عنوان/زاویه‌ی قطعی: {plan['title']}\n"
+        f"مخاطب: {plan['audience']}\n"
+        f"خروجی اجباری: {plan['deliverable']}\n"
+        "عنوان باید همین وعده را روشن منتقل کند؛ از پیشنهاد موضوع مستقل، مدل تصادفی، "
+        "DeepSeek، Ollama یا ابزار نامرتبط خودداری کن."
+    )
 
 
 def _admin_chat(chat_id: int | str) -> bool:
@@ -45,22 +125,103 @@ def _write_state(value: dict[str, object]) -> None:
     STATE_PATH.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
 
 
+_ALLOWED_BLOCK_STYLES = frozenset({"normal", "h2", "h3", "blockquote"})
+
+
 def _parse_json(value: str) -> dict[str, object]:
     cleaned = value.strip().removeprefix("```").removesuffix("```").strip()
     if cleaned.startswith("json"):
         cleaned = cleaned[4:].strip()
-    parsed = json.loads(cleaned)
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start < 0 or end < start:
+        raise ValueError("AI response did not contain a complete JSON object")
+    parsed = json.loads(cleaned[start : end + 1])
     if not isinstance(parsed, dict):
         raise ValueError("AI response must be an object")
     return parsed
 
 
+def _span(text: str) -> dict[str, object]:
+    return {"_type": "span", "text": text[:20000]}
+
+
+def _normalize_children(children: object) -> list[dict[str, object]]:
+    if isinstance(children, str) and children.strip():
+        return [_span(children.strip())]
+    if not isinstance(children, list):
+        return []
+    spans: list[dict[str, object]] = []
+    for child in children:
+        if isinstance(child, str) and child.strip():
+            spans.append(_span(child.strip()))
+            continue
+        if not isinstance(child, dict):
+            continue
+        text = child.get("text")
+        if not isinstance(text, str) or not text.strip():
+            continue
+        span: dict[str, object] = _span(text.strip())
+        marks = child.get("marks")
+        if isinstance(marks, list):
+            clean_marks = [
+                mark for mark in marks if isinstance(mark, str) and 0 < len(mark) <= 120
+            ][:16]
+            if clean_marks:
+                span["marks"] = clean_marks
+        spans.append(span)
+    return spans
+
+
 def _blocks(value: object) -> list[dict[str, object]]:
-    if isinstance(value, list) and all(isinstance(item, dict) for item in value):
-        return [dict(item) for item in value]
+    """Normalize AI content into EmDash Portable Text blocks accepted by publish API."""
     if isinstance(value, str) and value.strip():
-        return [{"_type": "block", "style": "normal", "children": [{"_type": "span", "text": value.strip()}]}]
-    raise ValueError("AI response has no article content")
+        return [
+            {
+                "_type": "block",
+                "style": "normal",
+                "children": [_span(value.strip())],
+            }
+        ]
+    if not isinstance(value, list):
+        raise ValueError("AI response has no article content")
+
+    blocks: list[dict[str, object]] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        item_type = item.get("_type")
+        if item_type == "code":
+            code = item.get("code")
+            if not isinstance(code, str) or not code.strip():
+                continue
+            language = item.get("language")
+            fence = (
+                f"```{language}"
+                if isinstance(language, str) and language.strip()
+                else "```"
+            )
+            blocks.append(
+                {
+                    "_type": "block",
+                    "style": "blockquote",
+                    "children": [_span(f"{fence}\n{code.strip()}\n```")],
+                }
+            )
+            continue
+        if item_type not in {None, "block"}:
+            continue
+        style = item.get("style")
+        if style not in _ALLOWED_BLOCK_STYLES:
+            style = "normal"
+        children = _normalize_children(item.get("children"))
+        if not children:
+            continue
+        blocks.append({"_type": "block", "style": style, "children": children})
+
+    if len(blocks) < 3:
+        raise ValueError("AI response has no article content")
+    return blocks[:80]
 
 
 def _safe_slug(value: object) -> str:
@@ -71,37 +232,217 @@ def _safe_slug(value: object) -> str:
 
 
 async def _draft(topic: str, *, full: bool) -> dict[str, object]:
+    """Sync draft used only for short proposals (title/excerpt/slug)."""
+    if full:
+        raise RuntimeError("Full articles must be submitted asynchronously")
     instruction = (
-        "یک پیش‌نویس کامل و دقیق برای وبلاگ فارسی میرزا بنویس. "
-        "مخاطب فنی اما عمومی است؛ ادعاهای بی‌منبع و متن تبلیغاتی توخالی ممنوع. "
-        "ساختار را با تیترهای h2 و پاراگراف‌های روشن بساز."
-        if full
-        else "برای موضوع زیر یک پیشنهاد مقاله‌ی مشخص بساز؛ عنوان و خلاصه‌ی دقیق بده."
+        "برای موضوع زیر یک پیشنهاد مقاله‌ی مشخص بساز؛ عنوان و خلاصه‌ی دقیق بده."
     )
-    schema = (
-        '{"title":"...","excerpt":"...","slug":"...","visual_metaphor":"...","content":['
-        '{"_type":"block","style":"h2|normal","children":[{"_type":"span","text":"..."}]}]}'
-        if full
-        else '{"title":"...","excerpt":"...","slug":"..."}'
-    )
+    schema = '{"title":"...","excerpt":"...","slug":"..."}'
     result = await CompletionClient.complete(
         [{"role": "user", "content": f"{instruction}\nموضوع: {topic}\nفقط JSON معتبر مطابق این الگو برگردان:\n{schema}"}],
         model=Settings.caption_classifier_model,
+        user_id=Settings.blog_image_user_id,
         audit_source="blog_automation",
     )
     return _parse_json(result)
+
+
+async def _submit_full_article(
+    topic: str,
+    *,
+    article_title: str,
+    chat_id: int | str,
+    message_id: int | str,
+    bot_name: str,
+    platform: str,
+    proposal_token: str,
+) -> str:
+    """Queue a full article via promptic (async webhook + poller)."""
+    from apps.ai import pending_tasks
+    from apps.ai.clients import PrompticClient
+    from apps.bots.common.media_flow import webhook_url_for
+
+    meta: dict[str, object] = {
+        "chat_id": chat_id,
+        "message_id": message_id,
+        "bot_name": bot_name,
+        "platform": platform,
+        "locale": "fa",
+        "action_name": "blog_article",
+        "blog_publish": True,
+        "blog_topic": topic,
+        "blog_title": article_title,
+        "blog_token": proposal_token,
+        "user_id": Settings.blog_image_user_id,
+    }
+    submitted = await PrompticClient.execute(
+        prompt_name="blog_article",
+        input_variables={"topic": topic},
+        webhook_url=webhook_url_for("promptic_webhook"),
+        blocking=False,
+        meta_data=meta,
+        user_id=Settings.blog_image_user_id,
+        retry_once=True,
+    )
+    task_uid = str(submitted.get("uid") or submitted.get("id") or "")
+    if not task_uid:
+        raise RuntimeError("Promptic blog_article returned no task id")
+    await pending_tasks.add(
+        task_uid=task_uid,
+        task_type="promptic",
+        user_id=Settings.blog_image_user_id,
+        meta_data=meta,
+    )
+    return task_uid
+
+
+async def finish_async_publish(
+    *,
+    result_text: str,
+    meta: dict[str, object],
+    renderer: _BlogRenderer,
+    chat_id: int | str,
+    message_id: int | str | None,
+) -> None:
+    """Publish a completed async article draft and notify the admin chat."""
+    title = str(meta.get("blog_title") or meta.get("blog_topic") or "مقاله")
+    try:
+        article = _parse_json(result_text)
+    except (json.JSONDecodeError, ValueError) as exc:
+        logger.warning("Blog draft JSON unusable: %s", exc)
+        await _notify_admin(
+            renderer,
+            chat_id,
+            message_id,
+            _retry_message(title, "پیش‌نویس قابل‌خواندن نبود."),
+            inline_keyboard=_retry_keyboard(str(meta.get("blog_token") or "")),
+        )
+        return
+    topic = meta.get("blog_topic")
+    if topic and not article.get("topic"):
+        article["topic"] = topic
+    quality_issues = article_quality_issues(article)
+    if quality_issues:
+        issue_list = "، ".join(quality_issues)
+        await _notify_admin(
+            renderer,
+            chat_id,
+            message_id,
+            _retry_message(title, f"پیش‌نویس از بررسی کیفیت رد شد: {issue_list}"),
+            inline_keyboard=_retry_keyboard(str(meta.get("blog_token") or "")),
+        )
+        return
+    try:
+        url = await _publish(article)
+    except httpx.HTTPStatusError as exc:
+        detail = (exc.response.text or "")[:400]
+        logger.warning(
+            "Blog publish rejected (%s): %s",
+            exc.response.status_code,
+            detail,
+        )
+        await _notify_admin(
+            renderer,
+            chat_id,
+            message_id,
+            _retry_message(title, "وبلاگ انتشار این پیش‌نویس را نپذیرفت."),
+            inline_keyboard=_retry_keyboard(str(meta.get("blog_token") or "")),
+        )
+        return
+    except Exception:
+        logger.exception("Blog article publish failed")
+        await _notify_admin(
+            renderer,
+            chat_id,
+            message_id,
+            _retry_message(title, "انتشار مقاله به خطا خورد."),
+            inline_keyboard=_retry_keyboard(str(meta.get("blog_token") or "")),
+        )
+        return
+    token = meta.get("blog_token")
+    state = _read_state()
+    proposal = state.get("proposal")
+    if isinstance(proposal, dict) and proposal.get("token") == token:
+        state.pop("proposal", None)
+        _write_state(state)
+    await _notify_admin(
+        renderer,
+        chat_id,
+        message_id,
+        f"✅ <b>{escape(title)}</b> منتشر شد:\n{url}",
+        inline_keyboard=kb.InlineKeyboard(),
+    )
+
+
+def _retry_keyboard(token: str) -> kb.InlineKeyboard:
+    return kb.InlineKeyboard(
+        rows=[
+            [
+                kb.InlineButton(
+                    "🔁 بله، دوباره تلاش کن", callback_data=f"blog:retry:{token}"
+                )
+            ],
+            [kb.InlineButton("نه، فعلاً نه", callback_data=f"blog:stop:{token}")],
+        ]
+    )
+
+
+def _retry_message(title: str, reason: str) -> str:
+    return (
+        f"<b>{escape(title)}</b>\n\n{reason}\n"
+        "می‌خواهی دوباره تلاش کنم؟"
+    )
+
+
+async def notify_async_publish_failure(
+    *,
+    renderer: _BlogRenderer,
+    chat_id: int | str,
+    message_id: int | str | None,
+    title: str,
+    token: str,
+) -> None:
+    await _notify_admin(
+        renderer,
+        chat_id,
+        message_id,
+        _retry_message(title, "نوشتن مقاله به خطا خورد."),
+        inline_keyboard=_retry_keyboard(token),
+    )
+
+
+async def _notify_admin(
+    renderer: _BlogRenderer,
+    chat_id: int | str,
+    message_id: int | str | None,
+    text_value: str,
+    inline_keyboard: kb.InlineKeyboard | None = None,
+) -> None:
+    if message_id is not None:
+        await renderer.edit_message(
+            chat_id, message_id, text_value, inline_keyboard=inline_keyboard
+        )
+    elif inline_keyboard is not None:
+        await renderer.send_inline_text(chat_id, text_value, inline_keyboard)
+    else:
+        await renderer.send_text(chat_id, text_value)
 
 
 async def _publish(article: dict[str, object]) -> str:
     token = Settings.blog_automation_token
     if not token or not Settings.blog_automation_url:
         raise RuntimeError("Blog automation endpoint is not configured")
-    image_url = await generate_and_store_blog_image(
-        title=str(article.get("title") or "مقاله‌ی جدید میرزا"),
-        topic=str(article.get("topic") or article.get("title") or ""),
-        excerpt=str(article.get("excerpt") or ""),
-        visual_metaphor=str(article.get("visual_metaphor") or ""),
-    )
+    image_url = "https://getmirza.ir/blog/images/blog/persian-stt.png"
+    try:
+        image_url = await generate_and_store_blog_image(
+            title=str(article.get("title") or "مقاله‌ی جدید میرزا"),
+            topic=str(article.get("topic") or article.get("title") or ""),
+            excerpt=str(article.get("excerpt") or ""),
+            visual_metaphor=str(article.get("visual_metaphor") or ""),
+        )
+    except Exception:
+        logger.exception("Blog image generation failed; using the approved fallback image")
     async with httpx.AsyncClient(timeout=90) as client:
         response = await client.post(
             Settings.blog_automation_url,
@@ -174,22 +515,52 @@ async def handle_callback(event: CallbackEvent, ctx: BotRuntimeContext) -> bool:
         _write_state(state)
         await ctx.renderer.edit_message(event.chat_id, event.message_id, "پیشنهاد رد شد. برای مقاله‌ی بعدی ایده‌ی تازه بفرستید.")
         return True
-    if action != "approve":
+    if action == "stop":
+        title = str(proposal.get("title") or proposal.get("topic") or "مقاله")
+        await ctx.renderer.edit_message(
+            event.chat_id,
+            event.message_id,
+            f"<b>{escape(title)}</b>\n\nباشه، فعلاً تلاش نمی‌کنم. پیشنهاد برای بعد محفوظ است.",
+            inline_keyboard=kb.InlineKeyboard(),
+        )
         return True
-    await ctx.renderer.edit_message(event.chat_id, event.message_id, "در حال نوشتن و انتشار مقاله هستم…")
+    if action not in {"approve", "retry"}:
+        return True
+    title = str(proposal.get("title") or proposal.get("topic") or "مقاله")
+    status = (
+        "در حال تلاش دوباره برای نوشتن و انتشار"
+        if action == "retry"
+        else "در حال نوشتن و انتشار"
+    )
+    await ctx.renderer.edit_message(
+        event.chat_id,
+        event.message_id,
+        f"<b>{escape(title)}</b>\n\n{status} مقاله هستم…",
+        inline_keyboard=kb.InlineKeyboard(),
+    )
     try:
-        article = await _draft(str(proposal.get("topic") or proposal.get("title") or ""), full=True)
-        url = await _publish(article)
-        state.pop("proposal", None)
-        _write_state(state)
-        await ctx.renderer.send_text(event.chat_id, f"✅ مقاله منتشر شد:\n{url}")
+        await _submit_full_article(
+            str(proposal.get("topic") or proposal.get("title") or ""),
+            article_title=title,
+            chat_id=event.chat_id,
+            message_id=event.message_id,
+            bot_name=ctx.bot_name,
+            platform=event.platform,
+            proposal_token=token,
+        )
     except Exception:
-        logger.exception("Failed to publish approved blog article")
-        await ctx.renderer.send_text(event.chat_id, "انتشار مقاله ناموفق بود؛ پیشنهاد را نگه داشتم تا دوباره تلاش کنیم.")
+        logger.exception("Failed to queue approved blog article")
+        await _notify_admin(
+            ctx.renderer,
+            event.chat_id,
+            event.message_id,
+            _retry_message(title, "صف‌کردن نوشتن مقاله ناموفق بود."),
+            inline_keyboard=_retry_keyboard(token),
+        )
     return True
 
 
-async def _daily_loop(renderer: object) -> None:
+async def _daily_loop(renderer: _BlogRenderer) -> None:
     while True:
         now = datetime.now(TEHRAN)
         target = now.replace(hour=8, minute=0, second=0, microsecond=0)
@@ -201,7 +572,7 @@ async def _daily_loop(renderer: object) -> None:
         if state.get("last_prompt_date") == today or not Settings.admin_chat_id:
             continue
         try:
-            proposal = await _draft(DAILY_TOPIC_PROMPT, full=False)
+            proposal = await _draft(_daily_topic_prompt(today), full=False)
             token = secrets.token_urlsafe(9)
             topic = str(proposal.get("title") or DAILY_TOPIC_PROMPT)
             state["proposal"] = {"token": token, "topic": topic, **proposal}
@@ -223,7 +594,7 @@ async def _daily_loop(renderer: object) -> None:
             )
 
 
-def start(renderer: object) -> asyncio.Task[None] | None:
+def start(renderer: _BlogRenderer) -> asyncio.Task[None] | None:
     if not Settings.blog_automation_token or not Settings.blog_automation_url:
         logger.warning("Blog automation disabled: endpoint/token missing")
         return None

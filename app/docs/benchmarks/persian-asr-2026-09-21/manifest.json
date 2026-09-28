@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0",
+  "locale": "fa-IR",
+  "samples": [],
+  "providers": [
+    "openai",
+    "soniox",
+    "speechmatics",
+    "elevenlabs",
+    "gemini",
+    "grok",
+    "whisper",
+    "qwen",
+    "shenava"
+  ]
+}

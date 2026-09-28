@@ -97,11 +97,13 @@ async def _notify_progress(task: dict, now: float) -> None:
         if renderer and message_id is not None:
             elapsed_minutes = max(1, round((now - task["submitted_at"]) / 60))
             try:
+                from apps.bots.common.actions import processing_status_text
+
                 await renderer.edit_message(
                     chat_id,
                     message_id,
-                    text(
-                        "messages.task_still_processing",
+                    processing_status_text(
+                        meta.get("action_name"),
                         locale=locale,
                         minutes=elapsed_minutes,
                     ),
@@ -225,7 +227,23 @@ async def _poll_once() -> None:
 
     try:
         tasks = await pending_tasks.all_pending()
-    except Exception:
+    except Exception as exc:
+        name = type(exc).__name__
+        module = type(exc).__module__ or ""
+        if name in {
+            "TimeoutError",
+            "ConnectionError",
+            "ConnectionResetError",
+        } or (
+            "redis" in module
+            and name.endswith(("Error", "Timeout", "TimeoutError"))
+        ):
+            logger.warning(
+                "Poller: transient redis failure fetching pending tasks: %s: %s",
+                name,
+                exc,
+            )
+            return
         logger.exception("Poller: failed to fetch pending tasks")
         return
 

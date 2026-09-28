@@ -31,8 +31,12 @@ def _get_bot(bot_name: str) -> BaleBot:
 
 async def handle_bale_update(payload: dict[str, Any], bot_name: str) -> None:
     """Dispatch a Bale update through shared orchestration."""
+    from apps.bots.common.message_log import wrap_logging_renderer
+
     bot = _get_bot(bot_name)
-    renderer = BaleEventRenderer(bot)
+    renderer = wrap_logging_renderer(
+        BaleEventRenderer(bot), platform="bale", bot_name=bot_name
+    )
 
     bot_user_id = getattr(bot, "bot_user_id", None)
     bot_username = getattr(bot, "me", bot_name)

@@ -16,9 +16,14 @@ X_VIDEO_PATTERN = re.compile(
     r"^/[^/]+/status/\d+(?:/|$)",
 )
 INSTAGRAM_VIDEO_PATTERN = re.compile(
-    r"^/(?:reel|reels|p|tv|stories)/[^/]+(?:/|$)",
+    r"^/(?:reel|reels|p|tv|stories|share)/[^/]+(?:/|$)",
     re.IGNORECASE,
 )
+LINKEDIN_POST_PATTERN = re.compile(
+    r"^/(?:posts|feed/update|pulse|video)/",
+    re.IGNORECASE,
+)
+TELEGRAM_POST_PATTERN = re.compile(r"^/(?:s/)?[^/]+/\d+(?:/|$)")
 GDRIVE_PATTERN = re.compile(
     r"(?:drive\.google\.com|docs\.google\.com)",
     re.IGNORECASE,
@@ -41,6 +46,7 @@ class LinkKind(StrEnum):
     youtube = "youtube"
     x_video = "x_video"
     social_video = "social_video"
+    social_post = "social_post"
     gdrive = "gdrive"
     file = "file"
     webpage = "webpage"
@@ -51,9 +57,11 @@ def classify_url(url: str) -> LinkKind:
     if YOUTUBE_PATTERN.search(url):
         return LinkKind.youtube
     if is_x_video_url(url):
-        return LinkKind.x_video
+        return LinkKind.social_post
     if is_social_video_url(url):
-        return LinkKind.social_video
+        return LinkKind.social_post
+    if is_linkedin_post_url(url) or is_telegram_post_url(url):
+        return LinkKind.social_post
     if GDRIVE_PATTERN.search(url):
         return LinkKind.gdrive
     if FILE_EXT_PATTERN.search(url):
@@ -65,9 +73,45 @@ def is_x_video_url(url: str) -> bool:
     """Return whether a URL points to a public X/Twitter status."""
     parsed = urlparse(url.strip())
     host = parsed.netloc.lower().removeprefix("www.")
-    return host in {"x.com", "twitter.com"} and X_VIDEO_PATTERN.search(
+    return (
+        host in {"x.com", "twitter.com", "mobile.twitter.com"}
+        and X_VIDEO_PATTERN.search(parsed.path) is not None
+    )
+
+
+def social_platform_for_url(url: str) -> str | None:
+    """Return the social platform for a supported public post URL."""
+    parsed = urlparse(url.strip())
+    host = parsed.netloc.lower().removeprefix("www.")
+    if host in {
+        "x.com",
+        "twitter.com",
+        "mobile.twitter.com",
+    } and X_VIDEO_PATTERN.search(parsed.path):
+        return "x"
+    if host in {"instagram.com", "instagr.am"} and INSTAGRAM_VIDEO_PATTERN.search(
         parsed.path
-    ) is not None
+    ):
+        return "instagram"
+    if host in {"linkedin.com", "lnkd.in"} and (
+        host == "lnkd.in" or LINKEDIN_POST_PATTERN.search(parsed.path)
+    ):
+        return "linkedin"
+    if host in {"t.me", "telegram.me", "telegram.dog"} and TELEGRAM_POST_PATTERN.search(
+        parsed.path
+    ):
+        return "telegram"
+    return None
+
+
+def is_linkedin_post_url(url: str) -> bool:
+    """Return whether a URL points to a public LinkedIn post."""
+    return social_platform_for_url(url) == "linkedin"
+
+
+def is_telegram_post_url(url: str) -> bool:
+    """Return whether a URL points to a public Telegram post."""
+    return social_platform_for_url(url) == "telegram"
 
 
 def is_social_video_url(url: str) -> bool:

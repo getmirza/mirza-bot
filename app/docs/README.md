@@ -40,8 +40,10 @@ User → messenger adapter → common handler → AI Toolkit / USSO / Media / Sh
 | Link kind | Behavior |
 |-----------|----------|
 | YouTube | Async toolkit YouTube task |
+| X/Twitter, Instagram post | Async media transcription; fall back to post text/caption when no audio is available |
+| LinkedIn, Telegram post | Async social-post text extraction with summarize actions |
 | Direct file URL | Async OCR or transcribe by extension |
-| Webpage | Sync Jina Reader + optional completion |
+| Webpage | Async Jina Reader task + optional completion |
 | Google Drive | Fail-fast: ask user to upload / send direct file URL |
 
 ## Groups

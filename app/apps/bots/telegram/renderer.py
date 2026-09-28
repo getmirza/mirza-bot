@@ -242,6 +242,19 @@ class KurigramEventRenderer:
         """Delete a chat message."""
         await self.client.delete_messages(chat_id, int(message_id))
 
+    async def forward_message(
+        self,
+        from_chat_id: int | str,
+        message_id: int | str,
+        to_chat_id: int | str,
+    ) -> object | None:
+        """Forward one user message to another chat (e.g. admin DM)."""
+        return await self.client.forward_messages(
+            chat_id=to_chat_id,
+            from_chat_id=from_chat_id,
+            message_ids=int(message_id),
+        )
+
     async def download_document(
         self, chat_id: int | str, message_id: int | str
     ) -> bytes | None:

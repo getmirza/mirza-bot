@@ -35,8 +35,12 @@ async def fetch_balance(
     """Return formatted balance message for the active workspace, if any."""
     try:
         data = await SaasClient.get_quota("coin", user_id, workspace_id=workspace_id)
-        billing_mode = data.get("billing_mode") or "postpaid"
+        billing_mode = data.get("billing_mode")
         unit = data.get("unit") or text("labels.coin_unit", locale=locale)
+        if billing_mode is None and "quota" in data and "leftover" not in data:
+            quota = format_quota(data.get("available", data.get("quota", 0)))
+            return text("messages.balance", locale=locale, quota=quota, unit=unit)
+        billing_mode = billing_mode or "postpaid"
         if billing_mode == "postpaid":
             leftover = format_quota(data.get("leftover", 0))
             headroom = format_quota(

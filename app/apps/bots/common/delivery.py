@@ -192,9 +192,9 @@ async def deliver_result(
     """
     Send AI result — always as reply to the original user message.
 
-    - Result ≤ 4096 chars → send as text (chunked if needed)
+    - Result ≤ 4096 chars → send as text
     - Result > 4096 chars  → upload as a document
-      (DOCX on Bale; Markdown elsewhere)
+      (DOCX on Bale; Markdown ``.md`` on Telegram)
     - If docx_url is provided, send DOCX file along with the result
     - processing_message_id is deleted after successful delivery.
     """
@@ -518,8 +518,24 @@ async def deliver_md_result(
     )
 
 
+def is_upstream_credit_error(error_text: str) -> bool:
+    """Detect provider-credit failures that are not user quota failures."""
+    lowered = error_text.lower()
+    markers = (
+        "upstream_insufficient_credits",
+        "openrouter_insufficient_credits",
+        "openroutercreditsexhaustederror",
+        "openrouter credits exhausted",
+        "upstream http 402",
+        "requires more credits",
+    )
+    return any(marker in lowered for marker in markers)
+
+
 def is_insufficient_credit_error(error_text: str) -> bool:
-    """Detect quota/credit errors from AI Toolkit."""
+    """Detect end-user quota errors from AI Toolkit."""
+    if is_upstream_credit_error(error_text):
+        return False
     lowered = error_text.lower()
     markers = (
         "insufficient",

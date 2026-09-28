@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 import yaml
@@ -12,9 +13,14 @@ from server.config import Settings
 DEFAULT_LOCALE = "fa"
 
 
-@lru_cache(maxsize=8)
-def _load_locale(locale: str) -> dict[str, Any]:
-    path = Settings.base_dir / "texts" / f"{locale}.yaml"
+def _locale_path(locale: str) -> Path:
+    return Settings.base_dir / "texts" / f"{locale}.yaml"
+
+
+@lru_cache(maxsize=16)
+def _load_locale_at(locale: str, mtime_ns: int) -> dict[str, Any]:
+    """Load a locale file; *mtime_ns* busts the cache when the YAML changes."""
+    path = _locale_path(locale)
     if not path.exists() and locale != DEFAULT_LOCALE:
         return _load_locale(DEFAULT_LOCALE)
     with path.open(encoding="utf-8") as f:
@@ -22,6 +28,22 @@ def _load_locale(locale: str) -> dict[str, Any]:
     if not isinstance(data, dict):
         return {}
     return data
+
+
+def _load_locale(locale: str) -> dict[str, Any]:
+    path = _locale_path(locale)
+    try:
+        mtime_ns = path.stat().st_mtime_ns
+    except OSError:
+        if locale != DEFAULT_LOCALE:
+            return _load_locale(DEFAULT_LOCALE)
+        return {}
+    return _load_locale_at(locale, mtime_ns)
+
+
+def clear_locale_cache() -> None:
+    """Drop cached locale dictionaries (tests / hot-reload helpers)."""
+    _load_locale_at.cache_clear()
 
 
 def text(key: str, locale: str = DEFAULT_LOCALE, **kwargs: object) -> str:

@@ -102,6 +102,22 @@ class BaleEventRenderer:
         except Exception:
             logger.debug("Bale typing action failed for chat_id=%s", chat_id)
 
+    async def forward_message(
+        self,
+        from_chat_id: int | str,
+        message_id: int | str,
+        to_chat_id: int | str,
+    ) -> object | None:
+        """Best-effort forward; Bale client may not expose forwardMessage."""
+        forward = getattr(self.bot, "forward_message", None)
+        if forward is None:
+            return None
+        return await forward(
+            chat_id=to_chat_id,
+            from_chat_id=from_chat_id,
+            message_id=int(message_id),
+        )
+
     async def send_text(
         self,
         chat_id: int | str,

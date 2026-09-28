@@ -18,6 +18,7 @@ from apps.bots.common.link_router import (
     classify_url,
     gdrive_direct_download_url,
     is_audio_video_url,
+    social_platform_for_url,
 )
 from server.config import Settings
 from utils.clients.media import MediaClient
@@ -545,39 +546,30 @@ async def submit_url(
         meta["source_type"] = "youtube"
         return await submit_youtube(url, user_id, meta, workspace_id)
 
-    if kind == LinkKind.x_video:
-        meta["source_type"] = "x_video"
-        task_uid = await submit_transcribe_url(url, user_id, meta, workspace_id)
-        if task_uid:
-            from apps.ai.pending_tasks import add as add_pending_task
+    if kind == LinkKind.social_post:
+        platform = social_platform_for_url(url) or "social"
+        if platform in {"x", "instagram"}:
+            meta["source_type"] = f"{platform}_video"
+            meta["social_platform"] = platform
+            task_uid = await submit_transcribe_url(url, user_id, meta, workspace_id)
+            if task_uid:
+                from apps.ai.pending_tasks import add as add_pending_task
 
-            await add_pending_task(
-                task_uid=task_uid,
-                task_type="transcribe",
-                user_id=user_id,
-                meta_data=meta,
-            )
-            await _record_job_received(
-                task_uid=task_uid, meta=meta, source_type="x_video"
-            )
-        return task_uid
-
-    if kind == LinkKind.social_video:
-        meta["source_type"] = "social_video"
-        task_uid = await submit_transcribe_url(url, user_id, meta, workspace_id)
-        if task_uid:
-            from apps.ai.pending_tasks import add as add_pending_task
-
-            await add_pending_task(
-                task_uid=task_uid,
-                task_type="transcribe",
-                user_id=user_id,
-                meta_data=meta,
-            )
-            await _record_job_received(
-                task_uid=task_uid, meta=meta, source_type="social_video"
-            )
-        return task_uid
+                await add_pending_task(
+                    task_uid=task_uid,
+                    task_type="transcribe",
+                    user_id=user_id,
+                    meta_data=meta,
+                )
+                await _record_job_received(
+                    task_uid=task_uid,
+                    meta=meta,
+                    source_type=f"{platform}_video",
+                )
+            return task_uid
+        meta["source_type"] = f"{platform}_post"
+        meta["social_platform"] = platform
+        return await submit_webpage(url, user_id, meta, workspace_id)
 
     if kind in (LinkKind.file, LinkKind.gdrive):
         if kind == LinkKind.gdrive:

@@ -1,0 +1,313 @@
+"""Admin watchdog: alert when a user request stays unanswered too long.
+
+Primary signal is Redis pending AI tasks older than the threshold (a
+\"processing…\" ack is logged as outbound, so MessageLog silence alone
+misses the Hamidi failure mode). MessageLog silence is a secondary
+signal for handler crashes with no pending record.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from typing import Any
+
+from apps.ai import pending_tasks
+from server.config import Settings
+
+logger = logging.getLogger(__name__)
+
+WATCHDOG_INTERVAL_SECONDS = 60
+# Default: 10 minutes. Override with UNANSWERED_WATCHDOG_SECONDS.
+DEFAULT_THRESHOLD_SECONDS = 600
+_ALERT_CLAIM_PREFIX = "admin_watchdog_alerted:"
+_ALERT_CLAIM_TTL = 86400  # one alert per stuck item per day
+
+
+def _threshold_seconds() -> int:
+    raw = getattr(Settings, "unanswered_watchdog_seconds", None)
+    if raw is None:
+        import os
+
+        return int(os.getenv("UNANSWERED_WATCHDOG_SECONDS", str(DEFAULT_THRESHOLD_SECONDS)))
+    return int(raw)
+
+
+def format_stuck_admin_alert(ctx: dict[str, Any]) -> str:
+    """Short Persian context for a stuck request (forward carries the payload)."""
+    mins = max(1, round(float(ctx.get("age_seconds") or 0) / 60))
+    lines = [
+        "🧡 نیاز کاربر باز است",
+        f"age: ~{mins} دقیقه",
+        f"bot: {ctx.get('bot_name') or '?'}",
+        f"chat: {ctx.get('chat_id') or '?'}",
+        f"user: {ctx.get('user_id') or '?'}",
+    ]
+    if ctx.get("username"):
+        lines.append(f"username: {ctx['username']}")
+    if ctx.get("task_type"):
+        lines.append(f"task: {ctx['task_type']}")
+    if ctx.get("task_uid"):
+        lines.append(f"uid: {ctx['task_uid']}")
+    if ctx.get("action_name"):
+        lines.append(f"action: {ctx['action_name']}")
+    if ctx.get("toolkit_status"):
+        lines.append(f"toolkit: {ctx['toolkit_status']}")
+    reason = ctx.get("reason") or ctx.get("source") or "?"
+    lines.append(f"why: {reason}")
+    preview = (ctx.get("request_preview") or "").strip()
+    if preview:
+        lines.append(f"hint: {preview[:200]}")
+    return "\n".join(lines)
+
+
+async def _claim_alert(key: str) -> bool:
+    """True only the first time we alert for this stuck item."""
+    from server.db import get_redis
+
+    redis = get_redis()
+    if redis is None:
+        return True
+    claimed = await redis.set(
+        f"{_ALERT_CLAIM_PREFIX}{key}", "1", nx=True, ex=_ALERT_CLAIM_TTL
+    )
+    return bool(claimed)
+
+
+async def _fetch_toolkit_status(task_type: str, task_uid: str) -> str | None:
+    """Best-effort status string from toolkit; never raises."""
+    try:
+        from apps.ai.clients import (
+            OCRClient,
+            PrompticClient,
+            TranscribeClient,
+            WebpageClient,
+            YoutubeClient,
+        )
+
+        client_map = {
+            "ocr": OCRClient,
+            "transcribe": TranscribeClient,
+            "youtube": YoutubeClient,
+            "webpage": WebpageClient,
+            "promptic": PrompticClient,
+        }
+        client = client_map.get(task_type)
+        if client is None:
+            return None
+        # Clients expose get_task / status helpers differently; poller uses
+        # get_result only on completed. Prefer a light status if available.
+        get_status = getattr(client, "get_status", None) or getattr(
+            client, "get_task", None
+        )
+        if get_status is None:
+            return None
+        data = await get_status(task_uid)
+        if isinstance(data, dict):
+            return str(
+                data.get("task_status")
+                or data.get("status")
+                or data.get("state")
+                or "?"
+            )
+        return str(getattr(data, "task_status", None) or data)
+    except Exception:
+        logger.debug(
+            "Watchdog: toolkit status fetch failed for %s", task_uid, exc_info=True
+        )
+        return None
+
+
+async def _notify_admin(ctx: dict[str, Any]) -> None:
+    from apps.ai.routes import _admin_chat_id_for_platform
+    from apps.bots.common.admin_notify import notify_admin_with_user_message
+    from apps.bots.common.renderer_registry import get_renderer
+
+    platform = str(ctx.get("platform") or "telegram")
+    admin_id = _admin_chat_id_for_platform(platform)
+    if not admin_id:
+        return
+    if str(admin_id) == str(ctx.get("chat_id")):
+        return
+
+    bot_name = ctx.get("bot_name")
+    renderer = get_renderer(str(bot_name)) if bot_name else None
+    if renderer is None:
+        from apps.bots.common.renderer_registry import get_renderer_for_platform
+
+        renderer = get_renderer_for_platform(platform)
+    if renderer is None:
+        logger.warning("Watchdog: no renderer to notify admin")
+        return
+
+    await notify_admin_with_user_message(
+        renderer,
+        admin_id=admin_id,
+        user_chat_id=ctx.get("chat_id"),
+        user_message_id=ctx.get("reply_to_message_id"),
+        context_text=format_stuck_admin_alert(ctx),
+        platform=platform,
+    )
+
+
+async def _scan_pending(now: float, threshold: float) -> None:
+    try:
+        tasks = await pending_tasks.all_pending()
+    except Exception:
+        logger.exception("Watchdog: failed to list pending tasks")
+        return
+
+    for task in tasks:
+        submitted = float(task.get("submitted_at") or 0)
+        age = now - submitted
+        if age < threshold:
+            continue
+        task_uid = task["task_uid"]
+        if not await _claim_alert(f"pending:{task_uid}"):
+            continue
+
+        meta = task.get("meta_data") or {}
+        toolkit_status = await _fetch_toolkit_status(task["task_type"], task_uid)
+        preview_bits = [
+            meta.get("file_name_hint"),
+            meta.get("url"),
+            meta.get("action_name"),
+            meta.get("prompt_name"),
+        ]
+        request_preview = next((str(b) for b in preview_bits if b), "(pending AI task)")
+
+        reason = "pending_over_threshold"
+        if toolkit_status:
+            reason = f"toolkit_status={toolkit_status}"
+
+        ctx = {
+            "source": "pending",
+            "age_seconds": age,
+            "bot_name": meta.get("bot_name"),
+            "platform": meta.get("platform") or "telegram",
+            "chat_id": meta.get("chat_id"),
+            "user_id": meta.get("user_id") or task.get("user_id"),
+            "username": meta.get("username"),
+            "request_preview": request_preview,
+            "content_type": meta.get("content_type"),
+            "task_uid": task_uid,
+            "task_type": task.get("task_type"),
+            "action_name": meta.get("action_name") or meta.get("prompt_name"),
+            "toolkit_status": toolkit_status,
+            "reason": reason,
+            "reply_to_message_id": meta.get("reply_to_message_id"),
+        }
+        await _notify_admin(ctx)
+
+
+async def _scan_message_log_silence(now: float, threshold: float) -> None:
+    """Inbound private messages with no outbound reply and no matching pending."""
+    try:
+        from datetime import UTC, datetime
+
+        from apps.bots.common.models import MessageLog
+    except Exception:
+        logger.debug("Watchdog: MessageLog unavailable", exc_info=True)
+        return
+
+    # Window: [threshold, threshold + interval*2] so we don't re-scan ancient rows
+    # forever; Redis claim still dedupes.
+    older_than = datetime.fromtimestamp(now - threshold, tz=UTC)
+    newer_than = datetime.fromtimestamp(
+        now - threshold - WATCHDOG_INTERVAL_SECONDS * 3, tz=UTC
+    )
+
+    try:
+        inbound = await MessageLog.find(
+            {
+                "direction": "inbound",
+                "chat_type": {"$in": ["private", "Private", None]},
+                "created_at": {"$lte": older_than, "$gte": newer_than},
+            }
+        ).to_list()
+    except Exception:
+        logger.exception("Watchdog: MessageLog query failed")
+        return
+
+    # Build set of reply targets covered by still-pending tasks
+    pending_reply_ids: set[str] = set()
+    try:
+        for task in await pending_tasks.all_pending():
+            meta = task.get("meta_data") or {}
+            rid = meta.get("reply_to_message_id") or meta.get("message_id")
+            if rid is not None:
+                pending_reply_ids.add(str(rid))
+    except Exception:
+        pass
+
+    for row in inbound:
+        mid = row.message_id
+        if not mid:
+            continue
+        claim_key = f"msg:{row.platform}:{row.chat_id}:{mid}"
+        if not await _claim_alert(claim_key):
+            continue
+        if str(mid) in pending_reply_ids:
+            continue
+
+        # Any outbound that replies to this inbound counts as an answer
+        # (including processing ack). Silence path is only for true mute.
+        try:
+            answered = await MessageLog.find_one(
+                {
+                    "direction": "outbound",
+                    "chat_id": row.chat_id,
+                    "reply_to_message_id": str(mid),
+                }
+            )
+        except Exception:
+            continue
+        if answered is not None:
+            continue
+
+        age = now - row.created_at.replace(tzinfo=UTC).timestamp()
+        preview = (row.content or row.file_name or row.content_type or "")[:300]
+        ctx = {
+            "source": "message_log",
+            "age_seconds": age,
+            "bot_name": row.bot_name,
+            "platform": row.platform or "telegram",
+            "chat_id": row.chat_id,
+            "user_id": row.platform_user_id,
+            "username": row.username,
+            "request_preview": preview or "(empty)",
+            "content_type": row.content_type,
+            "task_uid": None,
+            "task_type": None,
+            "action_name": None,
+            "toolkit_status": None,
+            "reason": "no_outbound_no_pending",
+            "reply_to_message_id": mid,
+        }
+        await _notify_admin(ctx)
+
+
+async def run_unanswered_watchdog() -> None:
+    """Forever loop: scan pending + MessageLog silence and alert admin."""
+    logger.info(
+        "Unanswered-request watchdog started (threshold=%ss, interval=%ss)",
+        _threshold_seconds(),
+        WATCHDOG_INTERVAL_SECONDS,
+    )
+    while True:
+        try:
+            now = time.time()
+            threshold = float(_threshold_seconds())
+            await _scan_pending(now, threshold)
+            await _scan_message_log_silence(now, threshold)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Watchdog tick failed")
+        await asyncio.sleep(WATCHDOG_INTERVAL_SECONDS)
+
+
+async def start_unanswered_watchdog() -> None:
+    """Register with FastAPI init_functions (same pattern as task_poller)."""
+    asyncio.create_task(run_unanswered_watchdog(), name="unanswered-watchdog")

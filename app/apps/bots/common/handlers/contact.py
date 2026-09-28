@@ -28,6 +28,15 @@ async def handle_contact_event(
     contact_user_id: int | str,
 ) -> None:
     """Complete onboarding after the user shares a verified contact."""
+    from apps.bots.common.message_log import log_inbound
+
+    await log_inbound(
+        event,
+        bot_name=ctx.bot_name,
+        content=phone_number,
+        content_type="contact",
+    )
+
     locale = await resolve_locale(event)
     if not contact_user_id_matches(event, contact_user_id):
         await ctx.renderer.send_text(
@@ -45,7 +54,7 @@ async def handle_contact_event(
     )
 
     try:
-        bot_user, _is_new = await get_or_create_bot_user_from_contact(
+        bot_user, is_new = await get_or_create_bot_user_from_contact(
             event,
             phone_number,
             referrer_code=referral_code,
@@ -58,6 +67,18 @@ async def handle_contact_event(
             reply_to=event.message_id,
         )
         return
+
+    if is_new:
+        try:
+            from apps.bots.common.admin_notify import notify_admin_new_signup
+
+            await notify_admin_new_signup(
+                ctx.renderer, event=event, bot_user=bot_user
+            )
+        except Exception:
+            logger.exception(
+                "Failed to notify admin about new signup chat=%s", event.chat_id
+            )
 
     invite_token = (
         await team_invites.pop_pending_invite(event.platform, messenger_id)

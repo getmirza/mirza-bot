@@ -1,0 +1,378 @@
+"""User-needs assurance: make sure real user requests get real answers.
+
+Complements the 10-minute unanswered watchdog with a periodic digest that
+classifies recent inbound requests as met / unmet, so the admin's inbox
+is the source of truth for \"are users getting what they need?\".
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import re
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from urllib.parse import urlparse
+
+from server.config import Settings
+
+logger = logging.getLogger(__name__)
+
+# How often to DM admin a needs digest (default 3 hours).
+DEFAULT_DIGEST_SECONDS = 3 * 60 * 60
+# Look back this far when building the digest.
+DEFAULT_LOOKBACK_HOURS = 24
+# Don't re-forward the same unmet inbound more often than this.
+_FORWARD_CLAIM_TTL = 6 * 60 * 60
+
+_PROCESSING_PREFIXES = ("در حال", "Processing")
+_ERROR_SNIPPETS = (
+    "خطایی رخ داد",
+    "خطایی در پردازش",
+    "بیش از حد طول کشید",
+    "با ادمین تماس",
+    "An error occurred",
+    "took too long",
+)
+_NOISE_COMMANDS = {"/start", "/help", "/menu", "/gift", "/balance", "/lang"}
+_PHONE_RE = re.compile(r"^[\s\d+\-()]{8,20}$")
+
+
+def _digest_seconds() -> int:
+    raw = getattr(Settings, "needs_digest_seconds", None)
+    if raw is None:
+        return int(os.getenv("NEEDS_DIGEST_SECONDS", str(DEFAULT_DIGEST_SECONDS)))
+    return int(raw)
+
+
+def _lookback_hours() -> int:
+    raw = getattr(Settings, "needs_lookback_hours", None)
+    if raw is None:
+        return int(os.getenv("NEEDS_LOOKBACK_HOURS", str(DEFAULT_LOOKBACK_HOURS)))
+    return int(raw)
+
+
+def is_content_request(
+    *,
+    content: str,
+    content_type: str | None,
+    file_name: str | None = None,
+) -> bool:
+    """True when this inbound is a real user need (not /start / phone / menu)."""
+    ct = (content_type or "text").lower()
+    if ct in {"contact"}:
+        return False
+    if ct in {"voice", "audio", "video", "document", "photo", "image"}:
+        return True
+    if file_name:
+        return True
+    text = (content or "").strip()
+    if not text:
+        return False
+    first = text.split()[0].lower() if text.split() else ""
+    if first.startswith("/") and first.split("@")[0] in _NOISE_COMMANDS:
+        return False
+    if _PHONE_RE.match(text.replace(" ", "")):
+        return False
+    # URL or long-ish text / caption instruction
+    if "://" in text or text.startswith("www."):
+        return True
+    if len(text) >= 8:
+        return True
+    # short numeric replies like «۱» after a bot menu — treat as content intent
+    if text.isdigit() and len(text) <= 3:
+        return True
+    return False
+
+
+def is_satisfying_reply(
+    *,
+    content: str,
+    content_type: str | None,
+    file_name: str | None = None,
+) -> bool:
+    """
+    True when an outbound message counts as meeting the user's need.
+
+    Processing heartbeats and error apologies do NOT count — those are why
+    the admin lost confidence (Hamidi stayed on «در حال پردازش…»).
+    Documents and non-error text/captions do count.
+    """
+    ct = (content_type or "text").lower()
+    if ct in {"document", "photo", "image", "video", "audio", "voice"}:
+        return True
+    if file_name:
+        return True
+    text = (content or "").strip()
+    if not text:
+        return False
+    if any(text.startswith(p) for p in _PROCESSING_PREFIXES):
+        return False
+    if any(s in text for s in _ERROR_SNIPPETS):
+        return False
+    # Menu / onboarding fluff after /start is not a content answer; still
+    # allow substantial bot replies (summaries, transcripts, explanations).
+    if len(text) < 20:
+        return False
+    return True
+
+
+def is_failure_reply(*, content: str) -> bool:
+    text = (content or "").strip()
+    return any(s in text for s in _ERROR_SNIPPETS)
+
+
+async def _claim(key: str, ttl: int) -> bool:
+    from server.db import get_redis
+
+    redis = get_redis()
+    if redis is None:
+        return True
+    return bool(await redis.set(f"needs_assurance:{key}", "1", nx=True, ex=ttl))
+
+
+def _host_hint(text: str) -> str:
+    for part in (text or "").split():
+        if "://" in part or part.startswith("www."):
+            try:
+                host = urlparse(part if "://" in part else f"https://{part}").netloc
+                return host or part[:40]
+            except Exception:
+                return part[:40]
+    return (text or "")[:60]
+
+
+async def _classify_window(since: datetime) -> dict[str, list[dict[str, Any]]]:
+    """Return buckets: met, unmet_stuck, unmet_failed, unmet_silence."""
+    from apps.ai import pending_tasks
+    from apps.bots.common.models import MessageLog
+
+    inbound = await MessageLog.find(
+        {
+            "direction": "inbound",
+            "created_at": {"$gte": since},
+            "chat_type": {"$in": ["private", "Private", None]},
+        }
+    ).to_list()
+
+    pending_by_reply: dict[str, dict] = {}
+    try:
+        for task in await pending_tasks.all_pending():
+            meta = task.get("meta_data") or {}
+            rid = meta.get("reply_to_message_id")
+            if rid is not None:
+                pending_by_reply[str(rid)] = task
+    except Exception:
+        logger.debug("needs: pending list failed", exc_info=True)
+
+    buckets: dict[str, list[dict[str, Any]]] = {
+        "met": [],
+        "unmet_stuck": [],
+        "unmet_failed": [],
+        "unmet_silence": [],
+    }
+
+    for row in inbound:
+        content = row.content or ""
+        if not is_content_request(
+            content=content,
+            content_type=row.content_type,
+            file_name=row.file_name,
+        ):
+            continue
+        mid = str(row.message_id or "")
+        if not mid:
+            continue
+
+        outs = await MessageLog.find(
+            {
+                "direction": "outbound",
+                "chat_id": row.chat_id,
+                "reply_to_message_id": mid,
+            }
+        ).to_list()
+        outs.sort(key=lambda o: o.created_at or datetime.min.replace(tzinfo=UTC))
+
+        # also replies that targeted an intermediate outbound for this inbound
+        out_ids = {str(o.message_id) for o in outs if o.message_id}
+        if out_ids:
+            chained = await MessageLog.find(
+                {
+                    "direction": "outbound",
+                    "chat_id": row.chat_id,
+                    "reply_to_message_id": {"$in": list(out_ids)},
+                }
+            ).to_list()
+            outs = list(outs) + list(chained)
+
+        pending = pending_by_reply.get(mid)
+        satisfied = any(
+            is_satisfying_reply(
+                content=o.content or "",
+                content_type=o.content_type,
+                file_name=o.file_name,
+            )
+            for o in outs
+        )
+        failed = any(is_failure_reply(content=o.content or "") for o in outs)
+
+        item = {
+            "chat_id": row.chat_id,
+            "message_id": mid,
+            "username": row.username,
+            "first_name": row.first_name,
+            "bot_name": row.bot_name,
+            "platform": row.platform or "telegram",
+            "content_type": row.content_type,
+            "preview": _host_hint(content) or (row.file_name or row.content_type or ""),
+            "created_at": row.created_at,
+            "pending_task": pending["task_uid"] if pending else None,
+            "pending_type": pending["task_type"] if pending else None,
+        }
+
+        if satisfied:
+            buckets["met"].append(item)
+        elif pending:
+            buckets["unmet_stuck"].append(item)
+        elif failed:
+            buckets["unmet_failed"].append(item)
+        elif outs:
+            # only processing heartbeats left
+            buckets["unmet_stuck"].append(item)
+        else:
+            buckets["unmet_silence"].append(item)
+
+    return buckets
+
+
+async def _notify_unmet_item(item: dict[str, Any], *, reason: str) -> None:
+    from apps.ai.routes import _admin_chat_id_for_platform
+    from apps.bots.common.admin_notify import notify_admin_with_user_message
+    from apps.bots.common.renderer_registry import (
+        get_renderer,
+        get_renderer_for_platform,
+    )
+
+    claim_key = f"fwd:{item['platform']}:{item['chat_id']}:{item['message_id']}"
+    if not await _claim(claim_key, _FORWARD_CLAIM_TTL):
+        return
+
+    platform = str(item.get("platform") or "telegram")
+    admin_id = _admin_chat_id_for_platform(platform)
+    if not admin_id:
+        return
+
+    bot_name = item.get("bot_name")
+    renderer = get_renderer(str(bot_name)) if bot_name else None
+    if renderer is None:
+        renderer = get_renderer_for_platform(platform)
+    if renderer is None:
+        return
+
+    who = item.get("username") or item.get("first_name") or "?"
+    lines = [
+        "🧡 نیاز کاربر باز است — رسیدگی کن",
+        f"why: {reason}",
+        f"user: @{who}" if item.get("username") else f"user: {who}",
+        f"chat: {item.get('chat_id')}",
+        f"type: {item.get('content_type')}",
+        f"hint: {item.get('preview')}",
+    ]
+    if item.get("pending_task"):
+        lines.append(f"pending: {item['pending_type']} {item['pending_task']}")
+
+    await notify_admin_with_user_message(
+        renderer,
+        admin_id=admin_id,
+        user_chat_id=item.get("chat_id"),
+        user_message_id=item.get("message_id"),
+        context_text="\n".join(lines),
+        platform=platform,
+    )
+
+
+async def run_needs_digest_once() -> dict[str, int]:
+    """Classify lookback window, DM admin summary, forward newly unmet items."""
+    from apps.ai.routes import _admin_chat_id_for_platform
+    from apps.bots.common.renderer_registry import get_renderer_for_platform
+
+    lookback = _lookback_hours()
+    since = datetime.now(UTC) - timedelta(hours=lookback)
+    buckets = await _classify_window(since)
+
+    counts = {k: len(v) for k, v in buckets.items()}
+    unmet = (
+        buckets["unmet_stuck"]
+        + buckets["unmet_failed"]
+        + buckets["unmet_silence"]
+    )
+    total_content = sum(counts.values())
+
+    lines = [
+        "📋 گزارش اطمینان از نیاز کاربران",
+        f"بازه: {lookback} ساعت اخیر",
+        f"درخواست‌های محتوایی: {total_content}",
+        f"✅ برطرف‌شده: {counts['met']}",
+        f"⏳ گیر کرده / فقط «در حال…»: {counts['unmet_stuck']}",
+        f"❌ خطای اعلام‌شده به یوزر: {counts['unmet_failed']}",
+        f"🔇 بدون هیچ جواب: {counts['unmet_silence']}",
+    ]
+    if not unmet:
+        lines.append("همهٔ درخواست‌های محتوایی این بازه جواب واقعی گرفته‌اند.")
+    else:
+        lines.append("موارد باز را جداگانه فوروارد می‌کنم.")
+
+    admin_id = _admin_chat_id_for_platform("telegram")
+    renderer = get_renderer_for_platform("telegram")
+    if admin_id and renderer:
+        try:
+            await asyncio.wait_for(
+                renderer.send_text(admin_id, "\n".join(lines)),
+                timeout=10,
+            )
+        except Exception:
+            logger.exception("needs digest: summary send failed")
+
+    reason_map = {
+        "unmet_stuck": "stuck_or_processing_only",
+        "unmet_failed": "user_saw_error",
+        "unmet_silence": "no_outbound",
+    }
+    for bucket_name, reason in reason_map.items():
+        for item in buckets[bucket_name]:
+            try:
+                await _notify_unmet_item(item, reason=reason)
+            except Exception:
+                logger.exception(
+                    "needs digest: forward failed chat=%s mid=%s",
+                    item.get("chat_id"),
+                    item.get("message_id"),
+                )
+
+    logger.info("needs digest complete %s", counts)
+    return counts
+
+
+async def run_needs_assurance_loop() -> None:
+    interval = _digest_seconds()
+    logger.info(
+        "User-needs assurance started (digest every %ss, lookback %sh)",
+        interval,
+        _lookback_hours(),
+    )
+    # First digest shortly after boot so ops get a baseline without waiting
+    # a full interval — but wait a bit for renderers to register.
+    await asyncio.sleep(45)
+    while True:
+        try:
+            await run_needs_digest_once()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("needs assurance tick failed")
+        await asyncio.sleep(interval)
+
+
+async def start_needs_assurance() -> None:
+    asyncio.create_task(run_needs_assurance_loop(), name="user-needs-assurance")

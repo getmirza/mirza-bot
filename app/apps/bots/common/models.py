@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import ClassVar, Literal
 
-from fastapi_mongo_base.models import UserOwnedEntity
+from fastapi_mongo_base.models import ASCENDING, BaseEntity, IndexModel, UserOwnedEntity
 from pydantic import Field
 
 
@@ -89,3 +89,37 @@ class Artifact(UserOwnedEntity):
     base_name: str | None = None
     mime_type: str | None = None
     meta_data: dict | None = None
+
+
+class MessageLog(BaseEntity):
+    """Audit log of inbound user messages and outbound bot replies (30-day TTL)."""
+
+    direction: Literal["inbound", "outbound"] = "inbound"
+    platform: str = "telegram"
+    bot_name: str | None = None
+    chat_id: str = ""
+    chat_type: str | None = None
+    message_id: str | None = None
+    reply_to_message_id: str | None = None
+    platform_user_id: str | None = None
+    username: str | None = None
+    first_name: str | None = None
+    last_name: str | None = None
+    content: str = ""
+    content_type: str = "text"
+    file_name: str | None = None
+    file_id: str | None = None
+
+    class Settings:
+        keep_nulls = False
+        validate_on_save = True
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel(
+                [("created_at", ASCENDING)],
+                expireAfterSeconds=30 * 24 * 60 * 60,
+            ),
+            IndexModel([("platform_user_id", ASCENDING), ("created_at", ASCENDING)]),
+            IndexModel([("chat_id", ASCENDING), ("created_at", ASCENDING)]),
+            IndexModel([("platform", ASCENDING), ("message_id", ASCENDING)]),
+        ]

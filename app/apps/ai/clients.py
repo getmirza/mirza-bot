@@ -6,8 +6,11 @@ Verified against live OpenAPI at https://getmirza.ir/api/ai/v1/openapi.json
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Protocol
+
+import httpx
 
 from server.config import Settings
 from utils.clients.toolkit import (
@@ -65,6 +68,16 @@ class JsonResponse(Protocol):
     def json(self) -> object:
         """Return the decoded JSON body."""
         ...
+
+
+class PrompticRequestClient(Protocol):
+    async def post(
+        self,
+        url: str,
+        *,
+        params: dict[str, str],
+        json: dict[str, Any],
+    ) -> httpx.Response: ...
 
 
 def _raise_for_credits_status(resp: JsonResponse) -> None:
@@ -281,6 +294,60 @@ class WebpageClient:
             return completed_result_or_raise(resp.json(), task_uid, "Webpage")
 
 
+def _promptic_response_is_transient(resp: httpx.Response) -> bool:
+    if resp.status_code in {502, 503, 504}:
+        return True
+    if resp.status_code != 401:
+        return False
+    body = getattr(resp, "text", "") or ""
+    return "sso.getmirza.ir" in body and any(
+        code in body for code in ("502", "503", "504")
+    )
+
+
+async def _post_promptic_with_retry(
+    client: PrompticRequestClient,
+    *,
+    prompt_name: str,
+    payload: dict[str, Any],
+    params: dict[str, str],
+    retry_once: bool,
+) -> httpx.Response:
+    max_attempts = 2 if retry_once else 1
+    for attempt in range(1, max_attempts + 1):
+        try:
+            response = await client.post("/promptic", params=params, json=payload)
+        except (httpx.TimeoutException, httpx.ConnectError) as exc:
+            if attempt >= max_attempts:
+                raise
+            delay = 0.8 * (2 ** (attempt - 1))
+            logger.warning(
+                "promptic retry prompt=%s attempt=%s/%s error=%s delay=%.1fs",
+                prompt_name,
+                attempt,
+                max_attempts,
+                type(exc).__name__,
+                delay,
+            )
+            await asyncio.sleep(delay)
+            continue
+
+        if _promptic_response_is_transient(response) and attempt < max_attempts:
+            delay = 0.8 * (2 ** (attempt - 1))
+            logger.warning(
+                "promptic retry prompt=%s attempt=%s/%s status_code=%s delay=%.1fs",
+                prompt_name,
+                attempt,
+                max_attempts,
+                response.status_code,
+                delay,
+            )
+            await asyncio.sleep(delay)
+            continue
+        return response
+    raise RuntimeError("Promptic request exhausted retries without a response")
+
+
 class PrompticClient:
     """Execute named prompt templates via AI Toolkit promptic."""
 
@@ -293,6 +360,7 @@ class PrompticClient:
         blocking: bool = False,
         meta_data: dict[str, object] | None = None,
         workspace_id: str | None = None,
+        retry_once: bool = False,
     ) -> dict:
         """Run a prompt template and return the task payload."""
         payload: dict[str, Any] = {"input_variables": input_variables}
@@ -314,14 +382,16 @@ class PrompticClient:
             payload["meta_data"] = meta_data
 
         async with toolkit_client() as c:
-            resp = await c.post(
-                "/promptic",
+            resp = await _post_promptic_with_retry(
+                c,
+                prompt_name=prompt_name,
                 params={
                     "prompt_name": prompt_name,
                     "blocking": str(blocking).lower(),
                     "stream": "false",
                 },
-                json=payload,
+                payload=payload,
+                retry_once=retry_once,
             )
             try:
                 resp.raise_for_status()
@@ -406,7 +476,45 @@ class CompletionClient:
         async with toolkit_client(request_timeout=120.0) as c:
             # ai-toolkit mounts its OpenAI-compatible router under /openai/v1
             # (apps/openai_compat/routes.py), not at the bare toolkit base URL.
-            resp = await c.post("/openai/v1/chat/completions", json=body)
+            resp: httpx.Response | None = None
+            max_attempts = 3
+            for attempt in range(1, max_attempts + 1):
+                try:
+                    resp = await c.post("/openai/v1/chat/completions", json=body)
+                except (httpx.TimeoutException, httpx.ConnectError) as exc:
+                    if attempt >= max_attempts:
+                        raise
+                    delay = 0.8 * (2 ** (attempt - 1))
+                    logger.warning(
+                        "completion_attribution retry source=%s attempt=%s/%s "
+                        "error=%s delay=%.1fs",
+                        audit_source,
+                        attempt,
+                        max_attempts,
+                        type(exc).__name__,
+                        delay,
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+
+                # 401 often means USSO /apikeys/verify briefly 5xx'd; toolkit
+                # maps that to Unauthorized. Retry a couple times before failing.
+                if resp.status_code in {401, 502, 503, 504} and attempt < max_attempts:
+                    delay = 0.8 * (2 ** (attempt - 1))
+                    logger.warning(
+                        "completion_attribution retry source=%s attempt=%s/%s "
+                        "status_code=%s delay=%.1fs",
+                        audit_source,
+                        attempt,
+                        max_attempts,
+                        resp.status_code,
+                        delay,
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                break
+
+            assert resp is not None
             if resp.status_code == 402:
                 error_code = ""
                 try:

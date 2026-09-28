@@ -57,7 +57,27 @@ async def _fetch_updates(bot: PollingBot) -> list[object] | None:
             timeout=10,
             limit=100,
         )
-    except Exception:
+    except Exception as exc:
+        # Long-poll timeouts and transient messenger connectivity are expected.
+        name = type(exc).__name__
+        module = type(exc).__module__ or ""
+        expected = name in {
+            "RequestTimeout",
+            "TimeoutError",
+            "CancelledError",
+            "ClientConnectorError",
+            "ClientError",
+            "ServerTimeoutError",
+            "ClientOSError",
+        } or name.endswith("TimeoutError") or "aiohttp" in module
+        if expected:
+            logger.warning(
+                "Polling: transient fetch failure for %s: %s: %s",
+                bot.me,
+                name,
+                exc,
+            )
+            return None
         logger.exception("Polling: failed to get updates for %s", bot.me)
         return None
 
