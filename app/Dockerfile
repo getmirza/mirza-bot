@@ -1,6 +1,8 @@
-FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim AS fast-uv
+FROM python:3.13-slim AS fast-uv
 
 WORKDIR /app
+
+RUN python -m pip install --no-cache-dir uv==0.12.19
 
 # tgcrypto (Kurigram MTProto acceleration) builds a C extension at install time.
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
