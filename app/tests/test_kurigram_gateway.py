@@ -57,6 +57,24 @@ class TestKurigramMarkup:
 
 
 class TestKurigramNormalizer:
+    def test_normalize_bot_account_sender(self) -> None:
+        bot_sender = SimpleNamespace(id=88, is_bot=True, username="other_bot")
+        message = SimpleNamespace(
+            id=11,
+            text="hello",
+            sender=bot_sender,
+            from_user=bot_sender,
+            chat=SimpleNamespace(id=100, type=SimpleNamespace(name="PRIVATE")),
+            reply_to_message=None,
+            **_empty_media(),
+        )
+
+        normalized = normalize_kurigram_message(message, "mirza")
+
+        assert normalized.sender is not None
+        assert normalized.sender.id == 88
+        assert normalized.sender.is_bot is True
+
     def test_normalize_message_text(self) -> None:
         sender = SimpleNamespace(
             id=5,

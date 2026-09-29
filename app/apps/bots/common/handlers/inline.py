@@ -12,7 +12,7 @@ from apps.ai.clients import (
 )
 from apps.bots.common.auth_gate import VerifiedUserStatus, resolve_verified_user
 from apps.bots.common.events import InlineQueryEvent
-from apps.bots.common.handler_context import BotRuntimeContext
+from apps.bots.common.handler_context import BotRuntimeContext, _reject_bot_sender
 from apps.bots.common.settings import get_user_locale
 from utils.i18n import text
 
@@ -29,6 +29,9 @@ async def handle_inline_query_event(
 
     messenger_id = str(event.sender.id) if event.sender else ""
     locale = await get_user_locale(messenger_id) if messenger_id else "fa"
+
+    if await _reject_bot_sender(event, ctx, locale):
+        return
 
     status, verified = await resolve_verified_user(event)
     if status != VerifiedUserStatus.ok or verified is None:

@@ -95,6 +95,7 @@ messages:
   reading_link: "در حال خواندن لینک..."
   link_ready: "محتوای {label} دریافت شد. در حال آماده‌سازی پاسخ..."
   no_user: "کاربر شناسایی نشد."
+  bot_user_blocked: "ربات‌ها نمی‌توانند از میرزا استفاده کنند."
   new_chat_started: "مکالمه جدید آغاز شد."
   unknown_command: "دستور شناخته نشد."
   version: "نسخهٔ در حال اجرا: <code>{version}</code>"

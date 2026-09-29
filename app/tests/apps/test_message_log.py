@@ -47,6 +47,24 @@ async def test_log_inbound_persists_metadata(db: None) -> None:
 
 
 @pytest.mark.asyncio
+async def test_log_inbound_persists_bot_sender_flag(db: None) -> None:
+    event = MessageEvent(
+        platform="telegram",
+        chat_id=42,
+        chat_type="private",
+        message_id=100,
+        text="bot message",
+        sender=Sender(id=8, is_bot=True),
+    )
+
+    await log_inbound(event, bot_name="mirza_bot")
+
+    stored = await MessageLog.find_one({"direction": "inbound", "message_id": "100"})
+    assert stored is not None
+    assert stored.sender_is_bot is True
+
+
+@pytest.mark.asyncio
 async def test_logging_renderer_send_text_persists_outbound(db: None) -> None:
     inner = MagicMock()
     sent = MagicMock()

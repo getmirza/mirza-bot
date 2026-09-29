@@ -13,6 +13,7 @@ from apps.bots.common.auth_gate import (
 )
 from apps.bots.common.events import (
     CallbackEvent,
+    InlineQueryEvent,
     MessageEvent,
     PlatformCapabilities,
 )
@@ -204,3 +205,25 @@ async def require_verified_callback(
         await prompt_contact(ctx, event, locale)
         return None
     return verified.usso_uid, verified.bot_user
+
+
+async def _reject_bot_sender(
+    event: MessageEvent | CallbackEvent | InlineQueryEvent,
+    ctx: BotRuntimeContext,
+    locale: str,
+) -> bool:
+    if event.sender is None or not event.sender.is_bot:
+        return False
+
+    blocked_message = text("messages.bot_user_blocked", locale=locale)
+    if isinstance(event, InlineQueryEvent):
+        await ctx.renderer.answer_inline_query(
+            event.query_id, blocked_message, raw_event=event.raw
+        )
+    else:
+        await ctx.renderer.send_text(
+            event.chat_id,
+            blocked_message,
+            reply_to=event.message_id,
+        )
+    return True

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from apps.ai import unanswered_watchdog
 from apps.ai.unanswered_watchdog import format_stuck_admin_alert
 from apps.bots.common.admin_notify import notify_admin_with_user_message
 
@@ -74,6 +76,79 @@ def test_format_stuck_admin_alert_nonempty() -> None:
     )
     assert "نیاز کاربر باز است" in text
     assert "01abc" in text
+
+
+@pytest.mark.asyncio
+async def test_message_log_silence_skips_bot_senders_and_immediate_commands(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime.now(UTC).timestamp()
+    stale = datetime.fromtimestamp(now - 700, tz=UTC)
+    rows = [
+        SimpleNamespace(
+            message_id="bot-1",
+            sender_is_bot=True,
+            content="bot promo",
+            created_at=stale,
+            platform="telegram",
+            chat_id="100",
+            bot_name="mirza",
+            platform_user_id="100",
+            username="other_bot",
+            file_name=None,
+            content_type="text",
+        ),
+        SimpleNamespace(
+            message_id="start-1",
+            sender_is_bot=False,
+            content="/start",
+            created_at=stale,
+            platform="telegram",
+            chat_id="101",
+            bot_name="mirza",
+            platform_user_id="101",
+            username=None,
+            file_name=None,
+            content_type="text",
+        ),
+        SimpleNamespace(
+            message_id="human-1",
+            sender_is_bot=False,
+            content="لطفاً کمک کن",
+            created_at=stale,
+            platform="telegram",
+            chat_id="102",
+            bot_name="mirza",
+            platform_user_id="102",
+            username="human",
+            file_name=None,
+            content_type="text",
+        ),
+    ]
+
+    class Query:
+        async def to_list(self) -> list[SimpleNamespace]:
+            return rows
+
+    notify = AsyncMock()
+    monkeypatch.setattr(
+        "apps.bots.common.models.MessageLog.find", lambda _query: Query()
+    )
+    monkeypatch.setattr(
+        "apps.bots.common.models.MessageLog.find_one", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(
+        unanswered_watchdog.pending_tasks, "all_pending", AsyncMock(return_value=[])
+    )
+    monkeypatch.setattr(
+        unanswered_watchdog, "_claim_alert", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(unanswered_watchdog, "_notify_admin", notify)
+
+    await unanswered_watchdog._scan_message_log_silence(now, 600)
+
+    notify.assert_awaited_once()
+    assert notify.await_args.args[0]["chat_id"] == "102"
 
 
 @pytest.mark.asyncio

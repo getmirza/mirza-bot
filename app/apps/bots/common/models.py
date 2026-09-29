@@ -102,6 +102,7 @@ class MessageLog(BaseEntity):
     message_id: str | None = None
     reply_to_message_id: str | None = None
     platform_user_id: str | None = None
+    sender_is_bot: bool | None = None
     username: str | None = None
     first_name: str | None = None
     last_name: str | None = None

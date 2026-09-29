@@ -51,6 +51,22 @@ def test_normalize_bale_document_message() -> None:
     assert event.content_type == "document"
 
 
+def test_normalize_bale_bot_account_sender() -> None:
+    event = normalize_bale_message(
+        {
+            "message_id": 7,
+            "chat": {"id": 10, "type": "private"},
+            "from": {"id": 88, "is_bot": True, "username": "other_bot"},
+            "text": "hello",
+        },
+        "bale_bot",
+    )
+
+    assert event.sender is not None
+    assert event.sender.id == 88
+    assert event.sender.is_bot is True
+
+
 def test_normalize_bale_audio_uses_unicode_title_and_mime_extension() -> None:
     event = normalize_bale_message(
         {

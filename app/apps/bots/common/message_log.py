@@ -53,6 +53,7 @@ async def log_inbound(
                 _str_or_none(event.reply_to.message_id) if event.reply_to else None
             ),
             platform_user_id=_str_or_none(sender.id) if sender else None,
+            sender_is_bot=sender.is_bot if sender else None,
             username=sender.username if sender else None,
             first_name=sender.first_name if sender else None,
             last_name=sender.last_name if sender else None,

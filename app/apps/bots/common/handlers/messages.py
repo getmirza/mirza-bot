@@ -19,6 +19,7 @@ from apps.bots.common.events import MessageEvent
 from apps.bots.common.files import handle_file_event
 from apps.bots.common.handler_context import (
     BotRuntimeContext,
+    _reject_bot_sender,
     bot_return_url,
     event_user_id,
     is_command,
@@ -540,6 +541,9 @@ async def handle_message_event(
 ) -> None:
     """Handle a normalized inbound user message."""
     from apps.bots.common.message_log import log_inbound
+
+    if await _reject_bot_sender(event, ctx, await resolve_locale(event)):
+        return
 
     await log_inbound(event, bot_name=ctx.bot_name)
 

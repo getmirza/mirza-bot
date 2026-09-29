@@ -11,6 +11,7 @@ from apps.bots.common.callbacks.team import handle_team_callback
 from apps.bots.common.events import CallbackEvent
 from apps.bots.common.handler_context import (
     BotRuntimeContext,
+    _reject_bot_sender,
     event_user_id,
     require_verified_callback,
 )
@@ -38,10 +39,12 @@ async def handle_callback_event(
     ctx: BotRuntimeContext,
 ) -> None:
     """Handle inline keyboard callback queries."""
-    locale = "fa"
     platform_user_id = event_user_id(event)
+    locale = "fa"
     if platform_user_id:
         locale = await settings.get_user_locale(platform_user_id)
+    if await _reject_bot_sender(event, ctx, locale):
+        return
 
     async with keep_typing(
         ctx.renderer, event.chat_id, bot_name=ctx.bot_name

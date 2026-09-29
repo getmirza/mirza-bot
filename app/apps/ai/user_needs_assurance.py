@@ -1,4 +1,5 @@
-"""User-needs assurance: make sure real user requests get real answers.
+"""
+User-needs assurance: make sure real user requests get real answers.
 
 Complements the 10-minute unanswered watchdog with a periodic digest that
 classifies recent inbound requests as met / unmet, so the admin's inbox
@@ -15,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlparse
 
+from apps.bots.common.menu import MENU_ACTIONS
 from server.config import Settings
 
 logger = logging.getLogger(__name__)
@@ -35,8 +37,44 @@ _ERROR_SNIPPETS = (
     "An error occurred",
     "took too long",
 )
-_NOISE_COMMANDS = {"/start", "/help", "/menu", "/gift", "/balance", "/lang"}
+_NOISE_COMMANDS = {
+    "/start",
+    "/help",
+    "/menu",
+    "/gift",
+    "/balance",
+    "/lang",
+    "/account",
+    "/settings",
+    "/info",
+    "/version",
+    "/models",
+}
+_IMMEDIATE_MENU_ACTIONS = {"help", "account", "settings"}
+_NON_ANSWER_REPLIES = {
+    "باشه",
+    "باشه عزیزم",
+    "حتما",
+    "حتماً",
+    "چشم",
+    "اوکی",
+    "بله",
+    "خیر",
+    "ok",
+    "okay",
+    "sure",
+    "yes",
+    "no",
+    "got it",
+}
 _PHONE_RE = re.compile(r"^[\s\d+\-()]{8,20}$")
+
+
+def _is_immediate_menu_request(text: str) -> bool:
+    first = text.split()[0].lower() if text.split() else ""
+    return (
+        first.startswith("/") and first.split("@")[0] in _NOISE_COMMANDS
+    ) or MENU_ACTIONS.get(text) in _IMMEDIATE_MENU_ACTIONS
 
 
 def _digest_seconds() -> int:
@@ -58,10 +96,11 @@ def is_content_request(
     content: str,
     content_type: str | None,
     file_name: str | None = None,
+    sender_is_bot: bool | None = False,
 ) -> bool:
     """True when this inbound is a real user need (not /start / phone / menu)."""
     ct = (content_type or "text").lower()
-    if ct in {"contact"}:
+    if sender_is_bot is not False or ct == "contact":
         return False
     if ct in {"voice", "audio", "video", "document", "photo", "image"}:
         return True
@@ -70,8 +109,7 @@ def is_content_request(
     text = (content or "").strip()
     if not text:
         return False
-    first = text.split()[0].lower() if text.split() else ""
-    if first.startswith("/") and first.split("@")[0] in _NOISE_COMMANDS:
+    if _is_immediate_menu_request(text):
         return False
     if _PHONE_RE.match(text.replace(" ", "")):
         return False
@@ -111,9 +149,8 @@ def is_satisfying_reply(
         return False
     if any(s in text for s in _ERROR_SNIPPETS):
         return False
-    # Menu / onboarding fluff after /start is not a content answer; still
-    # allow substantial bot replies (summaries, transcripts, explanations).
-    if len(text) < 20:
+    acknowledgement = re.sub(r"[^\w\s]", "", text.casefold()).strip()
+    if acknowledgement in _NON_ANSWER_REPLIES:
         return False
     return True
 
@@ -174,11 +211,14 @@ async def _classify_window(since: datetime) -> dict[str, list[dict[str, Any]]]:
     }
 
     for row in inbound:
+        if row.sender_is_bot is not False:
+            continue
         content = row.content or ""
         if not is_content_request(
             content=content,
             content_type=row.content_type,
             file_name=row.file_name,
+            sender_is_bot=row.sender_is_bot,
         ):
             continue
         mid = str(row.message_id or "")

@@ -10,6 +10,7 @@ from apps.bots.common.auth_gate import VerifiedUser, VerifiedUserStatus
 from apps.bots.common.events import (
     CallbackEvent,
     FileRef,
+    InlineQueryEvent,
     MessageEvent,
     PlatformCapabilities,
     Sender,
@@ -17,15 +18,18 @@ from apps.bots.common.events import (
 from apps.bots.common.handler import (
     BotRuntimeContext,
     handle_callback_event,
+    handle_inline_query_event,
     handle_message_event,
 )
 from apps.bots.common.models import BotUser
+from utils.i18n import text
 
 
 @dataclass
 class FakeRenderer:
     sent: list[tuple[int | str, str, int | str | None]] = field(default_factory=list)
     callbacks: list[tuple[int | str, str]] = field(default_factory=list)
+    inline_answers: list[tuple[str, str]] = field(default_factory=list)
     contact_requests: list[tuple[int | str, str]] = field(default_factory=list)
     typing: list[int | str] = field(default_factory=list)
     events: list[str] = field(default_factory=list)
@@ -80,6 +84,15 @@ class FakeRenderer:
     async def send_contact_request(self, chat_id: int | str, text_value: str) -> None:
         self.contact_requests.append((chat_id, text_value))
         self.events.append("contact_request")
+
+    async def answer_inline_query(
+        self,
+        query_id: str,
+        text_value: str,
+        *,
+        raw_event: object | None = None,
+    ) -> None:
+        self.inline_answers.append((query_id, text_value))
 
     async def download_attached_file(
         self, event: MessageEvent
@@ -437,3 +450,56 @@ async def test_handle_callback_falls_back_to_renderer() -> None:
 
     assert renderer.typing == [0]
     assert renderer.callbacks
+
+
+@pytest.mark.asyncio
+async def test_bot_sender_cannot_use_message_handler() -> None:
+    renderer = FakeRenderer()
+    event = MessageEvent(chat_id=10, text="/start", sender=Sender(id=20, is_bot=True))
+
+    await handle_message_event(event, _context(renderer))
+
+    assert renderer.sent
+    assert renderer.sent[-1][1] == text("messages.bot_user_blocked", locale="fa")
+    assert renderer.typing == []
+
+
+@pytest.mark.asyncio
+async def test_bot_sender_cannot_use_callback_handler() -> None:
+    renderer = FakeRenderer()
+    event = CallbackEvent(
+        callback_id="bot-callback",
+        chat_id=10,
+        data="action:summarize",
+        sender=Sender(id=20, is_bot=True),
+    )
+
+    await handle_callback_event(event, _context(renderer))
+
+    assert renderer.sent
+    assert renderer.sent[-1][1] == text("messages.bot_user_blocked", locale="fa")
+    assert renderer.callbacks == []
+    assert renderer.typing == []
+
+
+@pytest.mark.asyncio
+async def test_bot_sender_cannot_use_inline_query_handler() -> None:
+    renderer = FakeRenderer()
+    event = InlineQueryEvent(
+        query_id="bot-query", text="hello", sender=Sender(id=20, is_bot=True)
+    )
+    ctx = BotRuntimeContext(
+        bot_name="test_bot",
+        platform="telegram",
+        renderer=renderer,
+        capabilities=PlatformCapabilities(supports_inline_query=True),
+    )
+
+    with patch(
+        "apps.bots.common.handlers.inline.get_user_locale", AsyncMock(return_value="fa")
+    ):
+        await handle_inline_query_event(event, ctx)
+
+    assert renderer.inline_answers[-1][1] == text(
+        "messages.bot_user_blocked", locale="fa"
+    )

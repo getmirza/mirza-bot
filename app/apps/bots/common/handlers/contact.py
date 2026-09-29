@@ -7,7 +7,11 @@ import logging
 from apps.bots.common import referrals, team_invites
 from apps.bots.common.auth_gate import resolve_verified_user
 from apps.bots.common.events import MessageEvent
-from apps.bots.common.handler_context import BotRuntimeContext, event_user_id
+from apps.bots.common.handler_context import (
+    BotRuntimeContext,
+    _reject_bot_sender,
+    event_user_id,
+)
 from apps.bots.common.handlers.menu import resolve_locale, send_main_menu
 from apps.bots.common.handlers.messages import _accept_invite_and_notify
 from apps.bots.common.onboarding import (
@@ -28,6 +32,9 @@ async def handle_contact_event(
     contact_user_id: int | str,
 ) -> None:
     """Complete onboarding after the user shares a verified contact."""
+    if await _reject_bot_sender(event, ctx, await resolve_locale(event)):
+        return
+
     from apps.bots.common.message_log import log_inbound
 
     await log_inbound(

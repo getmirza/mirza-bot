@@ -11,10 +11,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from apps.ai import pending_tasks
 from server.config import Settings
+
+if TYPE_CHECKING:
+    from apps.bots.common.models import MessageLog
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +26,15 @@ WATCHDOG_INTERVAL_SECONDS = 60
 DEFAULT_THRESHOLD_SECONDS = 600
 _ALERT_CLAIM_PREFIX = "admin_watchdog_alerted:"
 _ALERT_CLAIM_TTL = 86400  # one alert per stuck item per day
+_IMMEDIATE_COMMANDS = frozenset({
+    "/start",
+    "/help",
+    "/account",
+    "/settings",
+    "/info",
+    "/version",
+    "/models",
+})
 
 
 def _threshold_seconds() -> int:
@@ -242,9 +254,13 @@ async def _scan_message_log_silence(now: float, threshold: float) -> None:
         pass
 
     for row in inbound:
+        if _is_exempt_silence_row(row):
+            continue
+
         mid = row.message_id
         if not mid:
             continue
+
         claim_key = f"msg:{row.platform}:{row.chat_id}:{mid}"
         if not await _claim_alert(claim_key):
             continue
@@ -286,6 +302,16 @@ async def _scan_message_log_silence(now: float, threshold: float) -> None:
             "reply_to_message_id": mid,
         }
         await _notify_admin(ctx)
+
+
+def _is_exempt_silence_row(row: MessageLog) -> bool:
+    if row.sender_is_bot is not False:
+        return True
+    first_word = (row.content or "").strip().split(maxsplit=1)
+    command = (
+        first_word[0].split("@", maxsplit=1)[0].lower() if first_word else ""
+    )
+    return command in _IMMEDIATE_COMMANDS
 
 
 async def run_unanswered_watchdog() -> None:

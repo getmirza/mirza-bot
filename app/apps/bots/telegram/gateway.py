@@ -210,7 +210,10 @@ class KurigramGateway:
             query_id=str(inline_query.id),
             text=inline_query.query or "",
             sender=Sender(
-                id=inline_query.from_user.id if inline_query.from_user else 0
+                id=inline_query.from_user.id if inline_query.from_user else 0,
+                is_bot=bool(
+                    getattr(inline_query.from_user, "is_bot", False)
+                ),
             ),
             metadata={"bot_name": self.bot_name},
             raw=inline_query,

@@ -95,6 +95,7 @@ messages:
   reading_link: "Reading link..."
   link_ready: "{label} content received. Preparing the answer..."
   no_user: "User was not identified."
+  bot_user_blocked: "Bots cannot use Mirza."
   new_chat_started: "New conversation started."
   unknown_command: "Unknown command."
   version: "Running version: <code>{version}</code>"
