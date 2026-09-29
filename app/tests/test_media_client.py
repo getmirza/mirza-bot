@@ -58,6 +58,11 @@ async def test_upload_returns_media_url_not_s3_location() -> None:
     assert result == media_url
     assert "rfs." not in result
     assert "AWSAccessKeyId" not in result
+    assert mock_client.post.await_args.kwargs["data"] == {
+        "filename": "test.pdf",
+        "blocking": "true",
+        "user_id": "user-1",
+    }
     assert mock_client.head.await_count == 1
     assert mock_client.head.await_args_list[0].args == ("/f/file-123",)
     mock_client.patch.assert_not_called()

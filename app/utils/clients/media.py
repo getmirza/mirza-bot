@@ -62,7 +62,12 @@ class MediaClient:
             headers={"x-api-key": Settings.media_api_key or ""},
             timeout=120.0,
         ) as c:
-            data = {"filename": filename}
+            # Media's default upload mode returns metadata before its
+            # background storage write finishes. A HEAD probe only verifies
+            # that metadata, so downstream OCR can race the object becoming
+            # readable and receive a 404. Wait for the write before exposing
+            # the URL to consumers.
+            data = {"filename": filename, "blocking": "true"}
             data["user_id"] = user_id
             if workspace_id:
                 data["workspace_id"] = workspace_id
