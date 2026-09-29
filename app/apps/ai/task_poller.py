@@ -172,9 +172,7 @@ async def _handle_poll_completed(task: dict, data: dict, label: str, ct: str) ->
             uid=task_uid,
             task_status="error",
             meta_data=task_meta,
-            task_report=text(
-                "messages.task_error", locale=str(task_meta.get("locale") or "fa")
-            ),
+            task_report="completed_without_result",
         )
         await _deliver_result(payload, ct)
         await pending_tasks.remove(task_uid)

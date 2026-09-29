@@ -186,7 +186,7 @@ messages:
   contact_mismatch: "Please share your own phone number using the button."
   typed_phone_rejected: "Please share your phone number only via the Share Contact button."
   convert_prompt: "Convert to:"
-  task_error: "An error occurred. Please contact the admin."
+  task_error: "I couldn't complete this request. Please try again shortly. If it keeps failing, send this message to support."
   task_timeout: "Processing took too long. Please try again."
   team_menu: |
     🏢 Active workspace: <b>{name}</b>

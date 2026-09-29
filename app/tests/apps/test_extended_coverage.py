@@ -1279,6 +1279,41 @@ async def test_notify_task_error_non_credit_error_is_sanitized() -> None:
 
 
 @pytest.mark.asyncio
+async def test_empty_task_result_is_reported_to_admin() -> None:
+    from apps.ai.routes import TaskWebhookPayload, _empty_result_error
+    from apps.bots.common.renderer_registry import register_renderer
+    from utils.i18n import text as i18n_text
+
+    renderer = AsyncMock()
+    register_renderer("empty-result-bot", renderer)
+    meta = {
+        "chat_id": 11,
+        "bot_name": "empty-result-bot",
+        "message_id": 12,
+        "locale": "fa",
+        "user_id": "u-empty",
+        "platform": "telegram",
+    }
+    payload = TaskWebhookPayload(
+        uid="empty-result-1",
+        task_status="completed",
+        meta_data=meta,
+    )
+    with (
+        patch("apps.ai.pending_tasks.get", AsyncMock(return_value={"meta_data": meta})),
+        patch("apps.ai.pending_tasks.remove", AsyncMock()),
+        patch("apps.ai.routes.Settings.admin_chat_id", 99),
+    ):
+        await _empty_result_error(payload, meta)
+
+    assert renderer.edit_message.await_args.args[2] == i18n_text(
+        "messages.task_error", locale="fa"
+    )
+    assert renderer.send_text.await_args.args[0] == 99
+    assert "completed_without_result" in renderer.send_text.await_args.args[1]
+
+
+@pytest.mark.asyncio
 async def test_deliver_md_result_short_text() -> None:
     from apps.bots.common.delivery import deliver_md_result
 

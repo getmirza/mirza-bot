@@ -124,15 +124,13 @@ async def _resolve_delivery_meta(payload: TaskWebhookPayload) -> dict:
     return pending_meta
 
 
-async def _empty_result_error(
-    payload: TaskWebhookPayload, meta: dict, locale: str
-) -> None:
+async def _empty_result_error(payload: TaskWebhookPayload, meta: dict) -> None:
     await _notify_task_error(
         TaskWebhookPayload(
             uid=payload.uid,
             task_status="error",
             meta_data=meta,
-            task_report=text("messages.task_error", locale=str(locale)),
+            task_report="completed_without_result",
         )
     )
 
@@ -614,14 +612,14 @@ async def _deliver_result(payload: TaskWebhookPayload, content_type: str) -> Non
         result = await _fetch_task_result(payload, content_type) or ""
     if not result:
         logger.error("Webhook completed but empty result for %s", payload.uid)
-        await _empty_result_error(payload, meta, str(locale))
+        await _empty_result_error(payload, meta)
         return
 
     renderer = get_renderer(str(bot_name))
     if not renderer:
         logger.error("No renderer registered for bot %s", bot_name)
         try:
-            await _empty_result_error(payload, meta, str(locale))
+            await _empty_result_error(payload, meta)
         except Exception:
             logger.exception("Failed to notify missing-renderer for %s", payload.uid)
             await pending_tasks.remove(payload.uid)

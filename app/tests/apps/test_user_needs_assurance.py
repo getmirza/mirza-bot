@@ -42,6 +42,9 @@ def test_satisfying_reply_rejects_processing_and_errors() -> None:
         content_type="text",
     )
     assert is_failure_reply(content="خطایی رخ داد. لطفاً با ادمین تماس بگیرید.")
+    assert is_failure_reply(
+        content="نتونستم این درخواست رو کامل کنم. کمی بعد دوباره تلاش کن."
+    )
 
 
 def test_satisfying_reply_accepts_concise_answers() -> None:
