@@ -112,6 +112,32 @@ async def test_message_log_silence_skips_bot_senders_and_immediate_commands(
             content_type="text",
         ),
         SimpleNamespace(
+            message_id="contact-1",
+            sender_is_bot=False,
+            content="+989120408478",
+            created_at=stale,
+            platform="telegram",
+            chat_id="102",
+            bot_name="mirza",
+            platform_user_id="102",
+            username="human",
+            file_name=None,
+            content_type="contact",
+        ),
+        SimpleNamespace(
+            message_id="phone-text-1",
+            sender_is_bot=False,
+            content="+989214313886",
+            created_at=stale,
+            platform="telegram",
+            chat_id="102",
+            bot_name="mirza",
+            platform_user_id="102",
+            username="human",
+            file_name=None,
+            content_type="text",
+        ),
+        SimpleNamespace(
             message_id="human-1",
             sender_is_bot=False,
             content="لطفاً کمک کن",
@@ -123,6 +149,19 @@ async def test_message_log_silence_skips_bot_senders_and_immediate_commands(
             username="human",
             file_name=None,
             content_type="text",
+        ),
+        SimpleNamespace(
+            message_id="audio-1",
+            sender_is_bot=False,
+            content="کلاس افسردگی.m4a",
+            created_at=stale,
+            platform="telegram",
+            chat_id="103",
+            bot_name="mirza",
+            platform_user_id="103",
+            username="human_audio",
+            file_name="کلاس افسردگی.m4a",
+            content_type="audio",
         ),
     ]
 
@@ -147,8 +186,10 @@ async def test_message_log_silence_skips_bot_senders_and_immediate_commands(
 
     await unanswered_watchdog._scan_message_log_silence(now, 600)
 
-    notify.assert_awaited_once()
-    assert notify.await_args.args[0]["chat_id"] == "102"
+    assert notify.await_count == 2
+    assert {
+        call.args[0]["reply_to_message_id"] for call in notify.await_args_list
+    } == {"human-1", "audio-1"}
 
 
 @pytest.mark.asyncio

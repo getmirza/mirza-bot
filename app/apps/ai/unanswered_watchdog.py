@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from apps.ai import pending_tasks
 from server.config import Settings
 from utils.i18n import text
+from utils.texttools import is_phone
 
 if TYPE_CHECKING:
     from apps.bots.common.models import MessageLog
@@ -391,6 +392,10 @@ async def _handle_unanswered_row(
 
 def _is_exempt_silence_row(row: MessageLog) -> bool:
     if row.sender_is_bot is not False:
+        return True
+    if (row.content_type or "").lower() == "contact":
+        return True
+    if is_phone((row.content or "").strip()):
         return True
     first_word = (row.content or "").strip().split(maxsplit=1)
     command = (
