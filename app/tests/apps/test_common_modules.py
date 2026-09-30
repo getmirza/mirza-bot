@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -379,6 +379,133 @@ class TestBilling:
         ):
             url = await billing.purchase_product("p1", "u1", "https://t.me/bot")
         assert url.startswith("https://pay")
+
+
+class TestProductsKeyboard:
+    """Regression for the empty-list ReplyMarkupInvalid bug (MIR-54)."""
+
+    def test_empty_products_returns_fallback_row(self) -> None:
+        from apps.bots.common.keyboards import products_keyboard
+
+        keyboard = products_keyboard([], 0, 0)
+        assert keyboard.rows
+        assert all(button.label for row in keyboard.rows for button in row)
+
+    def test_product_label_truncated_to_telegram_limit(self) -> None:
+        from apps.bots.common.keyboards import products_keyboard
+
+        keyboard = products_keyboard(
+            [{"uid": "p1", "name": "ن" * 100, "unit_price": 10}], 0, 1
+        )
+        labels = [button.label for row in keyboard.rows for button in row]
+        assert labels
+        assert all(len(label) <= 64 for label in labels)
+
+    @pytest.mark.asyncio
+    async def test_fetch_products_page_builds_nav_for_more_pages(self) -> None:
+        from apps.bots.common import billing
+        from apps.bots.common.keyboards import products_keyboard
+
+        items = [{"uid": "p1", "name": "P1", "unit_price": 10}]
+        with (
+            patch(
+                "apps.bots.common.billing.ShopClient.list_products",
+                AsyncMock(return_value={"items": items, "total": 11}),
+            ),
+            patch("server.config.Settings.products_per_page", 10),
+        ):
+            msg, products, total = await billing.fetch_products_page(
+                locale="fa", page=0
+            )
+        keyboard = products_keyboard(products, 0, total)
+        callbacks = [b.callback_data for row in keyboard.rows for b in row]
+        assert len(products) == 1
+        assert "products_page:1" in callbacks
+        assert msg
+
+
+class TestBuyCallback:
+    """One-click pay: the buy callback sends the pay URL as an inline button."""
+
+    @staticmethod
+    def _ctx(renderer: AsyncMock):
+        from apps.bots.common.events import PlatformCapabilities
+        from apps.bots.common.handler_context import BotRuntimeContext
+
+        return BotRuntimeContext(
+            bot_name="bot",
+            platform="telegram",
+            renderer=renderer,
+            capabilities=PlatformCapabilities(),
+        )
+
+    @staticmethod
+    def _event():
+        from apps.bots.common.events import CallbackEvent
+
+        return CallbackEvent(
+            chat_id=1,
+            message_id=2,
+            callback_id="cb1",
+            data="buy:p1",
+            sender=Sender(id="tg1"),
+        )
+
+    @pytest.mark.asyncio
+    async def test_buy_success_sends_pay_url_button(self) -> None:
+        from apps.bots.common.callbacks.billing import handle_billing_callback
+        from apps.bots.common.keyboards import InlineKeyboard
+
+        renderer = AsyncMock()
+        ctx = self._ctx(renderer)
+        pay_url = "https://gateway.zibal.ir/start/123"
+        with (
+            patch(
+                "apps.bots.common.callbacks.billing.require_verified_callback",
+                AsyncMock(return_value=("u1", MagicMock())),
+            ),
+            patch(
+                "apps.bots.common.callbacks.billing.billing.purchase_product",
+                AsyncMock(return_value=pay_url),
+            ),
+            patch(
+                "apps.bots.common.callbacks.billing.bot_return_url",
+                return_value="https://t.me/b",
+            ),
+        ):
+            assert await handle_billing_callback("buy:p1", self._event(), ctx, "fa")
+
+        renderer.send_inline_text.assert_awaited()
+        keyboard: InlineKeyboard = renderer.send_inline_text.await_args.args[2]
+        urls = [b.url for row in keyboard.rows for b in row]
+        assert pay_url in urls
+
+    @pytest.mark.asyncio
+    async def test_buy_failure_sends_error_text(self) -> None:
+        from apps.bots.common.callbacks.billing import handle_billing_callback
+        from utils.i18n import text as i18n_text
+
+        renderer = AsyncMock()
+        ctx = self._ctx(renderer)
+        with (
+            patch(
+                "apps.bots.common.callbacks.billing.require_verified_callback",
+                AsyncMock(return_value=("u1", MagicMock())),
+            ),
+            patch(
+                "apps.bots.common.callbacks.billing.billing.purchase_product",
+                AsyncMock(side_effect=RuntimeError("gateway down")),
+            ),
+            patch(
+                "apps.bots.common.callbacks.billing.bot_return_url",
+                return_value="https://t.me/b",
+            ),
+        ):
+            assert await handle_billing_callback("buy:p1", self._event(), ctx, "fa")
+
+        renderer.send_inline_text.assert_not_awaited()
+        sent = [c.args[1] for c in renderer.send_text.await_args_list]
+        assert i18n_text("messages.purchase_error", locale="fa") in sent
 
 
 class TestSafeFilename:

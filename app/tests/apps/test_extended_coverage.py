@@ -64,7 +64,7 @@ class FakeRenderer:
     async def send_inline_text(
         self, chat_id, text_value, inline_keyboard, reply_to=None
     ):
-        self.sent.append((chat_id, text_value, reply_to))
+        self.sent.append((chat_id, text_value, reply_to, inline_keyboard))
         return MagicMock(id=99)
 
     async def edit_message(
@@ -1764,7 +1764,12 @@ async def test_handler_buy_product_callback() -> None:
         ),
     ):
         await handle_callback_event(event, _ctx(renderer))
-    assert any("https://pay.test/1" in str(item) for item in renderer.sent)
+
+    def keyboard_urls(item: tuple) -> list[str]:
+        rows = getattr(item[-1], "rows", []) or []
+        return [b.url for row in rows for b in row]
+
+    assert any("https://pay.test/1" in keyboard_urls(item) for item in renderer.sent)
 
 
 @pytest.mark.asyncio

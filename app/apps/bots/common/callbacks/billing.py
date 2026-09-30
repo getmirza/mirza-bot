@@ -48,12 +48,12 @@ async def handle_billing_callback(
         await ctx.renderer.answer_callback(event.callback_id, "⏳")
         try:
             pay_url = await billing.purchase_product(product_uid, usso_uid, return_url)
-            await ctx.renderer.send_text(
+            await ctx.renderer.send_inline_text(
                 event.chat_id,
                 text("messages.purchase_prompt", locale=locale),
+                kb.InlineKeyboard(rows=[[kb.InlineButton("💳 پرداخت", url=pay_url)]]),
                 reply_to=event.message_id,
             )
-            await ctx.renderer.send_text(event.chat_id, pay_url)
         except Exception:
             logger.exception("Purchase failed for product %s", product_uid)
             await ctx.renderer.send_text(

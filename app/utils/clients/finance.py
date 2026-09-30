@@ -17,10 +17,15 @@ class ShopClient:
 
     @staticmethod
     async def list_products(offset: int = 0, limit: int = 5) -> dict:
-        """Return paginated product list: {items, total, offset, limit}."""
+        """
+        Return paginated public product list: {items, total, offset, limit}.
+
+        Uses the public catalog route; the authenticated route is USSO
+        session-scoped and returns an empty list under the bot's admin key.
+        """
         async with service_client(Settings.shop_base_url, Settings.shop_api_key) as c:
             resp = await c.get(
-                "/products",
+                "/products/public",
                 params={"offset": offset, "limit": limit},
             )
             resp.raise_for_status()
