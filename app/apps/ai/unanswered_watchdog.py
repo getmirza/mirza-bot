@@ -1,7 +1,8 @@
-"""Admin watchdog: alert when a user request stays unanswered too long.
+"""
+Admin watchdog: alert when a user request stays unanswered too long.
 
 Primary signal is Redis pending AI tasks older than the threshold (a
-\"processing…\" ack is logged as outbound, so MessageLog silence alone
+"processing…" ack is logged as outbound, so MessageLog silence alone
 misses the Hamidi failure mode). MessageLog silence is a secondary
 signal for handler crashes with no pending record.
 """
@@ -11,15 +12,18 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from datetime import UTC
 from typing import TYPE_CHECKING, Any
 
 from apps.ai import pending_tasks
 from server.config import Settings
+from utils.i18n import text
 
 if TYPE_CHECKING:
     from apps.bots.common.models import MessageLog
 
 logger = logging.getLogger(__name__)
+_watchdog_task: asyncio.Task[None] | None = None
 
 WATCHDOG_INTERVAL_SECONDS = 60
 # Default: 10 minutes. Override with UNANSWERED_WATCHDOG_SECONDS.
@@ -42,7 +46,9 @@ def _threshold_seconds() -> int:
     if raw is None:
         import os
 
-        return int(os.getenv("UNANSWERED_WATCHDOG_SECONDS", str(DEFAULT_THRESHOLD_SECONDS)))
+        return int(
+            os.getenv("UNANSWERED_WATCHDOG_SECONDS", str(DEFAULT_THRESHOLD_SECONDS))
+        )
     return int(raw)
 
 
@@ -75,7 +81,7 @@ def format_stuck_admin_alert(ctx: dict[str, Any]) -> str:
 
 
 async def _claim_alert(key: str) -> bool:
-    """True only the first time we alert for this stuck item."""
+    """Claim an alert once for each stuck item."""
     from server.db import get_redis
 
     redis = get_redis()
@@ -213,21 +219,77 @@ async def _scan_pending(now: float, threshold: float) -> None:
         await _notify_admin(ctx)
 
 
-async def _scan_message_log_silence(now: float, threshold: float) -> None:
-    """Inbound private messages with no outbound reply and no matching pending."""
+async def _notify_orphaned_processing(
+    row: MessageLog,
+    outbounds: list[MessageLog],
+    now: float,
+) -> None:
+    """Close a processing request whose task record is gone."""
+    from apps.bots.common.renderer_registry import (
+        get_renderer,
+        get_renderer_for_platform,
+    )
+
+    renderer = (
+        get_renderer(row.bot_name)
+        if row.bot_name
+        else get_renderer_for_platform(row.platform)
+    )
+    if renderer is None:
+        renderer = get_renderer_for_platform(row.platform)
+    if renderer is not None:
+        locale = (
+            "en"
+            if (outbounds[-1].content or "").startswith("Processing")
+            else "fa"
+        )
+        try:
+            await renderer.send_text(
+                row.chat_id,
+                text("messages.task_timeout", locale=locale),
+                reply_to=str(row.message_id),
+            )
+        except Exception:
+            logger.exception("Watchdog: failed to close orphaned processing request")
+
+    age = now - row.created_at.replace(tzinfo=UTC).timestamp()
+    preview = (row.content or row.file_name or row.content_type or "")[:300]
+    await _notify_admin(
+        {
+            "source": "message_log",
+            "age_seconds": age,
+            "bot_name": row.bot_name,
+            "platform": row.platform or "telegram",
+            "chat_id": row.chat_id,
+            "user_id": row.platform_user_id,
+            "username": row.username,
+            "request_preview": preview or "(empty)",
+            "content_type": row.content_type,
+            "reason": "processing_without_pending_task",
+            "reply_to_message_id": row.message_id,
+        }
+    )
+
+
+async def _scan_message_log_silence(
+    now: float,
+    threshold: float,
+    lookback_seconds: float = WATCHDOG_INTERVAL_SECONDS * 3,
+) -> None:
+    """Recover private requests with no final reply and no matching pending."""
     try:
-        from datetime import UTC, datetime
+        from datetime import datetime
 
         from apps.bots.common.models import MessageLog
     except Exception:
         logger.debug("Watchdog: MessageLog unavailable", exc_info=True)
         return
 
-    # Window: [threshold, threshold + interval*2] so we don't re-scan ancient rows
-    # forever; Redis claim still dedupes.
+    # The normal loop checks a narrow window. Startup passes a wider window to
+    # recover requests that aged past the narrow window while the bot was down.
     older_than = datetime.fromtimestamp(now - threshold, tz=UTC)
     newer_than = datetime.fromtimestamp(
-        now - threshold - WATCHDOG_INTERVAL_SECONDS * 3, tz=UTC
+        now - threshold - lookback_seconds, tz=UTC
     )
 
     try:
@@ -251,57 +313,80 @@ async def _scan_message_log_silence(now: float, threshold: float) -> None:
             if rid is not None:
                 pending_reply_ids.add(str(rid))
     except Exception:
-        pass
+        logger.exception("Watchdog: pending task query failed; skipping recovery")
+        return
 
     for row in inbound:
-        if _is_exempt_silence_row(row):
-            continue
+        await _handle_unanswered_row(row, now, pending_reply_ids)
 
-        mid = row.message_id
-        if not mid:
-            continue
 
-        claim_key = f"msg:{row.platform}:{row.chat_id}:{mid}"
-        if not await _claim_alert(claim_key):
-            continue
-        if str(mid) in pending_reply_ids:
-            continue
+async def _handle_unanswered_row(
+    row: MessageLog,
+    now: float,
+    pending_reply_ids: set[str],
+) -> None:
+    """Notify about an inbound request with neither a pending task nor answer."""
+    if _is_exempt_silence_row(row) or not row.message_id:
+        return
 
-        # Any outbound that replies to this inbound counts as an answer
-        # (including processing ack). Silence path is only for true mute.
-        try:
-            answered = await MessageLog.find_one(
-                {
-                    "direction": "outbound",
-                    "chat_id": row.chat_id,
-                    "reply_to_message_id": str(mid),
-                }
-            )
-        except Exception:
-            continue
-        if answered is not None:
-            continue
+    mid = str(row.message_id)
+    if mid in pending_reply_ids:
+        return
 
-        age = now - row.created_at.replace(tzinfo=UTC).timestamp()
-        preview = (row.content or row.file_name or row.content_type or "")[:300]
-        ctx = {
-            "source": "message_log",
-            "age_seconds": age,
-            "bot_name": row.bot_name,
-            "platform": row.platform or "telegram",
-            "chat_id": row.chat_id,
-            "user_id": row.platform_user_id,
-            "username": row.username,
-            "request_preview": preview or "(empty)",
-            "content_type": row.content_type,
-            "task_uid": None,
-            "task_type": None,
-            "action_name": None,
-            "toolkit_status": None,
-            "reason": "no_outbound_no_pending",
-            "reply_to_message_id": mid,
-        }
-        await _notify_admin(ctx)
+    try:
+        from apps.bots.common.models import MessageLog
+
+        outbounds = await MessageLog.find(
+            {
+                "direction": "outbound",
+                "chat_id": row.chat_id,
+                "reply_to_message_id": mid,
+            }
+        ).to_list()
+    except Exception:
+        logger.exception("Watchdog: MessageLog reply query failed")
+        return
+
+    processing_only = bool(outbounds) and all(
+        (outbound.content or "").startswith(("در حال", "Processing"))
+        for outbound in outbounds
+    )
+    has_final_reply = any(
+        not (outbound.content or "").startswith(("در حال", "Processing"))
+        for outbound in outbounds
+    )
+    if has_final_reply:
+        return
+
+    claim_kind = "orphaned_processing" if processing_only else "msg"
+    claim_key = f"{claim_kind}:{row.platform}:{row.chat_id}:{mid}"
+    if not await _claim_alert(claim_key):
+        return
+
+    if processing_only:
+        await _notify_orphaned_processing(row, outbounds, now)
+        return
+
+    age = now - row.created_at.replace(tzinfo=UTC).timestamp()
+    preview = (row.content or row.file_name or row.content_type or "")[:300]
+    ctx = {
+        "source": "message_log",
+        "age_seconds": age,
+        "bot_name": row.bot_name,
+        "platform": row.platform or "telegram",
+        "chat_id": row.chat_id,
+        "user_id": row.platform_user_id,
+        "username": row.username,
+        "request_preview": preview or "(empty)",
+        "content_type": row.content_type,
+        "task_uid": None,
+        "task_type": None,
+        "action_name": None,
+        "toolkit_status": None,
+        "reason": "no_outbound_no_pending",
+        "reply_to_message_id": mid,
+    }
+    await _notify_admin(ctx)
 
 
 def _is_exempt_silence_row(row: MessageLog) -> bool:
@@ -321,6 +406,16 @@ async def run_unanswered_watchdog() -> None:
         _threshold_seconds(),
         WATCHDOG_INTERVAL_SECONDS,
     )
+    try:
+        await _scan_message_log_silence(
+            time.time(),
+            float(_threshold_seconds()),
+            lookback_seconds=24 * 60 * 60,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception("Watchdog startup recovery failed")
     while True:
         try:
             now = time.time()
@@ -336,4 +431,8 @@ async def run_unanswered_watchdog() -> None:
 
 async def start_unanswered_watchdog() -> None:
     """Register with FastAPI init_functions (same pattern as task_poller)."""
-    asyncio.create_task(run_unanswered_watchdog(), name="unanswered-watchdog")
+    global _watchdog_task
+    _watchdog_task = asyncio.create_task(
+        run_unanswered_watchdog(), name="unanswered-watchdog"
+    )
+    await asyncio.sleep(0)
