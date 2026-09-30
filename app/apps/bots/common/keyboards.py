@@ -204,9 +204,10 @@ def products_keyboard(
             price = f"{toman:,}"
         except (ValueError, TypeError):
             price = str(raw)
-        rows.append([
-            InlineButton(f"{name} — {price} تومان", callback_data=f"buy:{uid}")
-        ])
+        label = f"{name} — {price} تومان"
+        if len(label) > 64:
+            label = label[:61] + "…"
+        rows.append([InlineButton(label, callback_data=f"buy:{uid}")])
 
     nav: list[InlineButton] = []
     if page > 0:
@@ -219,6 +220,9 @@ def products_keyboard(
         )
     if nav:
         rows.append(nav)
+    if not rows:
+        # Telegram rejects InlineKeyboardMarkup([]); keep a navigation row.
+        rows.append([InlineButton(button("back"), callback_data="menu:purchase")])
     return InlineKeyboard(rows=rows)
 
 
