@@ -166,12 +166,17 @@ async def test_message_log_silence_skips_bot_senders_and_immediate_commands(
     ]
 
     class Query:
+        def __init__(self, query: dict[str, object]) -> None:
+            self.query = query
+
         async def to_list(self) -> list[SimpleNamespace]:
+            if self.query.get("direction") == "outbound":
+                return []
             return rows
 
     notify = AsyncMock()
     monkeypatch.setattr(
-        "apps.bots.common.models.MessageLog.find", lambda _query: Query()
+        "apps.bots.common.models.MessageLog.find", lambda query: Query(query)
     )
     monkeypatch.setattr(
         "apps.bots.common.models.MessageLog.find_one", AsyncMock(return_value=None)
