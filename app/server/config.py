@@ -103,6 +103,9 @@ class Settings(config.Settings):
 
     # Shop and SaaS service URLs
     shop_base_url: str = os.getenv("SHOP_BASE_URL", "https://getmirza.ir/api/shop/v1")
+    shop_catalog_tenant: str = os.getenv(
+        "SHOP_CATALOG_TENANT", "0197f464-46c8-72a1-8b23-0819b8622a0c"
+    )
     saas_base_url: str = os.getenv("SAAS_BASE_URL", "https://getmirza.ir/api/saas/v1")
 
     # Telegram uses Kurigram (Pyrogram fork). Bale uses telebot + getUpdates polling.

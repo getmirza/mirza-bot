@@ -345,7 +345,13 @@ class TestShopClient:
         assert result["items"][0]["uid"] == "p1"
         assert result["total"] == 1
         client.get.assert_awaited_once_with(
-            "/products/public", params={"offset": 0, "limit": 5}
+            "/products/public",
+            params={
+                "offset": 0,
+                "limit": 5,
+                "tenant_id": "0197f464-46c8-72a1-8b23-0819b8622a0c",
+                "item_type": "saas_package",
+            },
         )
 
     @pytest.mark.asyncio

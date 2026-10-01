@@ -26,7 +26,12 @@ class ShopClient:
         async with service_client(Settings.shop_base_url, Settings.shop_api_key) as c:
             resp = await c.get(
                 "/products/public",
-                params={"offset": offset, "limit": limit},
+                params={
+                    "offset": offset,
+                    "limit": limit,
+                    "tenant_id": Settings.shop_catalog_tenant,
+                    "item_type": "saas_package",
+                },
             )
             resp.raise_for_status()
             return resp.json()
