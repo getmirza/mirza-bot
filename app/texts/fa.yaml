@@ -113,7 +113,10 @@ messages:
   result_sent_as_file: "✅ نتیجه به صورت فایل ارسال شد"
   account_error: "خطا در دریافت اطلاعات حساب. لطفا دوباره تلاش کنید."
   balance: "موجودی شما: <b>{quota}</b> {unit}"
-  balance_postpaid: "مانده: <b>{leftover}</b> {unit} · تا سقف مجاز: <b>{headroom}</b> {unit} · بدهی: <b>{debt}</b> {unit}"
+  balance_postpaid: |
+    از موجودی‌ات <b>{leftover}</b> {unit} مانده.
+    تا <b>{headroom}</b> {unit} هم می‌تونی با اعتبار نسیه استفاده کنی.
+    بدهی فعلیت: <b>{debt}</b> {unit}
   products_error: "خطا در دریافت لیست محصولات."
   no_products: "محصولی برای نمایش وجود ندارد."
   products_page: "بسته‌های موجود (صفحه {page}):"
