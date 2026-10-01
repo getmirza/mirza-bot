@@ -157,6 +157,17 @@ class TestKurigramNormalizer:
 
 class TestKurigramEventRenderer:
     @pytest.mark.asyncio
+    async def test_send_contact_request_shows_share_contact_button(self) -> None:
+        client = AsyncMock()
+        renderer = KurigramEventRenderer(client, "bot")
+
+        await renderer.send_contact_request(100, "Use the keyboard below")
+
+        client.send_message.assert_awaited_once()
+        keyboard = client.send_message.await_args.kwargs["reply_markup"]
+        assert keyboard.keyboard[0][0].request_contact is True
+
+    @pytest.mark.asyncio
     async def test_send_text_with_reply_keyboard(self) -> None:
         client = AsyncMock()
         client.send_message = AsyncMock(return_value=MagicMock(id=1))

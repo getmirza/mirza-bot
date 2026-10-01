@@ -556,11 +556,17 @@ async def handle_message_event(
         return
 
     if is_typed_phone_rejection(text_value):
-        await ctx.renderer.send_text(
-            event.chat_id,
-            typed_phone_rejection_message(locale),
-            reply_to=event.message_id,
-        )
+        rejection_message = typed_phone_rejection_message(locale)
+        if event.chat_type == "private":
+            await ctx.renderer.send_contact_request(
+                event.chat_id, rejection_message
+            )
+        else:
+            await ctx.renderer.send_text(
+                event.chat_id,
+                rejection_message,
+                reply_to=event.message_id,
+            )
         return
 
     if not context.should_respond_in_group(

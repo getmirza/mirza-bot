@@ -184,7 +184,7 @@ messages:
   onboarding_success: "You're all set. Send text, files, voice, video, or links. Cost estimates are in the welcome message and Help."
   onboarding_error: "There was a problem verifying your phone number. Please try again in a moment."
   contact_mismatch: "Please share your own phone number using the button."
-  typed_phone_rejected: "Please share your phone number only via the Share Contact button."
+  typed_phone_rejected: "Please tap “Share Contact” on the keyboard below to send your number; don't type it here."
   convert_prompt: "Convert to:"
   task_error: "I couldn't complete this request. Please try again shortly. If it keeps failing, send this message to support."
   task_timeout: "Processing took too long. Please try again."

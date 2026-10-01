@@ -22,6 +22,7 @@ from apps.bots.common.handler import (
     handle_message_event,
 )
 from apps.bots.common.models import BotUser
+from apps.bots.common.onboarding import typed_phone_rejection_message
 from utils.i18n import text
 
 
@@ -462,6 +463,25 @@ async def test_bot_sender_cannot_use_message_handler() -> None:
     assert renderer.sent
     assert renderer.sent[-1][1] == text("messages.bot_user_blocked", locale="fa")
     assert renderer.typing == []
+
+
+@pytest.mark.asyncio
+async def test_typed_phone_rejection_shows_contact_keyboard() -> None:
+    renderer = FakeRenderer()
+    event = MessageEvent(
+        chat_id=10,
+        message_id=20,
+        text="+989121234567",
+        sender=Sender(id=30),
+    )
+
+    await handle_message_event(event, _context(renderer))
+
+    assert "کیبورد پایین" in typed_phone_rejection_message("fa")
+    assert renderer.contact_requests == [
+        (10, typed_phone_rejection_message("fa"))
+    ]
+    assert renderer.sent == []
 
 
 @pytest.mark.asyncio
