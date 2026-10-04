@@ -1,6 +1,5 @@
 """Tests for apps/bots/common modules."""
 
-
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -177,19 +176,29 @@ class TestActions:
         from utils.i18n import clear_locale_cache
 
         clear_locale_cache()
-        assert actions.processing_status_text("summarize", locale="fa") == (
-            "در حال خلاصه‌سازی..."
+        from utils.i18n import text as i18n_text
+
+        assert actions.processing_status_text("summarize", locale="fa") == i18n_text(
+            "messages.processing_named",
+            locale="fa",
+            action=i18n_text("action_progress.summarize", locale="fa"),
         )
-        assert actions.processing_status_text("structure", locale="fa") == (
-            "در حال جزوه‌برداری..."
+        assert actions.processing_status_text("structure", locale="fa") == i18n_text(
+            "messages.processing_named",
+            locale="fa",
+            action=i18n_text("action_progress.structure", locale="fa"),
         )
-        assert actions.processing_text_for_callback("action:quiz", "fa") == (
-            "در حال ساخت کوییز..."
+        assert actions.processing_text_for_callback("action:quiz", "fa") == i18n_text(
+            "messages.processing_named",
+            locale="fa",
+            action=i18n_text("action_progress.quiz", locale="fa"),
         )
-        assert "خلاصه‌سازی" in actions.processing_status_text(
-            "summarize", locale="fa", minutes=2
+        assert i18n_text("action_progress.summarize", locale="fa") in (
+            actions.processing_status_text("summarize", locale="fa", minutes=2)
         )
-        assert actions.processing_status_text(None, locale="fa") == "در حال پردازش..."
+        assert actions.processing_status_text(None, locale="fa") == i18n_text(
+            "messages.processing", locale="fa"
+        )
 
     def test_resolve_translate_target_language_persian_to_english(self) -> None:
         assert (
@@ -215,8 +224,7 @@ class TestActions:
 
     def test_action_file_name_hint_uses_localized_action_prefix(self) -> None:
         assert (
-            actions.action_file_name_hint("structure", "فایل.md", "fa")
-            == "جزوه-فایل"
+            actions.action_file_name_hint("structure", "فایل.md", "fa") == "جزوه-فایل"
         )
         assert (
             actions.action_file_name_hint("summarize", "lesson.pdf", "en")
@@ -530,9 +538,7 @@ class TestSafeFilename:
         assert name == "weird_name_quoted.pdf"
 
     def test_persian_title_with_inner_dot_does_not_become_dotdot_pdf(self) -> None:
-        name = media_flow._safe_filename(
-            "document", "مستند کامل درگاه. آخرین نسخه.pdf"
-        )
+        name = media_flow._safe_filename("document", "مستند کامل درگاه. آخرین نسخه.pdf")
         assert name != "..pdf"
         assert not name.startswith("..")
         assert name.startswith("document_")

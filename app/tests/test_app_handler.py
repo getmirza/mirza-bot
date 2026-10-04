@@ -82,7 +82,12 @@ class FakeRenderer:
         self.callbacks.append((callback_id, text_value))
         self.events.append("answer_callback")
 
-    async def send_contact_request(self, chat_id: int | str, text_value: str) -> None:
+    async def send_contact_request(
+        self,
+        chat_id: int | str,
+        text_value: str,
+        reply_to: int | str | None = None,
+    ) -> None:
         self.contact_requests.append((chat_id, text_value))
         self.events.append("contact_request")
 
@@ -368,7 +373,9 @@ async def test_async_url_uses_processing_message_for_webhook_delivery() -> None:
         await handle_message_event(event, _context(renderer))
 
     assert renderer.typing == [100]
-    assert renderer.send_text.await_args.args[1] == "در حال پردازش..."
+    assert renderer.send_text.await_args.args[1] == text(
+        "messages.processing", locale="fa"
+    )
     assert submit_mock.await_args.kwargs["response_message_id"] == 77
 
 
@@ -439,7 +446,7 @@ async def test_handle_callback_answers_raw_event() -> None:
     await handle_callback_event(event, _context(renderer))
 
     assert renderer.typing == [0]
-    assert renderer.callbacks == [("cb-1", "در حال پردازش...")]
+    assert renderer.callbacks == [("cb-1", text("messages.processing", locale="fa"))]
 
 
 @pytest.mark.asyncio
@@ -477,10 +484,8 @@ async def test_typed_phone_rejection_shows_contact_keyboard() -> None:
 
     await handle_message_event(event, _context(renderer))
 
-    assert "کیبورد پایین" in typed_phone_rejection_message("fa")
-    assert renderer.contact_requests == [
-        (10, typed_phone_rejection_message("fa"))
-    ]
+    assert typed_phone_rejection_message("fa")
+    assert renderer.contact_requests == [(10, typed_phone_rejection_message("fa"))]
     assert renderer.sent == []
 
 

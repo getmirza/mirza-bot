@@ -114,11 +114,13 @@ class LoggingRenderer:
     def __init__(
         self, renderer: EventRenderer, *, platform: str, bot_name: str
     ) -> None:
+        """Wrap ``renderer`` and tag audit rows with platform and bot name."""
         self._renderer = renderer
         self._platform = platform
         self._bot_name = bot_name
 
     def __getattr__(self, name: str) -> Any:  # ruff: ignore[any-type] - proxy renderer methods
+        """Delegate unaudited renderer methods to the wrapped renderer."""
         return getattr(self._renderer, name)
 
     async def send_text(
@@ -128,6 +130,7 @@ class LoggingRenderer:
         reply_to: int | str | None = None,
         reply_keyboard: ReplyKeyboard | None = None,
     ) -> object | None:
+        """Send text and audit it as an outbound message."""
         result = await self._renderer.send_text(
             chat_id, text_value, reply_to=reply_to, reply_keyboard=reply_keyboard
         )
@@ -150,10 +153,12 @@ class LoggingRenderer:
         inline_keyboard: InlineKeyboard | None = None,
     ) -> None:
         """Edit a message and audit successful text changes."""
+        # Same call shape as callers use (text positional) so wrapped and raw
+        # renderers behave identically.
         result = await self._renderer.edit_message(
             chat_id,
             message_id,
-            text=text,
+            text,
             inline_keyboard=inline_keyboard,
         )
         if text is None:
@@ -161,14 +166,12 @@ class LoggingRenderer:
 
         reply_to: str | None = None
         try:
-            previous = await MessageLog.find_one(
-                {
-                    "direction": "outbound",
-                    "platform": self._platform,
-                    "chat_id": str(chat_id),
-                    "message_id": str(message_id),
-                }
-            )
+            previous = await MessageLog.find_one({
+                "direction": "outbound",
+                "platform": self._platform,
+                "chat_id": str(chat_id),
+                "message_id": str(message_id),
+            })
             if previous is not None:
                 reply_to = previous.reply_to_message_id
         except Exception:
@@ -192,6 +195,7 @@ class LoggingRenderer:
         inline_keyboard: InlineKeyboard,
         reply_to: int | str | None = None,
     ) -> object | None:
+        """Send text with an inline keyboard and audit it."""
         result = await self._renderer.send_inline_text(
             chat_id, text_value, inline_keyboard, reply_to=reply_to
         )
@@ -215,6 +219,7 @@ class LoggingRenderer:
         reply_to: int | str | None = None,
         inline_keyboard: InlineKeyboard | None = None,
     ) -> object | None:
+        """Send a document and audit it as an outbound message."""
         result = await self._renderer.send_document(
             chat_id,
             file_data,
