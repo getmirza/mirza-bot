@@ -14,14 +14,14 @@ from apps.bots.common.billing import fetch_balance, format_quota
 from apps.bots.common.renderer_registry import find_renderer
 from server.db import get_redis
 from utils.i18n import text
-from utils.webhook_auth import require_webhook_api_key
+from utils.webhook_auth import require_purchase_notify_key
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/billing",
     tags=["Billing"],
-    dependencies=[Depends(require_webhook_api_key)],
+    dependencies=[Depends(require_purchase_notify_key)],
 )
 
 _CLAIM_PREFIX = "purchase_charged:"

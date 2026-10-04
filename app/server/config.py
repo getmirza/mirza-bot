@@ -64,6 +64,9 @@ class Settings(config.Settings):
         if "WEBHOOK_API_KEY" in os.environ
         else os.getenv("AI_API_KEY")
     )
+    # Key for POST /billing/purchase-charged only, so the shop never holds the
+    # broader webhook key. Unset means the route refuses every caller.
+    purchase_notify_api_key: str | None = os.getenv("PURCHASE_NOTIFY_API_KEY")
     usso_user_cache_ttl_seconds: int = int(
         os.getenv("USSO_USER_CACHE_TTL_SECONDS", "600")
     )

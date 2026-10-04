@@ -61,7 +61,8 @@ def _no_redis_and_balance():
         patch.object(
             purchase_notify, "fetch_balance", AsyncMock(return_value="BALANCE")
         ),
-        patch.object(Settings, "webhook_api_key", "secret-key"),
+        patch.object(Settings, "purchase_notify_api_key", "secret-key"),
+        patch.object(Settings, "webhook_api_key", "general-webhook-key"),
     ):
         yield
 
@@ -143,6 +144,31 @@ async def test_endpoint_requires_the_webhook_key(
     resp = await client.post("/billing/purchase-charged", json=PAYLOAD, headers=headers)
 
     assert resp.status_code == 401
+    assert renderer.sent == []
+
+
+@pytest.mark.asyncio
+async def test_general_webhook_key_does_not_open_this_route(
+    client: httpx.AsyncClient, renderer: FakeRenderer, buyer: BotUser
+) -> None:
+    resp = await client.post(
+        "/billing/purchase-charged",
+        json=PAYLOAD,
+        headers={"x-api-key": "general-webhook-key"},
+    )
+
+    assert resp.status_code == 401
+    assert renderer.sent == []
+
+
+@pytest.mark.asyncio
+async def test_route_refuses_everyone_when_its_key_is_unset(
+    client: httpx.AsyncClient, renderer: FakeRenderer, buyer: BotUser
+) -> None:
+    with patch.object(Settings, "purchase_notify_api_key", None):
+        resp = await client.post("/billing/purchase-charged", json=PAYLOAD, headers=KEY)
+
+    assert resp.status_code == 503
     assert renderer.sent == []
 
 
