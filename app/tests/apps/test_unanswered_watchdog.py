@@ -63,6 +63,7 @@ async def test_final_reply_prevents_orphan_recovery(
     row = SimpleNamespace(
         message_id="request-2",
         sender_is_bot=False,
+        content_type="text",
         content="summarize this",
     )
     claim = AsyncMock(return_value=True)
@@ -94,6 +95,7 @@ async def test_pending_request_is_not_closed_as_orphan(
     row = SimpleNamespace(
         message_id="request-3",
         sender_is_bot=False,
+        content_type="text",
         content="summarize this",
     )
     claim = AsyncMock(return_value=True)

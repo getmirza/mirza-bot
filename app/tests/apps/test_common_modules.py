@@ -178,18 +178,20 @@ class TestActions:
 
         clear_locale_cache()
         assert actions.processing_status_text("summarize", locale="fa") == (
-            "در حال خلاصه‌سازی..."
+            "در حال خلاصه‌کردن..."
         )
         assert actions.processing_status_text("structure", locale="fa") == (
-            "در حال جزوه‌برداری..."
+            "در حال تهیهٔ جزوه..."
         )
         assert actions.processing_text_for_callback("action:quiz", "fa") == (
-            "در حال ساخت کوییز..."
+            "در حال ساخت آزمون..."
         )
-        assert "خلاصه‌سازی" in actions.processing_status_text(
+        assert "خلاصه‌کردن" in actions.processing_status_text(
             "summarize", locale="fa", minutes=2
         )
-        assert actions.processing_status_text(None, locale="fa") == "در حال پردازش..."
+        assert actions.processing_status_text(None, locale="fa") == (
+            "در حال انجام درخواست شما..."
+        )
 
     def test_resolve_translate_target_language_persian_to_english(self) -> None:
         assert (

@@ -532,6 +532,12 @@ async def test_deliver_result_ignores_processing_status_without_progress() -> No
     notify.assert_not_awaited()
 
 
+def _edited_text(renderer: AsyncMock) -> str:
+    """Text of the last edit_message call (the audit wrapper passes it by keyword)."""
+    call = renderer.edit_message.await_args
+    return call.kwargs["text"] if "text" in call.kwargs else call.args[2]
+
+
 @pytest.mark.asyncio
 async def test_notify_task_progress_edits_message_with_page_counts() -> None:
     from apps.ai.routes import TaskWebhookPayload, _notify_task_progress
@@ -558,7 +564,7 @@ async def test_notify_task_progress_edits_message_with_page_counts() -> None:
         await _notify_task_progress(payload)
 
     renderer.edit_message.assert_awaited_once()
-    _, _, text_arg = renderer.edit_message.await_args.args
+    text_arg = _edited_text(renderer)
     assert "30/100" in text_arg
     touch.assert_awaited_once_with("p3")
     remove.assert_not_awaited()
@@ -589,7 +595,7 @@ async def test_notify_task_progress_falls_back_to_percent_without_page_counts() 
     ):
         await _notify_task_progress(payload)
 
-    _, _, text_arg = renderer.edit_message.await_args.args
+    text_arg = _edited_text(renderer)
     assert "42%" in text_arg
 
 
@@ -995,7 +1001,7 @@ async def test_notify_task_error_upstream_credits_alerts_admin_and_not_user_bala
     ):
         await _notify_task_error(payload)
 
-    assert renderer.edit_message.await_args.args[2] == i18n_text(
+    assert _edited_text(renderer) == i18n_text(
         "messages.openrouter_unavailable", locale="fa"
     )
     assert renderer.edit_message.await_args.kwargs["inline_keyboard"] is None
@@ -1045,7 +1051,7 @@ async def test_notify_task_error_translates_raw_insufficient_quota_code() -> Non
     ):
         await _notify_task_error(payload)
 
-    sent_text = renderer.edit_message.await_args.args[2]
+    sent_text = _edited_text(renderer)
     assert "insufficient_quota" not in sent_text
     assert "12" in sent_text
     keyboard = renderer.edit_message.await_args.kwargs["inline_keyboard"]
@@ -1091,7 +1097,7 @@ async def test_notify_task_error_insufficient_quota_rounds_to_two_decimals() -> 
     ):
         await _notify_task_error(payload)
 
-    sent_text = renderer.edit_message.await_args.args[2]
+    sent_text = _edited_text(renderer)
     assert "208.17" in sent_text
     assert "208.1736" not in sent_text
 
@@ -1138,7 +1144,7 @@ async def test_notify_task_error_insufficient_quota_uses_workspace_balance() -> 
         await _notify_task_error(payload)
 
     mock_quota.assert_awaited_once_with("coin", "u1", workspace_id="ws-1")
-    sent_text = renderer.edit_message.await_args.args[2]
+    sent_text = _edited_text(renderer)
     assert "3.5" in sent_text
 
 
@@ -1185,7 +1191,7 @@ async def test_notify_task_error_insufficient_quota_shows_shortfall_when_known()
     ):
         await _notify_task_error(payload)
 
-    sent_text = renderer.edit_message.await_args.args[2]
+    sent_text = _edited_text(renderer)
     assert "12.18" in sent_text
     assert "53" in sent_text
     assert "40.82" in sent_text  # 53 - 12.18 shortfall
@@ -1227,7 +1233,7 @@ async def test_notify_task_error_insufficient_quota_falls_back_without_detail() 
     ):
         await _notify_task_error(payload)
 
-    sent_text = renderer.edit_message.await_args.args[2]
+    sent_text = _edited_text(renderer)
     assert "12.18" in sent_text
 
 
@@ -1265,7 +1271,7 @@ async def test_notify_task_error_non_credit_error_is_sanitized() -> None:
     ):
         await _notify_task_error(payload)
 
-    user_text = renderer.edit_message.await_args.args[2]
+    user_text = _edited_text(renderer)
     assert user_text == i18n_text("messages.task_error", locale="fa")
     assert "Upstream HTTP" not in user_text
     assert "credentials" not in user_text
@@ -1306,7 +1312,7 @@ async def test_empty_task_result_is_reported_to_admin() -> None:
     ):
         await _empty_result_error(payload, meta)
 
-    assert renderer.edit_message.await_args.args[2] == i18n_text(
+    assert _edited_text(renderer) == i18n_text(
         "messages.task_error", locale="fa"
     )
     assert renderer.send_text.await_args.args[0] == 99

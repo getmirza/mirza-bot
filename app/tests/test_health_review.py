@@ -21,7 +21,7 @@ async def test_inline_query_unverified_user_gets_auth_message() -> None:
     event = MagicMock()
     event.query_id = "q1"
     event.text = "hello"
-    event.sender = MagicMock(id=123)
+    event.sender = MagicMock(id=123, is_bot=False)
     event.raw = None
     ctx = MagicMock()
     ctx.capabilities.supports_inline_query = True
