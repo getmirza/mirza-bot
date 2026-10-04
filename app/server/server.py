@@ -10,6 +10,7 @@ from apps.ai.task_poller import start_task_poller
 from apps.ai.unanswered_watchdog import start_unanswered_watchdog
 from apps.ai.user_needs_assurance import start_needs_assurance
 from apps.bots.bale.routes import router as bale_router
+from apps.bots.common.purchase_notify import router as purchase_notify_router
 from apps.bots.runtime.handlers import BotHandler
 from utils.sentry_filters import install_http_402_filter
 
@@ -29,7 +30,7 @@ app = app_factory.create_app(
 
 server_router = APIRouter()
 
-for router in [bale_router, ai_router]:
+for router in [bale_router, ai_router, purchase_notify_router]:
     server_router.include_router(router)
 
 app.include_router(server_router, prefix=config.Settings.base_path)
