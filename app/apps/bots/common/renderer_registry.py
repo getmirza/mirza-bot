@@ -110,3 +110,15 @@ def get_renderer_for_platform(platform: str | None) -> BotRenderer | None:
     if _renderers:
         return next(iter(_renderers.values()))
     return None
+
+
+def find_renderer(bot_name: str) -> BotRenderer | None:
+    """Return the renderer for a bot name, ignoring case (links are lowercase)."""
+    exact = _renderers.get(bot_name)
+    if exact is not None:
+        return exact
+    wanted = bot_name.casefold()
+    for name, renderer in _renderers.items():
+        if name.casefold() == wanted:
+            return renderer
+    return None
