@@ -31,6 +31,13 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _peer_id(chat_id: int | str) -> int | str:
+    """Keep numeric Telegram chat IDs numeric; Pyrogram treats strings as phones."""
+    if isinstance(chat_id, str) and chat_id.lstrip("-").isdigit():
+        return int(chat_id)
+    return chat_id
+
+
 def _in_memory_bytes(data: object) -> bytes | None:
     """Normalize Kurigram ``download_media(..., in_memory=True)`` to bytes."""
     if data is None:
@@ -115,6 +122,7 @@ class KurigramEventRenderer:
         reply_to: int | str | None = None,
         reply_markup: InlineKeyboardMarkup | ReplyKeyboardMarkup | None = None,
     ) -> object | None:
+        chat_id = _peer_id(chat_id)
         try:
             return await self.client.send_message(
                 chat_id,
@@ -157,6 +165,7 @@ class KurigramEventRenderer:
         inline_keyboard: InlineKeyboard | None = None,
     ) -> None:
         """Edit an existing message text and optional keyboard."""
+        chat_id = _peer_id(chat_id)
         markup = (
             _inline_markup(inline_keyboard) if inline_keyboard is not None else None
         )
@@ -207,7 +216,7 @@ class KurigramEventRenderer:
 
     async def send_typing(self, chat_id: int | str) -> None:
         """Show a typing indicator in the chat."""
-        await self.client.send_chat_action(chat_id, ChatAction.TYPING)
+        await self.client.send_chat_action(_peer_id(chat_id), ChatAction.TYPING)
 
     async def send_inline_text(
         self,
@@ -226,21 +235,29 @@ class KurigramEventRenderer:
 
     async def send_upload_action(self, chat_id: int | str) -> None:
         """Show an upload-document chat action."""
-        await self.client.send_chat_action(chat_id, ChatAction.UPLOAD_DOCUMENT)
+        await self.client.send_chat_action(
+            _peer_id(chat_id), ChatAction.UPLOAD_DOCUMENT
+        )
 
-    async def send_contact_request(self, chat_id: int | str, text_value: str) -> None:
+    async def send_contact_request(
+        self,
+        chat_id: int | str,
+        text_value: str,
+        reply_to: int | str | None = None,
+    ) -> None:
         """Ask the user to share a contact."""
         from apps.bots.common.keyboards import contact_request_keyboard
 
         await self.send_text(
             chat_id,
             text_value,
+            reply_to=reply_to,
             reply_keyboard=contact_request_keyboard(),
         )
 
     async def delete_message(self, chat_id: int | str, message_id: int | str) -> None:
         """Delete a chat message."""
-        await self.client.delete_messages(chat_id, int(message_id))
+        await self.client.delete_messages(_peer_id(chat_id), int(message_id))
 
     async def forward_message(
         self,
@@ -250,8 +267,8 @@ class KurigramEventRenderer:
     ) -> object | None:
         """Forward one user message to another chat (e.g. admin DM)."""
         return await self.client.forward_messages(
-            chat_id=to_chat_id,
-            from_chat_id=from_chat_id,
+            chat_id=_peer_id(to_chat_id),
+            from_chat_id=_peer_id(from_chat_id),
             message_ids=int(message_id),
         )
 
@@ -259,7 +276,7 @@ class KurigramEventRenderer:
         self, chat_id: int | str, message_id: int | str
     ) -> bytes | None:
         """Download document bytes for a message id."""
-        message = await self.client.get_messages(chat_id, int(message_id))
+        message = await self.client.get_messages(_peer_id(chat_id), int(message_id))
         if message is None:
             return None
         if not (
@@ -285,6 +302,7 @@ class KurigramEventRenderer:
         inline_keyboard: InlineKeyboard | None = None,
     ) -> object | None:
         """Send a document file to the chat."""
+        chat_id = _peer_id(chat_id)
         document = BytesIO(file_data)
         caption_text = caption or ""
         parse_mode = ParseMode.HTML if caption else None

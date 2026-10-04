@@ -305,7 +305,8 @@ class TestMessagesCoverage95:
             return_value=True,
         ):
             await handle_message_event(_msg(text="0912"), ctx)
-        renderer.send_text.assert_awaited()
+        renderer.send_contact_request.assert_awaited_once()
+        assert renderer.send_contact_request.await_args.kwargs["reply_to"] == 2
 
         renderer.reset_mock()
         with patch(

@@ -118,7 +118,7 @@ class LoggingRenderer:
         self._platform = platform
         self._bot_name = bot_name
 
-    def __getattr__(self, name: str) -> Any:  # noqa: ANN401 - proxy renderer methods
+    def __getattr__(self, name: str) -> Any:  # ruff: ignore[any-type] - proxy renderer methods
         return getattr(self._renderer, name)
 
     async def send_text(
@@ -138,6 +138,49 @@ class LoggingRenderer:
             content=text_value,
             content_type="text",
             message_id=sent_message_id(result, reply_to or chat_id),
+            reply_to_message_id=reply_to,
+        )
+        return result
+
+    async def edit_message(
+        self,
+        chat_id: int | str,
+        message_id: int | str,
+        text: str | None = None,
+        inline_keyboard: InlineKeyboard | None = None,
+    ) -> None:
+        """Edit a message and audit successful text changes."""
+        result = await self._renderer.edit_message(
+            chat_id,
+            message_id,
+            text=text,
+            inline_keyboard=inline_keyboard,
+        )
+        if text is None:
+            return result
+
+        reply_to: str | None = None
+        try:
+            previous = await MessageLog.find_one(
+                {
+                    "direction": "outbound",
+                    "platform": self._platform,
+                    "chat_id": str(chat_id),
+                    "message_id": str(message_id),
+                }
+            )
+            if previous is not None:
+                reply_to = previous.reply_to_message_id
+        except Exception:
+            logger.debug("Failed to resolve edited message reply target", exc_info=True)
+
+        await log_outbound(
+            platform=self._platform,
+            bot_name=self._bot_name,
+            chat_id=chat_id,
+            content=text,
+            content_type="text",
+            message_id=message_id,
             reply_to_message_id=reply_to,
         )
         return result

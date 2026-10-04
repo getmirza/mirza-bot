@@ -12,6 +12,7 @@ import asyncio
 import logging
 import os
 import re
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlparse
@@ -37,6 +38,12 @@ _ERROR_SNIPPETS = (
     "با ادمین تماس",
     "An error occurred",
     "took too long",
+    "اعتبار سکه برای این درخواست کافی نیست",
+    "اعتبار قابل‌استفاده برای این درخواست کافی نیست",
+    "This needs about",
+    "Not enough coins for this",
+    "Not enough credit for this",
+    "You're out of coins",
 )
 _NOISE_COMMANDS = {
     "/start",
@@ -181,6 +188,41 @@ def _host_hint(text: str) -> str:
     return (text or "")[:60]
 
 
+def _age_seconds(start: datetime | None, end: datetime) -> int | None:
+    if start is None:
+        return None
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=UTC)
+    return max(0, int((end - start).total_seconds()))
+
+
+def _age_label(seconds: int | None) -> str:
+    if seconds is None:
+        return "نامشخص"
+    minutes, remainder = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours} ساعت و {minutes} دقیقه"
+    if minutes:
+        return f"{minutes} دقیقه"
+    return f"{remainder} ثانیه"
+
+
+def _timestamp_label(value: datetime | None) -> str:
+    if value is None:
+        return "نامشخص"
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def _preview(text: str | None, limit: int = 180) -> str | None:
+    normalized = " ".join((text or "").split())
+    if not normalized:
+        return None
+    return normalized[:limit] + ("…" if len(normalized) > limit else "")
+
+
 async def _classify_window(since: datetime) -> dict[str, list[dict[str, Any]]]:
     """Return buckets: met, unmet_stuck, unmet_failed, unmet_silence."""
     from apps.ai import pending_tasks
@@ -247,7 +289,16 @@ async def _classify_window(since: datetime) -> dict[str, list[dict[str, Any]]]:
             ).to_list()
             outs = list(outs) + list(chained)
 
+        outs.sort(key=lambda o: o.created_at or datetime.min.replace(tzinfo=UTC))
         pending = pending_by_reply.get(mid)
+        now = datetime.now(UTC)
+        latest_out = outs[-1] if outs else None
+        last_out_at = latest_out.created_at if latest_out else None
+        if last_out_at is not None and last_out_at.tzinfo is None:
+            last_out_at = last_out_at.replace(tzinfo=UTC)
+        pending_age = (
+            max(0, int(time.time() - pending["submitted_at"])) if pending else None
+        )
         satisfied = any(
             is_satisfying_reply(
                 content=o.content or "",
@@ -268,8 +319,16 @@ async def _classify_window(since: datetime) -> dict[str, list[dict[str, Any]]]:
             "content_type": row.content_type,
             "preview": _host_hint(content) or (row.file_name or row.content_type or ""),
             "created_at": row.created_at,
+            "age_seconds": _age_seconds(row.created_at, now),
+            "outbound_count": len(outs),
+            "last_outbound_at": last_out_at,
+            "last_outbound_type": latest_out.content_type if latest_out else None,
+            "last_outbound_preview": (
+                _preview(latest_out.content) if latest_out else None
+            ),
             "pending_task": pending["task_uid"] if pending else None,
             "pending_type": pending["task_type"] if pending else None,
+            "pending_age_seconds": pending_age,
         }
 
         if satisfied:
@@ -322,6 +381,24 @@ async def _notify_unmet_item(item: dict[str, Any], *, reason: str) -> None:
     ]
     if item.get("pending_task"):
         lines.append(f"pending: {item['pending_type']} {item['pending_task']}")
+    else:
+        lines.append("task فعالی در فهرست انتظار ثبت نیست")
+    lines.append(f"زمان ثبت درخواست: {_timestamp_label(item.get('created_at'))}")
+    lines.append(f"زمان از ثبت درخواست: {_age_label(item.get('age_seconds'))}")
+    lines.append(f"پاسخ‌های ثبت‌شدهٔ ربات: {item.get('outbound_count', 0)}")
+    if item.get("last_outbound_at"):
+        last_age = _age_seconds(item["last_outbound_at"], datetime.now(UTC))
+        last_type = item.get("last_outbound_type") or "نامشخص"
+        lines.append(
+            f"آخرین پیام ربات: {_timestamp_label(item['last_outbound_at'])} "
+            f"({_age_label(last_age)} قبل، {last_type})"
+        )
+        if item.get("last_outbound_preview"):
+            lines.append(f"متن آخرین پیام: {item['last_outbound_preview']}")
+    if item.get("pending_task"):
+        lines.append(
+            f"مدت task فعال: {_age_label(item.get('pending_age_seconds'))}"
+        )
 
     await notify_admin_with_user_message(
         renderer,

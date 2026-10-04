@@ -27,6 +27,7 @@ from apps.bots.common.events import (
     Sender,
 )
 from apps.bots.common.handler import BotRuntimeContext
+from apps.bots.common.message_log import wrap_logging_renderer
 from apps.bots.telegram.normalizer import (
     enrich_reply_metadata,
     normalize_kurigram_callback,
@@ -122,7 +123,11 @@ class KurigramGateway:
         return BotRuntimeContext(
             bot_name=self.bot_name,
             platform="telegram",
-            renderer=KurigramEventRenderer(client, self.bot_name),
+            renderer=wrap_logging_renderer(
+                KurigramEventRenderer(client, self.bot_name),
+                platform="telegram",
+                bot_name=self.bot_name,
+            ),
             capabilities=self.capabilities,
             bot_user_id=self._bot_user_id,
             bot_username=self._bot_username,

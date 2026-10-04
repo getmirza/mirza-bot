@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import unicodedata
 from datetime import UTC
 from typing import TYPE_CHECKING, Any
 
@@ -395,9 +396,14 @@ def _is_exempt_silence_row(row: MessageLog) -> bool:
         return True
     if (row.content_type or "").lower() == "contact":
         return True
-    if is_phone((row.content or "").strip()):
+    content = (row.content or "").strip()
+    ascii_digits = "".join(
+        str(unicodedata.digit(char)) if char.isdigit() else char
+        for char in content
+    )
+    if is_phone(ascii_digits):
         return True
-    first_word = (row.content or "").strip().split(maxsplit=1)
+    first_word = content.split(maxsplit=1)
     command = (
         first_word[0].split("@", maxsplit=1)[0].lower() if first_word else ""
     )

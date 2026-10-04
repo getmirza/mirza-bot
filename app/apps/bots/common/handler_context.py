@@ -58,7 +58,12 @@ class EventRenderer(Protocol):
         """Acknowledge a callback query."""
         ...
 
-    async def send_contact_request(self, chat_id: int | str, text_value: str) -> None:
+    async def send_contact_request(
+        self,
+        chat_id: int | str,
+        text_value: str,
+        reply_to: int | str | None = None,
+    ) -> None:
         """Ask the user to share a contact."""
         ...
 
