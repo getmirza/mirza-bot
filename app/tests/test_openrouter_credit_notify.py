@@ -80,7 +80,9 @@ async def test_message_for_credit_failure_notifies_only_for_openrouter() -> None
         chat_id=1,
         locale="fa",
     )
-    assert "موجودی" in user_msg
+    from utils.i18n import text as i18n_text
+
+    assert user_msg == i18n_text("messages.insufficient_credits", locale="fa")
     renderer.send_text.assert_not_awaited()
 
     with patch("apps.bots.common.context.Settings.admin_chat_id", 99):
@@ -90,7 +92,7 @@ async def test_message_for_credit_failure_notifies_only_for_openrouter() -> None
             chat_id=1,
             locale="fa",
         )
-    assert "یه کم بعد" in or_msg
+    assert or_msg == i18n_text("messages.openrouter_unavailable", locale="fa")
     renderer.send_text.assert_awaited()
     assert renderer.send_text.await_args.args[1] == (
         "⚠️ اعتبار سرویس هوش مصنوعی تمام شده است. لطفاً حساب را شارژ کنید."

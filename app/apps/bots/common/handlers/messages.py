@@ -559,7 +559,7 @@ async def handle_message_event(
         rejection_message = typed_phone_rejection_message(locale)
         if event.chat_type == "private":
             await ctx.renderer.send_contact_request(
-                event.chat_id, rejection_message
+                event.chat_id, rejection_message, reply_to=event.message_id
             )
         else:
             await ctx.renderer.send_text(

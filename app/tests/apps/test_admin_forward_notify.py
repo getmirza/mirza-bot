@@ -13,6 +13,16 @@ from apps.ai.unanswered_watchdog import format_stuck_admin_alert
 from apps.bots.common.admin_notify import notify_admin_with_user_message
 
 
+def test_watchdog_exempts_persian_typed_phone_numbers() -> None:
+    row = SimpleNamespace(
+        sender_is_bot=False,
+        content_type="text",
+        content="۰۹۳۶۷۱۶۹۷۲۹",
+    )
+
+    assert unanswered_watchdog._is_exempt_silence_row(row) is True
+
+
 @pytest.mark.asyncio
 async def test_notify_admin_forwards_then_sends_context() -> None:
     renderer = MagicMock()

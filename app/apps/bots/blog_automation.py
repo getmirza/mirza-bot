@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from apps.ai.clients import CompletionClient
+from apps.ai.clients import CompletionClient, InsufficientCreditsError
 from apps.bots.blog_image_prompt import generate_and_store_blog_image
 from apps.bots.blog_quality import article_quality_issues
 from apps.bots.common import keyboards as kb
@@ -577,6 +577,7 @@ async def _daily_loop(renderer: _BlogRenderer) -> None:
             topic = str(proposal.get("title") or DAILY_TOPIC_PROMPT)
             state["proposal"] = {"token": token, "topic": topic, **proposal}
             state["last_prompt_date"] = today
+            state.pop("daily_proposal_error", None)
             _write_state(state)
             await renderer.send_inline_text(
                 int(Settings.admin_chat_id),
@@ -586,11 +587,25 @@ async def _daily_loop(renderer: _BlogRenderer) -> None:
                     [kb.InlineButton("❌ رد کردن", callback_data=f"blog:reject:{token}")],
                 ]),
             )
+        except InsufficientCreditsError:
+            logger.exception("Daily blog proposal blocked by insufficient credits")
+            error_kind = "insufficient_credits"
+            should_notify = state.get("daily_proposal_error") != error_kind
+            state["daily_proposal_error"] = error_kind
+            _write_state(state)
+            if should_notify:
+                await renderer.send_text(
+                    int(Settings.admin_chat_id),
+                    "پیشنهاد مقاله ساخته نشد: اعتبار داخلی حساب اتوماسیون وبلاگ "
+                    "کافی نیست. "
+                    "پس از تأمین اعتبار، پیشنهاد در اجرای روزانه‌ی بعدی ساخته می‌شود.",
+                )
         except Exception:
             logger.exception("Failed to create daily blog proposal")
             await renderer.send_text(
                 int(Settings.admin_chat_id),
-                "ساخت پیشنهاد مقاله‌ی امروز ناموفق بود؛ دوباره تلاش می‌کنم.",
+                "ساخت پیشنهاد مقاله‌ی امروز به‌دلیل یک خطای موقت انجام نشد؛ "
+                "فردا دوباره تلاش می‌کنم.",
             )
 
 

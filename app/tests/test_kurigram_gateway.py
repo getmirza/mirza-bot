@@ -233,3 +233,9 @@ class TestKurigramGateway:
     def test_gateway_construct(self) -> None:
         gateway = KurigramGateway("bot", 1, "hash", "token")
         assert gateway.bot_name == "bot"
+
+    def test_runtime_context_wraps_renderer_for_message_audit(self) -> None:
+        gateway = KurigramGateway("bot", 1, "hash", "token")
+        gateway._client = AsyncMock()
+        ctx = gateway._runtime_context()
+        assert getattr(ctx.renderer, "_message_log_wrapped", False) is True

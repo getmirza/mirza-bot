@@ -224,13 +224,19 @@ class BaleEventRenderer:
                 return
             raise
 
-    async def send_contact_request(self, chat_id: int | str, text_value: str) -> None:
+    async def send_contact_request(
+        self,
+        chat_id: int | str,
+        text_value: str,
+        reply_to: int | str | None = None,
+    ) -> None:
         """Ask the user to share a contact."""
         from apps.bots.common.keyboards import contact_request_keyboard
 
         await self.send_text(
             chat_id,
             text_value,
+            reply_to=reply_to,
             reply_keyboard=contact_request_keyboard(),
         )
 

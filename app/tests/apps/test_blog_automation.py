@@ -5,6 +5,7 @@ from unittest.mock import ANY, AsyncMock, patch
 
 import pytest
 
+from apps.ai.clients import InsufficientCreditsError
 from apps.bots import blog_automation
 from server.config import Settings
 
@@ -45,7 +46,11 @@ async def test_daily_hook_generates_article_proposal_without_user_topic() -> Non
         patch.object(
             blog_automation, "_draft", AsyncMock(return_value=proposal)
         ) as draft,
-        patch.object(blog_automation, "_read_state", return_value={}),
+        patch.object(
+            blog_automation,
+            "_read_state",
+            return_value={"daily_proposal_error": "insufficient_credits"},
+        ),
         patch.object(blog_automation, "_write_state") as write_state,
         patch.object(blog_automation.asyncio, "sleep", stop_after_first_delivery),
         pytest.raises(StopDailyLoopError),
@@ -64,6 +69,40 @@ async def test_daily_hook_generates_article_proposal_without_user_topic() -> Non
         "blog:reject:" + write_state.call_args.args[0]["proposal"]["token"],
     }
     assert write_state.call_args.args[0]["proposal"]["topic"] == proposal["title"]
+    assert "daily_proposal_error" not in write_state.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_daily_hook_explains_quota_failure_and_remembers_alert() -> None:
+    renderer = AsyncMock()
+    sleep_calls = 0
+
+    async def stop_after_failure(_seconds: float) -> None:
+        nonlocal sleep_calls
+        sleep_calls += 1
+        if sleep_calls == 2:
+            raise StopDailyLoopError
+
+    with (
+        patch.object(Settings, "admin_chat_id", "123"),
+        patch.object(
+            blog_automation,
+            "_draft",
+            AsyncMock(side_effect=InsufficientCreditsError()),
+        ),
+        patch.object(blog_automation, "_read_state", return_value={}),
+        patch.object(blog_automation, "_write_state") as write_state,
+        patch.object(blog_automation.asyncio, "sleep", stop_after_failure),
+        pytest.raises(StopDailyLoopError),
+    ):
+        await blog_automation._daily_loop(renderer)
+
+    renderer.send_text.assert_awaited_once_with(
+        123,
+        "پیشنهاد مقاله ساخته نشد: اعتبار داخلی حساب اتوماسیون وبلاگ کافی نیست. "
+        "پس از تأمین اعتبار، پیشنهاد در اجرای روزانه‌ی بعدی ساخته می‌شود.",
+    )
+    assert write_state.call_args.args[0]["daily_proposal_error"] == "insufficient_credits"
 
 
 @pytest.mark.asyncio
