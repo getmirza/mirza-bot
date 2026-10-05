@@ -1270,9 +1270,12 @@ async def test_notify_task_error_non_credit_error_is_sanitized() -> None:
     assert "Upstream HTTP" not in user_text
     assert "credentials" not in user_text
     assert renderer.edit_message.await_args.kwargs["inline_keyboard"] is None
-    renderer.send_text.assert_awaited_once()
-    admin_text = renderer.send_text.await_args.args[1]
-    assert renderer.send_text.await_args.args[0] == 99
+    # The admin alert carries the replay button, so it goes out inline.
+    renderer.send_inline_text.assert_awaited_once()
+    admin_text = renderer.send_inline_text.await_args.args[1]
+    assert renderer.send_inline_text.await_args.args[0] == 99
+    replay_button = renderer.send_inline_text.await_args.args[2].rows[0][0]
+    assert replay_button.callback_data == "replay:err-3"
     assert "err-3" in admin_text
     assert "No active credentials" in admin_text
     assert "structure" in admin_text
@@ -1309,8 +1312,8 @@ async def test_empty_task_result_is_reported_to_admin() -> None:
     assert renderer.edit_message.await_args.args[2] == i18n_text(
         "messages.task_error", locale="fa"
     )
-    assert renderer.send_text.await_args.args[0] == 99
-    assert "completed_without_result" in renderer.send_text.await_args.args[1]
+    assert renderer.send_inline_text.await_args.args[0] == 99
+    assert "completed_without_result" in renderer.send_inline_text.await_args.args[1]
 
 
 @pytest.mark.asyncio

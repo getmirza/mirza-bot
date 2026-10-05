@@ -161,12 +161,14 @@ async def replay_task(
             raise ReplayError(f"already replayed as {await redis.get(key)}")
     try:
         new_uid = await _submit(kind, task, meta)
-        if not new_uid:
-            raise ReplayError("toolkit returned no task uid")
     except Exception:
-        if redis is not None and not force:
-            await redis.delete(key)
+        new_uid = None
         raise
+    finally:
+        if not new_uid and redis is not None and not force:
+            await redis.delete(key)
+    if not new_uid:
+        raise ReplayError("toolkit returned no task uid")
 
     from apps.ai import pending_tasks
 

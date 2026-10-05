@@ -104,9 +104,12 @@ async def test_second_replay_is_refused(env) -> None:
 
 async def test_completed_task_needs_force(env) -> None:
     task = _task(task_status="completed")
-    with patch.object(replay, "fetch_task", AsyncMock(return_value=("transcribe", task))):
-        with pytest.raises(ReplayError, match="not error"):
-            await replay_task("old-1")
+    fetch = AsyncMock(return_value=("transcribe", task))
+    with patch.object(replay, "fetch_task", fetch), pytest.raises(
+        ReplayError, match="not error"
+    ):
+        await replay_task("old-1")
+    with patch.object(replay, "fetch_task", fetch):
         outcome = await replay_task("old-1", force=True)
 
     assert outcome.new_uid == "new-1"
@@ -125,9 +128,11 @@ async def test_submit_failure_releases_the_replay_claim(env) -> None:
 
 async def test_task_without_chat_routing_is_refused(env) -> None:
     task = _task(meta_data={"user_id": "u1"})
-    with patch.object(replay, "fetch_task", AsyncMock(return_value=("transcribe", task))):
-        with pytest.raises(ReplayError, match="routing"):
-            await replay_task("old-1")
+    fetch = AsyncMock(return_value=("transcribe", task))
+    with patch.object(replay, "fetch_task", fetch), pytest.raises(
+        ReplayError, match="routing"
+    ):
+        await replay_task("old-1")
 
 
 async def test_promptic_replay_resubmits_prompt_and_inputs(env) -> None:

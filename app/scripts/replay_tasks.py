@@ -20,6 +20,8 @@ from datetime import UTC, datetime, timedelta
 from apps.ai.replay import TASK_PATHS, ReplayError, replay_task
 from utils.clients.toolkit import toolkit_client
 
+logger = logging.getLogger("replay_tasks")
+
 
 async def failed_tasks(user_id: str, since: datetime) -> list[tuple[str, dict]]:
     """Return ``(task_type, task)`` for a user's failed bot tasks since ``since``."""
@@ -43,6 +45,7 @@ async def failed_tasks(user_id: str, since: datetime) -> list[tuple[str, dict]]:
 
 
 async def main() -> None:
+    """Parse arguments, then list or replay the selected tasks."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("uids", nargs="*", help="Toolkit task uids to replay")
     parser.add_argument("--user", help="usso user id: replay their failed tasks")
@@ -62,14 +65,14 @@ async def main() -> None:
 
     for kind, uid, note in targets:
         if not args.yes:
-            print(f"would replay {kind or '?'} {uid}  ({note})")
+            logger.info("would replay %s %s  (%s)", kind or "?", uid, note)
             continue
         try:
             outcome = await replay_task(uid, kind, force=args.force)
         except ReplayError as exc:
-            print(f"skip {uid}: {exc}")
+            logger.info("skip %s: %s", uid, exc)
             continue
-        print(f"replayed {outcome.task_type} {uid} -> {outcome.new_uid}")
+        logger.info("replayed %s %s -> %s", outcome.task_type, uid, outcome.new_uid)
 
 
 if __name__ == "__main__":
