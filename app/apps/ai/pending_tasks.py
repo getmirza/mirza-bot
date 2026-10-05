@@ -130,7 +130,10 @@ async def mark_progress_notified(task_uid: str, at: float) -> None:
 
 async def mark_real_progress(task_uid: str, at: float) -> None:
     """Record a provider progress report, so a moving task never counts as late."""
-    redis = require_redis()
+    redis: Redis | None = get_redis()
+    if redis is None:
+        # Best effort: without it a task is judged from submission time.
+        return
     await redis.hset(_key(task_uid), key="last_real_progress_at", value=str(at))
 
 
