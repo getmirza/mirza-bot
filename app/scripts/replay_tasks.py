@@ -1,13 +1,16 @@
 """
 Replay failed AI Toolkit tasks so the user finally receives the result.
 
-Run inside the mirza-bot container (it needs the bot's Toolkit key and
-Redis). Without ``--yes`` it only lists what would be replayed.
+Run as a module from /app inside the mirza-bot container (it needs the
+bot's Toolkit key and Redis). Without ``--yes`` it only lists what would
+be replayed.
 
     # one task
-    python scripts/replay_tasks.py 01a10a7d-85a5-7fe3-89cc-8e2f2c9bef3c --yes
+    docker exec -w /app mirza-bot-app-1 \
+        python -m scripts.replay_tasks 01a10a7d-85a5-7fe3-89cc-8e2f2c9bef3c --yes
     # every failed task of one user in the last 24 hours
-    python scripts/replay_tasks.py --user <usso_uid> --since-hours 24 --yes
+    docker exec -w /app mirza-bot-app-1 \
+        python -m scripts.replay_tasks --user <usso_uid> --since-hours 24 --yes
 """
 
 from __future__ import annotations
