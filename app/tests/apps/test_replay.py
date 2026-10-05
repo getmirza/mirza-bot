@@ -105,8 +105,9 @@ async def test_second_replay_is_refused(env) -> None:
 async def test_completed_task_needs_force(env) -> None:
     task = _task(task_status="completed")
     fetch = AsyncMock(return_value=("transcribe", task))
-    with patch.object(replay, "fetch_task", fetch), pytest.raises(
-        ReplayError, match="not error"
+    with (
+        patch.object(replay, "fetch_task", fetch),
+        pytest.raises(ReplayError, match="not error"),
     ):
         await replay_task("old-1")
     with patch.object(replay, "fetch_task", fetch):
@@ -117,11 +118,9 @@ async def test_completed_task_needs_force(env) -> None:
 
 async def test_submit_failure_releases_the_replay_claim(env) -> None:
     env.submit.side_effect = RuntimeError("toolkit down")
-    with patch.object(
-        replay, "fetch_task", AsyncMock(return_value=("transcribe", _task()))
-    ):
-        with pytest.raises(RuntimeError):
-            await replay_task("old-1")
+    fetch = AsyncMock(return_value=("transcribe", _task()))
+    with patch.object(replay, "fetch_task", fetch), pytest.raises(RuntimeError):
+        await replay_task("old-1")
 
     assert "task_replayed:old-1" not in env.redis.store
 
@@ -129,8 +128,9 @@ async def test_submit_failure_releases_the_replay_claim(env) -> None:
 async def test_task_without_chat_routing_is_refused(env) -> None:
     task = _task(meta_data={"user_id": "u1"})
     fetch = AsyncMock(return_value=("transcribe", task))
-    with patch.object(replay, "fetch_task", fetch), pytest.raises(
-        ReplayError, match="routing"
+    with (
+        patch.object(replay, "fetch_task", fetch),
+        pytest.raises(ReplayError, match="routing"),
     ):
         await replay_task("old-1")
 

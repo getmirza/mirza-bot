@@ -57,9 +57,8 @@ async def handle_callback_event(
             )
 
         data = event.data or ""
-        from apps.bots.blog_automation import handle_callback as handle_blog_callback
-
         from apps.ai.replay import handle_replay_callback
+        from apps.bots.blog_automation import handle_callback as handle_blog_callback
 
         if await handle_blog_callback(event, ctx) or await handle_replay_callback(
             event, ctx

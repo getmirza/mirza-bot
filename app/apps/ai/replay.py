@@ -156,9 +156,13 @@ async def replay_task(
 
     redis = get_redis()
     key = f"{_REPLAY_KEY_PREFIX}{task_uid}"
-    if redis is not None and not force:
-        if not await redis.set(key, "pending", nx=True, ex=_REPLAY_KEY_TTL):
-            raise ReplayError(f"already replayed as {await redis.get(key)}")
+    claimed = (
+        redis is None
+        or force
+        or await redis.set(key, "pending", nx=True, ex=_REPLAY_KEY_TTL)
+    )
+    if not claimed:
+        raise ReplayError(f"already replayed as {await redis.get(key)}")
     try:
         new_uid = await _submit(kind, task, meta)
     except Exception:
