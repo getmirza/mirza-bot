@@ -201,7 +201,7 @@ async def test_build_reply_chain_with_artifact() -> None:
 async def test_onboarding_create_bot_user_from_contact() -> None:
     event = MessageEvent(
         platform="telegram",
-        sender=Sender(id=555),
+        sender=Sender(id=555, username="ali"),
         metadata={"language_code": "en"},
     )
     mock_user = MagicMock(uid="usso-555")
@@ -221,6 +221,9 @@ async def test_onboarding_create_bot_user_from_contact() -> None:
     assert bot_user.usso_user_id == "usso-555"
     assert bot_user.usso_synced is True
     assert mock_client.ensure_identifier.await_count == 2
+    messenger_call = mock_client.ensure_identifier.await_args_list[0]
+    assert messenger_call.args == ("usso-555", "telegram_id", "555")
+    assert messenger_call.kwargs == {"meta_data": {"username": "ali"}}
 
 
 @pytest.mark.asyncio

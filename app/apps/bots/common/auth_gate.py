@@ -171,6 +171,7 @@ async def _repair_local_only_usso_link(
     *,
     messenger_id: str,
     platform: str,
+    username: str | None = None,
 ) -> models.BotUser:
     """
     Link a phone-verified local-only account to USSO when possible.
@@ -187,6 +188,7 @@ async def _repair_local_only_usso_link(
             messenger_id,
             bot_user.phone_number,
             platform or bot_user.platform or "telegram",
+            username=username,
         )
     except Exception:
         logger.exception(
@@ -230,6 +232,7 @@ async def resolve_verified_user(
         bot_user,
         messenger_id=messenger_id,
         platform=event.platform,
+        username=event.sender.username if event.sender else None,
     )
 
     identifier_type = usso_identifier_type_for_platform(event.platform)

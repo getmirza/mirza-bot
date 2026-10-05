@@ -42,6 +42,7 @@ async def _sync_usso_user(
     phone_number: str,
     platform: str,
     referrer_code: str | None = None,
+    username: str | None = None,
 ) -> str:
     """
     Best-effort sync to USSO. Returns the USSO uid, or "" if unavailable.
@@ -72,7 +73,13 @@ async def _sync_usso_user(
                     )
                 usso_uid = str(usso_user.uid)
 
-            await usso.ensure_identifier(usso_uid, identifier_type, messenger_id)
+            # An empty username tells USSO to drop a removed public username.
+            await usso.ensure_identifier(
+                usso_uid,
+                identifier_type,
+                messenger_id,
+                meta_data={"username": username or ""},
+            )
             await usso.ensure_identifier(usso_uid, "phone", normalized_phone)
             return usso_uid
     except Exception:
@@ -109,6 +116,7 @@ async def get_or_create_bot_user_from_contact(
         phone_number,
         event.platform,
         referrer_code=referrer_code if is_new else None,
+        username=event.sender.username if event.sender else None,
     )
     synced = bool(usso_uid)
     id_type = usso_identifier_type_for_platform(event.platform)
