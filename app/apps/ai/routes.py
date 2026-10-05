@@ -929,46 +929,74 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
         await pending_tasks.remove(payload.uid)
         return
 
-    if should_notify_admin and chat_id and bot_name and renderer:
-        from apps.ai import recovery
+    # Most processing failures are transient: retry once before the user
+    # sees anything. A failed retry apologises and promises the result,
+    # which the admin delivers with the replay button.
+    from apps.ai import recovery
 
-        # Most processing failures are transient: retry once before the
-        # user sees anything. A failed retry apologises and promises the
-        # result, which the admin delivers with the replay button.
-        if await recovery.auto_retry(payload.uid, meta):
-            await pending_tasks.remove(payload.uid)
-            return
-        error_text = recovery.failed_apology_text(meta)
-
-    if chat_id and bot_name and renderer and message_id is not None:
-        try:
-            if upstream_credit:
-                from apps.bots.common.context import (
-                    notify_admin_openrouter_credits_exhausted,
-                )
-
-                await notify_admin_openrouter_credits_exhausted(renderer, chat_id)
-            keyboard = kb.buy_credits_keyboard() if insufficient else None
-            await renderer.edit_message(
-                chat_id,
-                message_id,
-                error_text,
-                inline_keyboard=keyboard,
-            )
-        except Exception:
-            logger.exception("Failed to notify task error for %s", payload.uid)
-        if should_notify_admin:
-            await _notify_admin_task_error(
-                renderer,
-                payload=payload,
-                meta=meta,
-                raw_error=raw_error,
-                user_chat_id=chat_id,
-            )
-    elif chat_id and bot_name:
-        logger.error("No renderer registered for bot %s (task error)", bot_name)
-
+    recovery_text = (
+        await recovery.recover_failed_task(payload.uid, meta)
+        if should_notify_admin and chat_id and bot_name and renderer
+        else error_text
+    )
+    if recovery_text is not None:
+        await _show_task_error(
+            renderer,
+            payload=payload,
+            meta=meta,
+            error_text=recovery_text,
+            raw_error=raw_error,
+            upstream_credit=upstream_credit,
+            insufficient=insufficient,
+            notify_admin=should_notify_admin,
+        )
     await pending_tasks.remove(payload.uid)
+
+
+async def _show_task_error(
+    renderer: BotRenderer | None,
+    *,
+    payload: TaskWebhookPayload,
+    meta: dict,
+    error_text: str,
+    raw_error: str,
+    upstream_credit: bool,
+    insufficient: bool,
+    notify_admin: bool,
+) -> None:
+    """Replace the user's processing message with the error and alert admin."""
+    chat_id = _as_chat_id(meta.get("chat_id"))
+    message_id = _as_message_id(meta.get("message_id"))
+    bot_name = meta.get("bot_name")
+    if not (chat_id and bot_name):
+        return
+    if renderer is None or message_id is None:
+        logger.error("No renderer registered for bot %s (task error)", bot_name)
+        return
+    try:
+        if upstream_credit:
+            from apps.bots.common.context import (
+                notify_admin_openrouter_credits_exhausted,
+            )
+
+            await notify_admin_openrouter_credits_exhausted(renderer, chat_id)
+        keyboard = kb.buy_credits_keyboard() if insufficient else None
+        await renderer.edit_message(
+            chat_id,
+            message_id,
+            error_text,
+            inline_keyboard=keyboard,
+        )
+    except Exception:
+        logger.exception("Failed to notify task error for %s", payload.uid)
+    if notify_admin:
+        await _notify_admin_task_error(
+            renderer,
+            payload=payload,
+            meta=meta,
+            raw_error=raw_error,
+            user_chat_id=chat_id,
+        )
 
 
 async def _notify_task_progress(payload: TaskWebhookPayload) -> None:

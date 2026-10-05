@@ -1,8 +1,8 @@
 """
-Proactive recovery: notice a request that failed or runs late, apologise, and
-still get the result to the user.
+Proactive recovery for failed and late requests.
 
-Source: user request 2026-10-05 -- the bot must detect on its own when a
+Notice a request that failed or runs late, apologise, and still get the
+result to the user. Source: user request 2026-10-05 -- the bot must detect on its own when a
 request breaks or misses the time a user expects, fix it, apologise to the
 user, and deliver the result after the fix instead of asking them to resend.
 
@@ -50,7 +50,7 @@ _DELAY_CLAIM_TTL = 86400
 
 
 def expected_seconds(task: dict) -> float:
-    """Expected processing time for a pending task."""
+    """Return the expected processing time for a pending task."""
     task_type = str(task.get("task_type") or "")
     base = EXPECTED_SECONDS.get(task_type, DEFAULT_EXPECTED_SECONDS)
     if task_type != "transcribe":
@@ -63,7 +63,7 @@ def expected_seconds(task: dict) -> float:
 
 
 def is_overdue(task: dict, now: float) -> bool:
-    """True when a task made no real progress for longer than expected."""
+    """Return True when a task made no real progress for longer than expected."""
     submitted = float(task.get("submitted_at") or now)
     last_activity = max(submitted, float(task.get("last_real_progress_at") or 0))
     return now - last_activity > expected_seconds(task)
@@ -131,3 +131,15 @@ async def auto_retry(task_uid: str, meta: dict[str, Any]) -> bool:
         return False
     logger.info("recovery: auto retry %s -> %s", task_uid, outcome.new_uid)
     return True
+
+
+async def recover_failed_task(task_uid: str, meta: dict[str, Any]) -> str | None:
+    """
+    Handle a failure that is ours to fix.
+
+    Return None when an automatic retry is running (the user sees nothing
+    new), otherwise the apology text to show the user.
+    """
+    if await auto_retry(task_uid, meta):
+        return None
+    return failed_apology_text(meta)
