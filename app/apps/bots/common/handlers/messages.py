@@ -253,6 +253,12 @@ async def _handle_slash_commands(
     locale: str,
 ) -> bool:
     """Handle built-in slash commands. Return True if consumed."""
+    if is_command(text_value, "/replay"):
+        from apps.ai.replay import handle_replay_command
+
+        if await handle_replay_command(event, ctx, text_value):
+            return True
+
     if is_command(text_value, "/start"):
         await _handle_start_command(event, ctx, text_value, locale)
         return True

@@ -7,6 +7,7 @@ import logging
 from typing import Any
 
 from apps.bots.common.events import MessageEvent
+from apps.bots.common.keyboards import InlineKeyboard
 from apps.bots.common.models import BotUser
 from apps.bots.common.renderer_registry import BotRenderer
 
@@ -53,6 +54,7 @@ async def notify_admin_with_user_message(
     user_message_id: int | str | None,
     context_text: str,
     platform: str | None = None,
+    inline_keyboard: InlineKeyboard | None = None,
 ) -> None:
     """
     Forward the user's message to admin, then send a short context caption.
@@ -107,10 +109,14 @@ async def notify_admin_with_user_message(
                 first, "message_id", None
             )
     try:
-        await asyncio.wait_for(
-            renderer.send_text(admin_id, body, reply_to=reply_to),
-            timeout=10,
+        send = (
+            renderer.send_inline_text(
+                admin_id, body, inline_keyboard, reply_to=reply_to
+            )
+            if inline_keyboard is not None
+            else renderer.send_text(admin_id, body, reply_to=reply_to)
         )
+        await asyncio.wait_for(send, timeout=10)
     except Exception:
         logger.exception("admin_notify: failed to send context to admin %s", admin_id)
 

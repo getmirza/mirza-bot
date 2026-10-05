@@ -279,3 +279,10 @@ def buy_credits_keyboard() -> InlineKeyboard:
     return InlineKeyboard(
         rows=[[InlineButton(button("buy_credits"), callback_data="menu:purchase")]]
     )
+
+
+def replay_task_keyboard(task_uid: str) -> InlineKeyboard:
+    """Admin alert button that re-runs a failed task for the user."""
+    return InlineKeyboard(
+        rows=[[InlineButton("🔁 پردازش دوباره", callback_data=f"replay:{task_uid}")]]
+    )
