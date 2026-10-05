@@ -61,6 +61,10 @@ async def handle_callback_event(
 
         if await handle_blog_callback(event, ctx):
             return
+        from apps.ai.replay import handle_replay_callback
+
+        if await handle_replay_callback(event, ctx):
+            return
         ok, lookup_user_id = await _lookup_user_id(
             data, event, ctx, locale, platform_user_id
         )

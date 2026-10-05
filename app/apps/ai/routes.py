@@ -836,6 +836,7 @@ async def _notify_admin_task_error(
         user_message_id=user_message_id,
         context_text=context,
         platform=platform,
+        inline_keyboard=kb.replay_task_keyboard(payload.uid),
     )
 
 
