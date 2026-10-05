@@ -56,6 +56,8 @@ class Settings(config.Settings):
     caption_classifier_model: str = os.getenv(
         "CAPTION_CLASSIFIER_MODEL", "deepseek/deepseek-v4-flash"
     )
+    # Light model that names delivered result files by topic.
+    title_model: str = os.getenv("TITLE_MODEL", "deepseek/deepseek-v4-flash")
     media_api_key: str | None = os.getenv("MEDIA_API_KEY")
     shop_api_key: str | None = os.getenv("SHOP_API_KEY") or os.getenv("AI_API_KEY")
     saas_api_key: str | None = os.getenv("SAAS_API_KEY") or os.getenv("AI_API_KEY")

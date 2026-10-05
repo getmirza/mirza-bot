@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from apps.bots.common.delivery_types import DeliveryOutcome
 from apps.bots.common.handlers.messages import (
     _handle_chat_text,
     _is_long_paste_for_actions,
@@ -36,7 +37,7 @@ async def test_handle_chat_text_long_paste_uses_actions() -> None:
         ),
     )
     long_text = "توییت بلند " * 80
-    delivery = SimpleNamespace(message_id=99)
+    delivery = DeliveryOutcome(message_id=99)
 
     with (
         patch(
