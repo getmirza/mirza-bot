@@ -69,7 +69,9 @@ async def send_artifact(
     chat_id = _admin_chat_id(platform)
     renderer = get_renderer_for_platform(platform)
     if chat_id is None or renderer is None:
-        raise HTTPException(status_code=503, detail="Admin chat or bot is not available")
+        raise HTTPException(
+            status_code=503, detail="Admin chat or bot is not available"
+        )
 
     data = await _read_limited(request)
     if not data:
@@ -77,6 +79,9 @@ async def send_artifact(
 
     await renderer.send_document(chat_id, data, file_name, caption=caption or None)
     logger.info(
-        "release.artifact sent name=%s bytes=%d platform=%s", file_name, len(data), platform
+        "release.artifact sent name=%s bytes=%d platform=%s",
+        file_name,
+        len(data),
+        platform,
     )
     return {"status": "sent"}
