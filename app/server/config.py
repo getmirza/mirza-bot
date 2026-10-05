@@ -69,6 +69,8 @@ class Settings(config.Settings):
     # Key for POST /billing/purchase-charged only, so the shop never holds the
     # broader webhook key. Unset means the route refuses every caller.
     purchase_notify_api_key: str | None = os.getenv("PURCHASE_NOTIFY_API_KEY")
+    # Key for POST /releases/artifact (CI → admin chat). Unset refuses all.
+    release_notify_api_key: str | None = os.getenv("RELEASE_NOTIFY_API_KEY")
     usso_user_cache_ttl_seconds: int = int(
         os.getenv("USSO_USER_CACHE_TTL_SECONDS", "600")
     )
