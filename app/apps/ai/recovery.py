@@ -2,7 +2,9 @@
 Proactive recovery for failed and late requests.
 
 Notice a request that failed or runs late, apologise, and still get the
-result to the user. Source: user request 2026-10-05 -- the bot must detect on its own when a
+result to the user.
+
+Source: user request 2026-10-05 -- the bot must detect on its own when a
 request breaks or misses the time a user expects, fix it, apologise to the
 user, and deliver the result after the fix instead of asking them to resend.
 
