@@ -16,7 +16,7 @@ import unicodedata
 from datetime import UTC
 from typing import TYPE_CHECKING, Any
 
-from apps.ai import pending_tasks
+from apps.ai import pending_tasks, recovery
 from server.config import Settings
 from utils.i18n import text
 from utils.texttools import is_phone
@@ -76,6 +76,8 @@ def format_stuck_admin_alert(ctx: dict[str, Any]) -> str:
         lines.append(f"toolkit: {ctx['toolkit_status']}")
     reason = ctx.get("reason") or ctx.get("source") or "?"
     lines.append(f"why: {reason}")
+    if ctx.get("task_uid"):
+        lines.append(f"fix: /replay {ctx['task_uid']} force")
     preview = (ctx.get("request_preview") or "").strip()
     if preview:
         lines.append(f"hint: {preview[:200]}")
@@ -181,13 +183,16 @@ async def _scan_pending(now: float, threshold: float) -> None:
     for task in tasks:
         submitted = float(task.get("submitted_at") or 0)
         age = now - submitted
-        if age < threshold:
+        # A task is late when it passes its own expected time with no real
+        # progress, or the global ceiling, whichever comes first.
+        if age < threshold and not recovery.is_overdue(task, now):
             continue
         task_uid = task["task_uid"]
         if not await _claim_alert(f"pending:{task_uid}"):
             continue
 
         meta = task.get("meta_data") or {}
+        await recovery.apologize_for_delay(meta)
         toolkit_status = await _fetch_toolkit_status(task["task_type"], task_uid)
         preview_bits = [
             meta.get("file_name_hint"),
@@ -242,13 +247,15 @@ async def _notify_orphaned_processing(
     if renderer is not None:
         locale = (
             "en"
-            if (outbounds[-1].content or "").startswith("Processing")
+            if (outbounds[-1].content or "").startswith(("Processing", "Sorry"))
             else "fa"
         )
         try:
+            # The task record is gone, so the bot cannot finish it alone;
+            # apologise and let the admin alert below drive the fix.
             await renderer.send_text(
                 row.chat_id,
-                text("messages.task_timeout", locale=locale),
+                text("messages.task_failed_apology", locale=locale),
                 reply_to=str(row.message_id),
             )
         except Exception:
@@ -349,12 +356,13 @@ async def _handle_unanswered_row(
         logger.exception("Watchdog: MessageLog reply query failed")
         return
 
+    # Processing heartbeats and apologies are not the answer the user wants.
     processing_only = bool(outbounds) and all(
-        (outbound.content or "").startswith(("در حال", "Processing"))
+        (outbound.content or "").startswith(recovery.NON_FINAL_PREFIXES)
         for outbound in outbounds
     )
     has_final_reply = any(
-        not (outbound.content or "").startswith(("در حال", "Processing"))
+        not (outbound.content or "").startswith(recovery.NON_FINAL_PREFIXES)
         for outbound in outbounds
     )
     if has_final_reply:

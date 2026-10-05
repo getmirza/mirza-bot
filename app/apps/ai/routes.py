@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 
 from fastapi import APIRouter, BackgroundTasks, Depends
 
@@ -876,13 +877,9 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
             else text("messages.task_error", locale=locale)
         )
     )
-    generic_task_error = text("messages.task_error", locale=locale)
-    should_notify_admin = (
-        not insufficient
-        and not upstream_credit
-        and bool(raw_error)
-        and raw_error.strip() != generic_task_error
-    )
+    # Quota and provider-credit failures have their own user path; every
+    # other failure is ours to fix, so the admin always hears about it.
+    should_notify_admin = not insufficient and not upstream_credit
 
     if user_id:
         from apps.ai.insights import emit_job_event, prompt_title
@@ -931,6 +928,17 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
             logger.exception("Failed to notify blog retry controls for %s", payload.uid)
         await pending_tasks.remove(payload.uid)
         return
+
+    if should_notify_admin and chat_id and bot_name and renderer:
+        from apps.ai import recovery
+
+        # Most processing failures are transient: retry once before the
+        # user sees anything. A failed retry apologises and promises the
+        # result, which the admin delivers with the replay button.
+        if await recovery.auto_retry(payload.uid, meta):
+            await pending_tasks.remove(payload.uid)
+            return
+        error_text = recovery.failed_apology_text(meta)
 
     if chat_id and bot_name and renderer and message_id is not None:
         try:
@@ -1004,6 +1012,7 @@ async def _notify_task_progress(payload: TaskWebhookPayload) -> None:
         logger.error("No renderer registered for bot %s (task progress)", bot_name)
 
     await pending_tasks.touch(payload.uid)
+    await pending_tasks.mark_real_progress(payload.uid, time.time())
 
 
 async def _process_ocr_webhook(payload: TaskWebhookPayload) -> None:

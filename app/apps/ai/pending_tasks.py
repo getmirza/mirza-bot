@@ -92,6 +92,8 @@ def _parse_task(data: dict) -> dict:
     data["submitted_at"] = float(data["submitted_at"])
     if "last_progress_notified_at" in data:
         data["last_progress_notified_at"] = float(data["last_progress_notified_at"])
+    if "last_real_progress_at" in data:
+        data["last_real_progress_at"] = float(data["last_real_progress_at"])
     return data
 
 
@@ -124,6 +126,12 @@ async def mark_progress_notified(task_uid: str, at: float) -> None:
     await redis.hset(
         _key(task_uid), key="last_progress_notified_at", value=str(at)
     )
+
+
+async def mark_real_progress(task_uid: str, at: float) -> None:
+    """Record a provider progress report, so a moving task never counts as late."""
+    redis = require_redis()
+    await redis.hset(_key(task_uid), key="last_real_progress_at", value=str(at))
 
 
 async def claim_delivery(task_uid: str) -> bool:

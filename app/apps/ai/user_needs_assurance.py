@@ -29,7 +29,8 @@ DEFAULT_LOOKBACK_HOURS = 24
 # Don't re-forward the same unmet inbound more often than this.
 _FORWARD_CLAIM_TTL = 6 * 60 * 60
 
-_PROCESSING_PREFIXES = ("در حال", "Processing")
+# Apologies promise a result later, so they never count as meeting the need.
+_PROCESSING_PREFIXES = ("در حال", "Processing", "پوزش", "Sorry")
 _ERROR_SNIPPETS = (
     "خطایی رخ داد",
     "نتونستم این درخواست رو کامل کنم",
