@@ -18,18 +18,30 @@ def test_daily_topic_prompt_uses_calendar() -> None:
     prompt = blog_automation._daily_topic_prompt("2026-09-21")
     assert "دقیق‌ترین مدل فارسی یا سریع‌ترین" in prompt
     assert "گزارش آماری بنچمارک" in prompt
-    assert "DeepSeek" in prompt
+    assert "DeepSeek" not in prompt
 
 
-def test_daily_topic_prompt_keeps_legacy_fallback_for_unknown_date() -> None:
-    assert blog_automation._daily_topic_prompt("2099-01-01") == blog_automation.DAILY_TOPIC_PROMPT
+def test_daily_topic_prompt_rejects_dates_missing_from_calendar() -> None:
+    with pytest.raises(blog_automation.MissingEditorialPlanError):
+        blog_automation._daily_topic_prompt("2099-01-01")
+
+
+def test_editorial_calendar_covers_the_twelve_requested_content_paths() -> None:
+    plans = [blog_automation.EDITORIAL_CALENDAR[f"2026-10-{day:02d}"] for day in range(5, 17)]
+    assert [plan["pillar"] for plan in plans] == [
+        "STT quality", "STT comparison", "STT self-host", "STT fine-tuning",
+        "TTS quality", "TTS comparison", "TTS self-host", "TTS fine-tuning",
+        "OCR quality", "OCR comparison", "OCR self-host", "OCR fine-tuning",
+    ]
+    assert all(plan["title"] and plan["deliverable"] and plan["audience"] for plan in plans)
 
 
 @pytest.mark.asyncio
 async def test_daily_hook_generates_article_proposal_without_user_topic() -> None:
     renderer = AsyncMock()
+    unrelated_model_title = "مدل یک موضوع نامرتبط پیشنهاد می‌کند"
     proposal = {
-        "title": "چطور هوش مصنوعی را بهتر ارزیابی کنیم؟",
+        "title": unrelated_model_title,
         "excerpt": "راهنمایی عملی برای سنجش کیفیت خروجی ابزارهای هوش مصنوعی.",
         "slug": "evaluate-ai-tools",
     }
@@ -60,7 +72,9 @@ async def test_daily_hook_generates_article_proposal_without_user_topic() -> Non
     draft.assert_awaited_once_with(ANY, full=False)
     renderer.send_inline_text.assert_awaited_once()
     message = renderer.send_inline_text.await_args.args[1]
-    assert proposal["title"] in message
+    calendar_title = blog_automation.EDITORIAL_CALENDAR["2026-10-05"]["title"]
+    assert calendar_title in message
+    assert unrelated_model_title != calendar_title
     assert "یک ایده بفرستید" not in message
     keyboard = renderer.send_inline_text.await_args.args[2]
     callbacks = {button.callback_data for row in keyboard.rows for button in row}
@@ -68,8 +82,41 @@ async def test_daily_hook_generates_article_proposal_without_user_topic() -> Non
         "blog:approve:" + write_state.call_args.args[0]["proposal"]["token"],
         "blog:reject:" + write_state.call_args.args[0]["proposal"]["token"],
     }
-    assert write_state.call_args.args[0]["proposal"]["topic"] == proposal["title"]
+    assert write_state.call_args.args[0]["proposal"]["topic"] == calendar_title
     assert "daily_proposal_error" not in write_state.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_daily_hook_reports_missing_calendar_without_inventing_topic() -> None:
+    renderer = AsyncMock()
+    sleep_calls = 0
+
+    async def stop_after_missing_plan(_seconds: float) -> None:
+        nonlocal sleep_calls
+        sleep_calls += 1
+        if sleep_calls == 2:
+            raise StopDailyLoopError
+
+    with (
+        patch.object(Settings, "admin_chat_id", "123"),
+        patch.object(
+            blog_automation,
+            "_daily_topic_prompt",
+            side_effect=blog_automation.MissingEditorialPlanError("missing"),
+        ),
+        patch.object(blog_automation, "_draft", AsyncMock()) as draft,
+        patch.object(blog_automation, "_read_state", return_value={}),
+        patch.object(blog_automation, "_write_state") as write_state,
+        patch.object(blog_automation.asyncio, "sleep", stop_after_missing_plan),
+        pytest.raises(StopDailyLoopError),
+    ):
+        await blog_automation._daily_loop(renderer)
+
+    draft.assert_not_awaited()
+    renderer.send_text.assert_awaited_once()
+    assert "در تقویم محتوایی موضوعی ثبت نشده" in renderer.send_text.await_args.args[1]
+    assert "موضوعی به‌صورت خودکار انتخاب نمی‌کنم" in renderer.send_text.await_args.args[1]
+    assert write_state.call_args.args[0]["daily_proposal_error"] == "editorial_plan_missing"
 
 
 @pytest.mark.asyncio

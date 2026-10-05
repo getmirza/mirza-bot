@@ -46,14 +46,9 @@ class _BlogRenderer(Protocol):
     ) -> object | None: ...
 
 
-DAILY_TOPIC_PROMPT = (
-    "برای وبلاگ فارسی میرزا یک موضوع به‌روز و کاربردی برای مقاله‌ی امروز انتخاب کن. "
-    "موضوع باید برای مخاطب فنی اما عمومی قابل‌فهم باشد و یکی از این سه محور را "
-    "پوشش دهد: آموزش و تحلیل ابزار تازه همراه با نمونه‌کد و آثار واقعی دیگران؛ "
-    "معرفی مدل هوش مصنوعی و کاربرد عملی آن؛ "
-    "یا مسیر ساخت ابزار و استارتاپ در عصر هوش مصنوعی با تأکید ویژه بر متن‌باز بودن، "
-    "پروژه متن‌باز و شیوه مشارکت در آن. موضوع تکراری یا کلی انتخاب نکن."
-)
+class MissingEditorialPlanError(LookupError):
+    """Raised when the daily article date has no approved editorial plan."""
+
 
 EDITORIAL_CALENDAR: dict[str, dict[str, str]] = {
     "2026-09-21": {
@@ -91,20 +86,92 @@ EDITORIAL_CALENDAR: dict[str, dict[str, str]] = {
         "deliverable": "تحلیل مستقل، بازخورد جامعه و لینک‌دهی به مقاله‌های مرتبط",
         "audience": "سازنده‌ای که باید بین کیفیت، سرعت، هزینه و self-host تصمیم بگیرد",
     },
+    "2026-10-05": {
+        "pillar": "STT quality",
+        "title": "مدل تبدیل گفتار به متن فارسیِ خوب را چطور بشناسیم؟",
+        "deliverable": "چارچوب ارزیابی با WER/CER، نرخ پاسخ موفق، تأخیر و هزینه؛ اجرای نمونه روی بنچمارک فارسی Mirza",
+        "audience": "تیمی که می‌خواهد برای محصول فارسی سرویس یا مدل STT انتخاب کند",
+    },
+    "2026-10-06": {
+        "pillar": "STT comparison",
+        "title": "مقایسهٔ ابزارهای STT فارسی با یک آزمون منصفانه",
+        "deliverable": "جدول نتایج مدل‌ها روی ورودی‌های ثابت، تفکیک‌شده بر اساس نوع صدا و خطا",
+        "audience": "توسعه‌دهنده‌ای که بین چند سرویس تبدیل گفتار به متن تصمیم می‌گیرد",
+    },
+    "2026-10-07": {
+        "pillar": "STT self-host",
+        "title": "راه‌اندازی Whisper فارسی روی سرور خودتان؛ از فایل صوتی تا متن",
+        "deliverable": "دستور نصب و کد قابل اجرا، نیازمندی‌های سخت‌افزاری و سنجش زمان اجرا",
+        "audience": "تیمی که می‌خواهد صدای فارسی را بدون ارسال به سرویس بیرونی پردازش کند",
+    },
+    "2026-10-08": {
+        "pillar": "STT fine-tuning",
+        "title": "چه زمانی فاین‌تیون STT فارسی ارزش دارد؟ یک مسیر عملی از داده تا ارزیابی",
+        "deliverable": "آماده‌سازی داده و تقسیم train/validation/test، اجرای نمونهٔ آموزشی و مقایسه با baseline",
+        "audience": "تیمی با دادهٔ گفتار تخصصی که خطاهای مدل عمومی را اندازه گرفته است",
+    },
+    "2026-10-09": {
+        "pillar": "TTS quality",
+        "title": "صدای فارسیِ خوب برای TTS یعنی چه و چطور آن را بسنجیم؟",
+        "deliverable": "چک‌لیست وضوح، تلفظ، مکث، طبیعی‌بودن و پایداری به‌همراه آزمون شنیداری",
+        "audience": "سازندهٔ محصولی که باید صدای مصنوعی فارسی را برای کاربران ارزیابی کند",
+    },
+    "2026-10-10": {
+        "pillar": "TTS comparison",
+        "title": "مقایسهٔ ابزارهای TTS فارسی: کیفیت صدا را کنار هزینه و تأخیر ببینیم",
+        "deliverable": "پروتکل نمونه‌متن ثابت، ثبت تنظیمات و مقایسهٔ خروجی و محدودیت ابزارها",
+        "audience": "تیمی که برای تولید صدای فارسی میان چند API یا مدل انتخاب می‌کند",
+    },
+    "2026-10-11": {
+        "pillar": "TTS self-host",
+        "title": "اجرای TTS فارسی به‌صورت self-host؛ از مدل آماده تا فایل صوتی",
+        "deliverable": "نمونهٔ اجرا، وابستگی‌ها، مصرف منابع و روش بررسی مجوز مدل",
+        "audience": "توسعه‌دهنده‌ای که به کنترل داده و هزینهٔ قابل پیش‌بینی نیاز دارد",
+    },
+    "2026-10-12": {
+        "pillar": "TTS fine-tuning",
+        "title": "آموزش یا فاین‌تیون TTS فارسی: دادهٔ صوتی خوب چه ویژگی‌هایی دارد؟",
+        "deliverable": "طرح ضبط و پاک‌سازی داده، معیارهای کیفیت، splitها و آزمایش baseline قبل از آموزش",
+        "audience": "تیمی که به صدای فارسیِ دامنه یا گویندهٔ مشخص نیاز دارد",
+    },
+    "2026-10-13": {
+        "pillar": "OCR quality",
+        "title": "OCR فارسیِ خوب را چطور بسنجیم؟ از دقت حروف تا جدول و چیدمان صفحه",
+        "deliverable": "پروتکل ارزیابی متن فارسی، عددها، ترتیب خواندن و تشخیص ناحیه روی نمونه‌های ثابت",
+        "audience": "تیمی که سند فارسی را به متن یا دادهٔ قابل جست‌وجو تبدیل می‌کند",
+    },
+    "2026-10-14": {
+        "pillar": "OCR comparison",
+        "title": "مقایسهٔ ابزارهای OCR برای سند فارسی با داده و معیار یکسان",
+        "deliverable": "مقایسهٔ نرخ خطا، پشتیبانی از صفحه‌آرایی، سرعت، هزینه و موارد شکست",
+        "audience": "توسعه‌دهنده‌ای که باید سرویس OCR فارسی را برای محصول انتخاب کند",
+    },
+    "2026-10-15": {
+        "pillar": "OCR self-host",
+        "title": "راه‌اندازی OCR فارسی روی زیرساخت خودتان؛ یک نمونهٔ قابل اجرا",
+        "deliverable": "پردازش تصویر تا متن، آماده‌سازی تصویر، اجرای نمونه و ثبت محدودیت‌ها",
+        "audience": "تیمی که اسناد حساس را داخل زیرساخت خودش پردازش می‌کند",
+    },
+    "2026-10-16": {
+        "pillar": "OCR fine-tuning",
+        "title": "فاین‌تیون OCR فارسی برای سندهای تخصصی؛ از برچسب‌گذاری تا آزمون نهایی",
+        "deliverable": "ساخت مجموعهٔ برچسب‌خورده، جداسازی داده، خط مبنا و ارزیابی روی سندهای دیده‌نشده",
+        "audience": "تیمی که OCR آماده روی قالب یا واژگان خاص اسنادش خطای تکراری دارد",
+    },
 }
 
 
 def _daily_topic_prompt(date: str) -> str:
     plan = EDITORIAL_CALENDAR.get(date)
     if not plan:
-        return DAILY_TOPIC_PROMPT
+        raise MissingEditorialPlanError(f"No editorial plan configured for {date}")
     return (
-        "فقط برای این برنامه‌ی تحریریه پیشنهاد بساز و موضوع را عوض نکن.\n"
+        "برای این برنامه‌ی تحریریه فقط متن پیشنهاد را بساز؛ زاویه و موضوع را عوض نکن.\n"
         f"عنوان/زاویه‌ی قطعی: {plan['title']}\n"
         f"مخاطب: {plan['audience']}\n"
         f"خروجی اجباری: {plan['deliverable']}\n"
-        "عنوان باید همین وعده را روشن منتقل کند؛ از پیشنهاد موضوع مستقل، مدل تصادفی، "
-        "DeepSeek، Ollama یا ابزار نامرتبط خودداری کن."
+        "پیشنهاد باید همین وعده را روشن منتقل کند؛ موضوع تازه، ابزار نامرتبط، "
+        "یا نتیجه و عددی که منبع ندارد اضافه نکن."
     )
 
 
@@ -572,9 +639,14 @@ async def _daily_loop(renderer: _BlogRenderer) -> None:
         if state.get("last_prompt_date") == today or not Settings.admin_chat_id:
             continue
         try:
-            proposal = await _draft(_daily_topic_prompt(today), full=False)
+            plan = EDITORIAL_CALENDAR.get(today)
+            prompt = _daily_topic_prompt(today)
+            proposal = await _draft(prompt, full=False)
+            # The calendar owns the topic. The model may write the excerpt but
+            # must not silently replace the approved editorial direction.
+            proposal["title"] = plan["title"]
             token = secrets.token_urlsafe(9)
-            topic = str(proposal.get("title") or DAILY_TOPIC_PROMPT)
+            topic = plan["title"]
             state["proposal"] = {"token": token, "topic": topic, **proposal}
             state["last_prompt_date"] = today
             state.pop("daily_proposal_error", None)
@@ -587,6 +659,18 @@ async def _daily_loop(renderer: _BlogRenderer) -> None:
                     [kb.InlineButton("❌ رد کردن", callback_data=f"blog:reject:{token}")],
                 ]),
             )
+        except MissingEditorialPlanError:
+            logger.error("Daily blog proposal blocked: editorial plan missing for %s", today)
+            error_kind = "editorial_plan_missing"
+            should_notify = state.get("daily_proposal_error") != error_kind
+            state["daily_proposal_error"] = error_kind
+            _write_state(state)
+            if should_notify:
+                await renderer.send_text(
+                    int(Settings.admin_chat_id),
+                    f"پیشنهاد مقاله ساخته نشد: برای تاریخ {today} در تقویم محتوایی موضوعی ثبت نشده است. "
+                    "تا تکمیل تقویم، موضوعی به‌صورت خودکار انتخاب نمی‌کنم.",
+                )
         except InsufficientCreditsError:
             logger.exception("Daily blog proposal blocked by insufficient credits")
             error_kind = "insufficient_credits"

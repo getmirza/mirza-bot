@@ -24,15 +24,36 @@ Turn each approved daily blog topic into a small, channel-specific content packa
 
 - Generate social drafts only from an approved article and its verified sources.
 - Measure article clicks, saves, meaningful replies, and completed examples rather than raw posting volume.
-- Review the three editorial pillars weekly and adjust their share using observed usefulness.
+- Review the STT/TTS/OCR sequence after each 12-topic cycle using observed usefulness.
 
-## Editorial Pillars
+## Editorial Calendar
 
-1. New tools in practice: explain and analyze a current tool, include a runnable code sample, and show notable work built by others.
-2. Models and possibilities: curate useful models by task and demonstrate what can be built with them.
-3. Building in the AI era: product development, AI-native startups, open-source strategy, project analysis, and practical contribution paths.
+The user-approved editorial scope is practical Persian-language speech and document
+AI for builders. Work through these four angles for each modality, in order:
 
-The scheduler should rotate pillars and persist the last-used pillar so one theme cannot dominate consecutive days.
+| Date | Modality / angle | Article | Concrete deliverable |
+| --- | --- | --- | --- |
+| 2026-10-05 | STT quality | مدل تبدیل گفتار به متن فارسیِ خوب را چطور بشناسیم؟ | WER/CER, success rate, latency and cost evaluation using Mirza's Persian benchmark |
+| 2026-10-06 | STT comparison | مقایسهٔ ابزارهای STT فارسی با یک آزمون منصفانه | Results on fixed inputs, broken down by audio type and failure |
+| 2026-10-07 | STT self-host | راه‌اندازی Whisper فارسی روی سرور خودتان؛ از فایل صوتی تا متن | Runnable setup, hardware needs and measured runtime |
+| 2026-10-08 | STT training | چه زمانی فاین‌تیون STT فارسی ارزش دارد؟ | Dataset preparation, train/validation/test split and baseline comparison |
+| 2026-10-09 | TTS quality | صدای فارسیِ خوب برای TTS یعنی چه و چطور آن را بسنجیم؟ | Intelligibility, pronunciation, pauses, naturalness and listening test |
+| 2026-10-10 | TTS comparison | مقایسهٔ ابزارهای TTS فارسی: کیفیت صدا را کنار هزینه و تأخیر ببینیم | Fixed prompts and measured output, latency and cost |
+| 2026-10-11 | TTS self-host | اجرای TTS فارسی به‌صورت self-host؛ از مدل آماده تا فایل صوتی | Runnable sample, resource use and model license check |
+| 2026-10-12 | TTS training | آموزش یا فاین‌تیون TTS فارسی: دادهٔ صوتی خوب چه ویژگی‌هایی دارد؟ | Recording and cleanup plan, data splits and pre-training baseline |
+| 2026-10-13 | OCR quality | OCR فارسیِ خوب را چطور بسنجیم؟ | Character accuracy, digits, reading order and layout on fixed samples |
+| 2026-10-14 | OCR comparison | مقایسهٔ ابزارهای OCR برای سند فارسی با داده و معیار یکسان | Error rate, layout, speed, cost and failure cases |
+| 2026-10-15 | OCR self-host | راه‌اندازی OCR فارسی روی زیرساخت خودتان؛ یک نمونهٔ قابل اجرا | Image-to-text run, preprocessing and limitations |
+| 2026-10-16 | OCR training | فاین‌تیون OCR فارسی برای سندهای تخصصی؛ از برچسب‌گذاری تا آزمون نهایی | Labeled data, baseline and evaluation on unseen documents |
+
+This dated cycle is mirrored in `apps/bots/blog_automation.py` as
+`EDITORIAL_CALENDAR`, with its audience and deliverable fields. Keep entries
+tied to a useful developer decision or task; use primary sources and Mirza's
+measured results when they exist, and label dataset and measurement limits.
+
+The scheduler must never invent a topic when a date is missing from the calendar.
+It should send one actionable admin notice for that missing date and resume only
+when a plan is configured. Keep the admin approval gate before publication.
 
 ## Daily Workflow
 
