@@ -175,7 +175,10 @@ def _delivery_meta_from_artifact(artifact: models.Artifact) -> dict[str, str | N
         "current_format": meta.get("current_format")
         if isinstance(meta.get("current_format"), str)
         else None,
-        "file_name_hint": artifact.original_name,
+        # base_name carries the topical title generated for hint-less
+        # results, so Convert keeps the delivered name instead of
+        # re-deriving one from the first words of the content.
+        "file_name_hint": artifact.original_name or artifact.base_name,
         "artifact_id": toolkit_id if isinstance(toolkit_id, str) else None,
     }
 

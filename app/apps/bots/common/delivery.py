@@ -22,6 +22,24 @@ _UNSAFE_DISPLAY_NAME_RE = re.compile(r"[\\/\x00-\x1f\x7f]+")
 _MAX_AUTO_TITLE_WORDS = 3
 
 
+def strip_wrapping_separators(result: str) -> str:
+    """
+    Remove a ``---`` pair that wraps the whole result.
+
+    The translate prompt used to fence its input with ``---`` lines and the
+    model echoed them. A Markdown file that opens with ``---`` is parsed as
+    YAML front matter, so Markdown viewers hid or mangled the text (seen in
+    production on 2026-10-05; the clean files rendered fine).
+    """
+    stripped = result.strip()
+    lines = stripped.splitlines()
+    if len(lines) >= 3 and lines[0].strip() == "---" and lines[-1].strip() == "---":
+        return "\n".join(lines[1:-1]).strip()
+    if lines and lines[0].strip() == "---":
+        return "\n".join(lines[1:]).strip()
+    return result
+
+
 def _truncate_words(value: str, max_words: int) -> str:
     """Keep only the first ``max_words`` whitespace-separated words."""
     words = value.split()
@@ -198,6 +216,7 @@ async def deliver_result(
     - If docx_url is provided, send DOCX file along with the result
     - processing_message_id is deleted after successful delivery.
     """
+    result = strip_wrapping_separators(result)
     render_markdown = getattr(type(renderer), "render_markdown", None)
     rendered_result = (
         render_markdown(result)
@@ -215,10 +234,23 @@ async def deliver_result(
         # the normal file fallback to DOCX.
         else getattr(renderer, "platform", None) == "bale" and needs_file_delivery
     )
+    names_file = (
+        needs_file_delivery
+        or should_deliver_docx
+        or (include_actions and bool(user_id))
+    )
+    generated_name: str | None = None
+    if names_file and not file_name_hint:
+        from apps.bots.common.titles import suggest_result_title
+
+        generated_name = await suggest_result_title(
+            result, user_id=user_id, workspace_id=workspace_id
+        )
+        file_name_hint = generated_name
     if should_deliver_docx:
         # Bale does not provide a useful Markdown-reading experience, so its
         # default *file* delivery is Word rather than Markdown.
-        return await deliver_docx_first_result(
+        outcome = await deliver_docx_first_result(
             renderer,
             chat_id=chat_id,
             message_id=message_id,
@@ -234,6 +266,8 @@ async def deliver_result(
             artifact_id=artifact_id,
             fallback_to_markdown=True,
         )
+        outcome.base_name = outcome.base_name or generated_name
+        return outcome
 
     keyboard = kb.md_result_keyboard(content_type) if include_actions else None
     if len(result) <= FILE_THRESHOLD and len(rendered_result) <= TEXT_CHUNK_LIMIT:
@@ -277,9 +311,10 @@ async def deliver_result(
             media_file_id=media_file_id,
             current_format="md",
             toolkit_artifact_id=artifact_id,
+            base_name=generated_name,
         )
 
-    return await _deliver_as_file(
+    outcome = await _deliver_as_file(
         renderer,
         chat_id=chat_id,
         message_id=message_id,
@@ -294,6 +329,8 @@ async def deliver_result(
         docx_url=docx_url,
         artifact_id=artifact_id,
     )
+    outcome.base_name = generated_name
+    return outcome
 
 
 async def _deliver_as_file(

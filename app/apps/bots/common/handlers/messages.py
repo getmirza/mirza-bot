@@ -469,6 +469,7 @@ async def _handle_chat_text(
                 workspace_id=workspace_id,
                 source_type="text",
                 artifact_content=cleaned,
+                base_name=delivery.base_name,
             )
             try:
                 await ctx.renderer.send_text(

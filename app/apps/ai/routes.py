@@ -338,7 +338,9 @@ async def _store_completed_delivery(
     # and every follow-up action (جزوه/خلاصه/...) loses both the prefix
     # and the connection to the original title, since
     # action_file_name_hint() reads base_name from here.
-    base_name = _result_name(content_type, str(user_id), file_name_hint, content=result)
+    base_name = delivery.base_name or _result_name(
+        content_type, str(user_id), file_name_hint, content=result
+    )
     if file_name_hint and "." in base_name:
         # Strip only a real trailing extension (pdf/md/...), never a '.'
         # inside a Persian title like "درگاه. آخرین نسخه".
@@ -532,12 +534,16 @@ def _apply_provider_file_name(
     meta: dict, payload: TaskWebhookPayload, content_type: str
 ) -> None:
     """Attach a stable visible filename from provider metadata."""
-    if content_type not in {"youtube", "url"} or meta.get("file_name_hint"):
+    if meta.get("file_name_hint"):
         return
     provider_meta = payload.provider_meta or {}
     title = str(provider_meta.get("title") or "").strip()
     if title:
+        # Any provider title (webpage, YouTube, X post via transcribe) beats
+        # a name derived from the result's first words.
         meta["file_name_hint"] = title
+        return
+    if content_type not in {"youtube", "url"}:
         return
     video_id = str(provider_meta.get("video_id") or "").strip()
     meta["file_name_hint"] = f"youtube_{video_id}" if video_id else "webpage"

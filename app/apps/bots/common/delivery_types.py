@@ -15,6 +15,8 @@ class DeliveryOutcome:
     current_format: str | None = None
     docx_url: str | None = None
     toolkit_artifact_id: str | None = None
+    # Topical name generated at delivery time when the source had none.
+    base_name: str | None = None
 
     def __bool__(self) -> bool:
         """Return whether delivery produced a platform message id."""

@@ -1,6 +1,5 @@
 """URL message handling through metered AI Toolkit tasks."""
 
-
 from __future__ import annotations
 
 import logging
@@ -74,6 +73,7 @@ async def _reply_webpage_completion(
             source_type="url",
             artifact_content=combined,
             message_content=response,
+            base_name=delivery.base_name,
         )
         return
 
@@ -97,6 +97,7 @@ async def _reply_webpage_completion(
             workspace_id=workspace_id,
             source_type="url",
             artifact_content=combined,
+            base_name=delivery.base_name,
         )
 
 
