@@ -38,6 +38,21 @@ def require_webhook_api_key(
         raise HTTPException(status_code=401, detail="Invalid or missing API key")
 
 
+def require_release_notify_key(
+    x_api_key: str | None = Header(default=None, alias="x-api-key"),
+) -> None:
+    """Guard CI artifact delivery with its own fail-closed key."""
+    expected = Settings.release_notify_api_key
+    if not expected:
+        logger.error("Release artifact rejected: key is not configured")
+        raise HTTPException(
+            status_code=503,
+            detail="Release notification authentication is not configured",
+        )
+    if not x_api_key or not _keys_match(x_api_key, expected):
+        raise HTTPException(status_code=401, detail="Invalid or missing API key")
+
+
 def require_purchase_notify_key(
     x_api_key: str | None = Header(default=None, alias="x-api-key"),
 ) -> None:
