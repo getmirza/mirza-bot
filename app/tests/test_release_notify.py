@@ -82,7 +82,9 @@ async def test_unconfigured_key_fails_closed(
     client: httpx.AsyncClient, renderer: FakeRenderer
 ) -> None:
     with patch.object(Settings, "release_notify_api_key", None):
-        resp = await client.post(URL, params={"file_name": "a.apk"}, content=APK, headers=KEY)
+        resp = await client.post(
+            URL, params={"file_name": "a.apk"}, content=APK, headers=KEY
+        )
     assert resp.status_code == 503
     assert renderer.docs == []
 
@@ -103,7 +105,9 @@ async def test_rejects_unsafe_file_names(
 async def test_rejects_empty_body(
     client: httpx.AsyncClient, renderer: FakeRenderer
 ) -> None:
-    resp = await client.post(URL, params={"file_name": "a.apk"}, content=b"", headers=KEY)
+    resp = await client.post(
+        URL, params={"file_name": "a.apk"}, content=b"", headers=KEY
+    )
     assert resp.status_code == 422
 
 
@@ -124,7 +128,9 @@ async def test_no_admin_chat_is_503(
     client: httpx.AsyncClient, renderer: FakeRenderer
 ) -> None:
     with patch.object(Settings, "admin_chat_id", None):
-        resp = await client.post(URL, params={"file_name": "a.apk"}, content=APK, headers=KEY)
+        resp = await client.post(
+            URL, params={"file_name": "a.apk"}, content=APK, headers=KEY
+        )
     assert resp.status_code == 503
     assert renderer.docs == []
 
