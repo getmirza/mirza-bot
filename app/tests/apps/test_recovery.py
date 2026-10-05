@@ -102,6 +102,48 @@ async def test_auto_retry_skips_tasks_that_are_already_a_retry() -> None:
     replay.assert_not_awaited()
 
 
+async def test_delay_apology_without_redis_or_renderer() -> None:
+    renderer = AsyncMock()
+    with (
+        patch.object(recovery, "get_redis", return_value=None),
+        patch(
+            "apps.bots.common.renderer_registry.get_renderer",
+            side_effect=[None, renderer],
+        ),
+    ):
+        assert await recovery.apologize_for_delay(dict(_META)) is False
+        assert await recovery.apologize_for_delay(dict(_META)) is True
+
+
+async def test_delay_apology_send_failure_is_reported() -> None:
+    renderer = AsyncMock()
+    renderer.send_text.side_effect = RuntimeError("telegram down")
+    with (
+        patch.object(recovery, "get_redis", return_value=None),
+        patch(
+            "apps.bots.common.renderer_registry.get_renderer",
+            return_value=renderer,
+        ),
+    ):
+        assert await recovery.apologize_for_delay(dict(_META)) is False
+
+
+async def test_auto_retry_success_and_unexpected_error() -> None:
+    from apps.ai.replay import ReplayOutcome
+
+    outcome = ReplayOutcome(
+        original_uid="t1", task_type="webpage", new_uid="t2", meta={}
+    )
+    with patch("apps.ai.replay.replay_task", AsyncMock(return_value=outcome)):
+        assert await recovery.recover_failed_task("t1", dict(_META)) is None
+    with patch(
+        "apps.ai.replay.replay_task", AsyncMock(side_effect=RuntimeError("x"))
+    ):
+        text_value = await recovery.recover_failed_task("t1", dict(_META))
+    assert text_value is not None
+    assert text_value.startswith("پوزش")
+
+
 async def test_auto_retry_reports_replay_error_as_not_retried() -> None:
     from apps.ai.replay import ReplayError
 
