@@ -54,10 +54,10 @@ class Settings(config.Settings):
     # Dedicated key for the append-only Mirza event API in AI Toolkit.
     mirza_events_api_key: str | None = os.getenv("MIRZA_EVENTS_API_KEY")
     caption_classifier_model: str = os.getenv(
-        "CAPTION_CLASSIFIER_MODEL", "deepseek/deepseek-v4-flash"
+        "CAPTION_CLASSIFIER_MODEL", "openai/gpt-5.6-luna"
     )
     # Light model that names delivered result files by topic.
-    title_model: str = os.getenv("TITLE_MODEL", "deepseek/deepseek-v4-flash")
+    title_model: str = os.getenv("TITLE_MODEL", "openai/gpt-5.6-luna")
     media_api_key: str | None = os.getenv("MEDIA_API_KEY")
     shop_api_key: str | None = os.getenv("SHOP_API_KEY") or os.getenv("AI_API_KEY")
     saas_api_key: str | None = os.getenv("SAAS_API_KEY") or os.getenv("AI_API_KEY")

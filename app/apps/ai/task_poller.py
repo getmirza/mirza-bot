@@ -28,6 +28,40 @@ PROGRESS_NOTIFY_INTERVAL = 30
 logger = logging.getLogger(__name__)
 
 
+_FALLBACK_KEYS = (
+    "is_free_fallback",
+    "fallback_tier",
+    "fallback_state",
+    "fallback_notice",
+)
+
+
+def _fallback_fields(data: dict | None) -> dict:
+    """Grace-tier markers from a toolkit task JSON, ready for the webhook payload."""
+    data = data or {}
+    fields = {key: data.get(key) for key in _FALLBACK_KEYS}
+    fields["is_free_fallback"] = bool(fields["is_free_fallback"])
+    return fields
+
+
+async def _fetch_fallback_fields(task: dict) -> dict:
+    """Best-effort read of the grace markers when only the result text was fetched."""
+    from utils.clients.toolkit import toolkit_client
+
+    mapped = _FETCH_MAP.get(task["task_type"])
+    if not mapped:
+        return _fallback_fields(None)
+    try:
+        async with toolkit_client() as c:
+            resp = await c.get(f"{mapped[0]}/{task['task_uid']}")
+            resp.raise_for_status()
+            data = resp.json()
+    except Exception:
+        logger.debug("Poller: fallback markers unavailable for %s", task["task_uid"])
+        return _fallback_fields(None)
+    return _fallback_fields(data if isinstance(data, dict) else None)
+
+
 async def _handle_completed_task(task: dict) -> None:
     from apps.ai.clients import (
         OCRClient,
@@ -67,6 +101,7 @@ async def _handle_completed_task(task: dict) -> None:
             task_status="completed",
             meta_data=meta,
             result=result,
+            **await _fetch_fallback_fields(task),
         )
         await _deliver_result(payload, content_type)
         await pending_tasks.remove(task_uid)
@@ -187,6 +222,7 @@ async def _handle_poll_completed(task: dict, data: dict, label: str, ct: str) ->
         meta_data=task_meta,
         result=result,
         provider_meta=data.get("provider_meta"),
+        **_fallback_fields(data),
     )
     await _deliver_result(payload, ct)
     await pending_tasks.remove(task_uid)

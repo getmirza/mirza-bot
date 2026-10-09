@@ -177,7 +177,18 @@ def _daily_topic_prompt(date: str) -> str:
 
 def _admin_chat(chat_id: int | str) -> bool:
     configured = Settings.admin_chat_id
-    return bool(configured and str(chat_id) == str(configured))
+    bale_configured = Settings.bale_admin_chat_id
+    s_chat = str(chat_id)
+    return bool((configured and s_chat == str(configured)) or (bale_configured and s_chat == str(bale_configured)))
+
+
+def _admin_chat_id_for_renderer(renderer: _BlogRenderer | None = None) -> int:
+    plat = getattr(renderer, "platform", None)
+    if plat == "bale":
+        aid = Settings.bale_admin_chat_id or Settings.admin_chat_id
+    else:
+        aid = Settings.admin_chat_id
+    return int(aid) if aid else 0
 
 
 def _read_state() -> dict[str, object]:
@@ -636,7 +647,8 @@ async def _daily_loop(renderer: _BlogRenderer) -> None:
         await asyncio.sleep(max(1.0, (target - now).total_seconds()))
         today = datetime.now(TEHRAN).date().isoformat()
         state = _read_state()
-        if state.get("last_prompt_date") == today or not Settings.admin_chat_id:
+        admin_target = _admin_chat_id_for_renderer(renderer)
+        if state.get("last_prompt_date") == today or not admin_target:
             continue
         try:
             plan = EDITORIAL_CALENDAR.get(today)
@@ -652,7 +664,7 @@ async def _daily_loop(renderer: _BlogRenderer) -> None:
             state.pop("daily_proposal_error", None)
             _write_state(state)
             await renderer.send_inline_text(
-                int(Settings.admin_chat_id),
+                admin_target,
                 f"<b>پیشنهاد مقاله‌ی امروز</b>\n\n<b>{proposal.get('title', 'بدون عنوان')}</b>\n{proposal.get('excerpt', '')}\n\nاگر تأیید کنید، متن کامل تولید و منتشر می‌شود.",
                 kb.InlineKeyboard(rows=[
                     [kb.InlineButton("✅ تأیید و انتشار", callback_data=f"blog:approve:{token}")],
@@ -667,7 +679,7 @@ async def _daily_loop(renderer: _BlogRenderer) -> None:
             _write_state(state)
             if should_notify:
                 await renderer.send_text(
-                    int(Settings.admin_chat_id),
+                    admin_target,
                     f"پیشنهاد مقاله ساخته نشد: برای تاریخ {today} در تقویم محتوایی موضوعی ثبت نشده است. "
                     "تا تکمیل تقویم، موضوعی به‌صورت خودکار انتخاب نمی‌کنم.",
                 )
@@ -679,7 +691,7 @@ async def _daily_loop(renderer: _BlogRenderer) -> None:
             _write_state(state)
             if should_notify:
                 await renderer.send_text(
-                    int(Settings.admin_chat_id),
+                    admin_target,
                     "پیشنهاد مقاله ساخته نشد: اعتبار داخلی حساب اتوماسیون وبلاگ "
                     "کافی نیست. "
                     "پس از تأمین اعتبار، پیشنهاد در اجرای روزانه‌ی بعدی ساخته می‌شود.",
@@ -687,10 +699,53 @@ async def _daily_loop(renderer: _BlogRenderer) -> None:
         except Exception:
             logger.exception("Failed to create daily blog proposal")
             await renderer.send_text(
-                int(Settings.admin_chat_id),
+                admin_target,
                 "ساخت پیشنهاد مقاله‌ی امروز به‌دلیل یک خطای موقت انجام نشد؛ "
                 "فردا دوباره تلاش می‌کنم.",
             )
+
+
+async def trigger_daily_proposal(renderer: _BlogRenderer | None = None) -> bool:
+    """Manually trigger daily blog proposal delivery immediately."""
+    from apps.bots.common.renderer_registry import get_renderer, _renderers
+    r = renderer or get_renderer("telegram") or get_renderer("bale")
+    if not r and _renderers:
+        r = next(iter(_renderers.values()), None)
+    if not r:
+        logger.error("No active renderer found to send blog proposal")
+        return False
+    admin_target = _admin_chat_id_for_renderer(r)
+    if not admin_target:
+        logger.error("No admin_chat_id configured for renderer")
+        return False
+
+    today = datetime.now(TEHRAN).date().isoformat()
+    plan = EDITORIAL_CALENDAR.get(today)
+    if not plan:
+        logger.error("No editorial plan for %s", today)
+        return False
+
+    prompt = _daily_topic_prompt(today)
+    proposal = await _draft(prompt, full=False)
+    proposal["title"] = plan["title"]
+    token = secrets.token_urlsafe(9)
+    topic = plan["title"]
+
+    state = _read_state()
+    state["proposal"] = {"token": token, "topic": topic, **proposal}
+    state["last_prompt_date"] = today
+    state.pop("daily_proposal_error", None)
+    _write_state(state)
+
+    await r.send_inline_text(
+        admin_target,
+        f"<b>پیشنهاد مقاله‌ی امروز</b>\n\n<b>{proposal.get('title', 'بدون عنوان')}</b>\n{proposal.get('excerpt', '')}\n\nاگر تأیید کنید، متن کامل تولید و منتشر می‌شود.",
+        kb.InlineKeyboard(rows=[
+            [kb.InlineButton("✅ تأیید و انتشار", callback_data=f"blog:approve:{token}")],
+            [kb.InlineButton("❌ رد کردن", callback_data=f"blog:reject:{token}")],
+        ]),
+    )
+    return True
 
 
 def start(renderer: _BlogRenderer) -> asyncio.Task[None] | None:

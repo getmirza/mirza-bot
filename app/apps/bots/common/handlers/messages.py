@@ -409,8 +409,19 @@ async def _handle_inbound_file(
                 text("messages.receiving_file_timeout", locale=locale),
                 reply_to=event.message_id,
             )
-    except Exception:
+    except Exception as exc:
         logger.exception("File processing failed")
+        from apps.ai.insights import emit_job_event
+        if usso_uid:
+            await emit_job_event(
+                "job_failed",
+                job_id=f"inbound-file-{event.message_id}",
+                user_id=str(usso_uid),
+                workspace_id=str(workspace_id or "") or None,
+                source_type=str(event.content_type or "file"),
+                channel=str(event.platform or "telegram"),
+                attributes={"error": str(exc)[:200]},
+            )
         if response_id != event.message_id:
             await ctx.renderer.edit_message(
                 event.chat_id,
@@ -434,7 +445,8 @@ async def _handle_chat_text(
     text_value: str,
     workspace_id: str | None = None,
 ) -> None:
-    """Store user text, complete via AI, and store the assistant reply.
+    """
+    Store user text, complete via AI, and store the assistant reply.
 
     Long pasted content (e.g. a Twitter thread copy-paste) is stored as an
     artifact with action buttons so the user can summarize without relying
@@ -505,6 +517,14 @@ async def _handle_chat_text(
             chat_id=event.chat_id,
             locale=locale,
         )
+
+    if not (response or "").strip():
+        logger.warning(
+            "Empty chat response from model for chat_id=%s, fallback to fallback text",
+            event.chat_id,
+        )
+        response = text("messages.ai_error", locale=locale)
+
     delivery = await deliver_md_result(
         ctx.renderer,
         chat_id=event.chat_id,
@@ -515,6 +535,7 @@ async def _handle_chat_text(
         workspace_id=workspace_id,
         locale=locale,
         include_actions=False,
+        free_fallback=bool(getattr(response, "free_fallback", False)),
     )
     sent_id = delivery.message_id or event.message_id
     if str(sent_id) == str(event.message_id):

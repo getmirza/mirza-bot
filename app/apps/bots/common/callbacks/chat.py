@@ -226,6 +226,7 @@ async def _handle_voice_chat(
         workspace_id=workspace_id,
         locale=locale,
         include_actions=False,
+        free_fallback=bool(getattr(response, "free_fallback", False)),
     )
     response_message_id = delivery.message_id or event.message_id
     if str(response_message_id) == str(event.message_id):
@@ -310,6 +311,7 @@ async def _handle_transcript_chat(
         workspace_id=workspace_id,
         locale=locale,
         include_actions=False,
+        free_fallback=bool(getattr(response, "free_fallback", False)),
     )
     response_message_id = delivery.message_id or event.message_id
     if str(response_message_id) == str(event.message_id):

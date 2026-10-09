@@ -27,7 +27,7 @@ class BotUser(UserOwnedEntity):
     # than every member who was later added to it.
     owned_workspace_ids: list[str] = Field(default_factory=list)
     preferred_language: str = "fa"
-    preferred_model: str = "openai/gpt-5.6-terra"
+    preferred_model: str = "openai/gpt-5.6-luna"
     phone_verified: bool = False
     phone_number: str | None = None
     platform: str = "telegram"

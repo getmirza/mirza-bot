@@ -445,6 +445,7 @@ async def _deliver_completed_content(
             processing_message_id=response_message_id,
             docx_title=text("buttons.minutes", locale=str(locale)),
             artifact_id=str(artifact_id) if artifact_id else None,
+            free_fallback=payload.ran_on_free_fallback,
         )
         if delivery and user_id:
             await _store_completed_delivery(
@@ -483,6 +484,7 @@ async def _deliver_completed_content(
             docx_title=str(meta.get("file_name_hint") or ""),
             docx_url=str(ocr_docx_url) if ocr_docx_url else None,
             artifact_id=str(artifact_id) if artifact_id else None,
+            free_fallback=payload.ran_on_free_fallback,
         )
         if delivery and user_id:
             await _store_completed_delivery(
@@ -514,6 +516,7 @@ async def _deliver_completed_content(
         processing_message_id=response_message_id,
         docx_url=str(ocr_docx_url) if ocr_docx_url else None,
         artifact_id=str(artifact_id) if artifact_id else None,
+        free_fallback=payload.ran_on_free_fallback,
     )
     if delivery and user_id:
         await _store_completed_delivery(
@@ -1052,3 +1055,10 @@ async def promptic_webhook(
 ) -> dict:
     background_tasks.add_task(_deliver_result, payload, "promptic")
     return {"status": "accepted"}
+
+
+@router.post("/blog/trigger-proposal/")
+async def trigger_blog_proposal() -> dict:
+    from apps.bots.blog_automation import trigger_daily_proposal
+    success = await trigger_daily_proposal()
+    return {"status": "ok" if success else "failed"}

@@ -18,3 +18,17 @@ class TaskWebhookPayload(BaseModel):
     task_progress: int | None = None
     error: str | None = None
     provider_meta: dict | None = None
+    # Grace-tier markers set by ai-toolkit when the task ran on the free engine.
+    is_free_fallback: bool = False
+    fallback_tier: str | None = None
+    fallback_state: str | None = None
+    fallback_notice: str | None = None
+
+    @property
+    def ran_on_free_fallback(self) -> bool:
+        """Return True when the result came from the free/grace tier."""
+        return bool(
+            self.is_free_fallback
+            or self.fallback_notice
+            or self.fallback_tier == "grace"
+        )

@@ -281,6 +281,17 @@ def buy_credits_keyboard() -> InlineKeyboard:
     )
 
 
+def with_topup_cta(
+    keyboard: InlineKeyboard | None, locale: str = "fa"
+) -> InlineKeyboard:
+    """Append the grace-tier top-up button (opens the purchase flow) as a last row."""
+    rows = list(keyboard.rows) if keyboard else []
+    rows.append([
+        InlineButton(button("free_fallback_topup", locale), callback_data="menu:purchase")
+    ])
+    return InlineKeyboard(rows=rows)
+
+
 def replay_task_keyboard(task_uid: str) -> InlineKeyboard:
     """Admin alert button that re-runs a failed task for the user."""
     return InlineKeyboard(

@@ -429,6 +429,30 @@ class PrompticClient:
         return data.get("result") or ""
 
 
+class ChatReply(str):
+    """Assistant text that remembers whether it ran on the grace (free) tier."""
+
+    free_fallback: bool = False
+
+    def __new__(cls, content: str, *, free_fallback: bool = False) -> ChatReply:
+        """Build the reply text with its grace-tier marker."""
+        obj = super().__new__(cls, content)
+        obj.free_fallback = free_fallback
+        return obj
+
+
+def _ran_on_free_fallback(resp: httpx.Response, data: dict) -> bool:
+    """Detect the ai-toolkit grace markers in response headers or JSON body."""
+    headers = resp.headers
+    return bool(
+        data.get("is_free_fallback")
+        or data.get("fallback_tier") == "grace"
+        or data.get("fallback_notice")
+        or str(headers.get("x-mirza-free-fallback", "")).lower() == "true"
+        or headers.get("x-mirza-fallback-tier") == "grace"
+    )
+
+
 class CompletionClient:
     """Stateless OpenAI-compatible chat completions."""
 
@@ -555,14 +579,16 @@ class CompletionClient:
                 resp.status_code,
             )
             data = resp.json()
+            grace = _ran_on_free_fallback(resp, data)
             choices = data.get("choices") or []
             if not choices:
-                return ""
+                return ChatReply("", free_fallback=grace)
             message = choices[0].get("message") or {}
-            return message.get("content") or ""
+            return ChatReply(message.get("content") or "", free_fallback=grace)
 
 
 __all__ = [
+    "ChatReply",
     "CompletionClient",
     "ContextLimitExceededError",
     "InsufficientCreditsError",

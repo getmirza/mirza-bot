@@ -179,6 +179,23 @@ def _markdown_file_name(base_name: str) -> str:
     return _named_file(base_name, ".md")
 
 
+def _free_fallback_suffix(locale: str) -> str:
+    """Grace-tier notice, separated from the result body by a blank line."""
+    return "\n\n" + text("messages.free_fallback_notice", locale=locale)
+
+
+def _document_caption(locale: str, free_fallback: bool) -> str:
+    caption = text("messages.result_document_caption", locale=locale)
+    return caption + _free_fallback_suffix(locale) if free_fallback else caption
+
+
+def _result_keyboard(
+    keyboard: kb.InlineKeyboard | None, free_fallback: bool, locale: str
+) -> kb.InlineKeyboard | None:
+    """Add the top-up CTA to grace-tier results, even when actions are off."""
+    return kb.with_topup_cta(keyboard, locale) if free_fallback else keyboard
+
+
 async def _try_delete(
     renderer: BotRenderer, chat_id: int | str, msg_id: int | str | None
 ) -> None:
@@ -206,6 +223,7 @@ async def deliver_result(
     docx_url: str | None = None,
     artifact_id: str | None = None,
     force_docx: bool | None = None,
+    free_fallback: bool = False,
 ) -> DeliveryOutcome:
     """
     Send AI result — always as reply to the original user message.
@@ -223,6 +241,9 @@ async def deliver_result(
         if callable(render_markdown)
         else markdown_to_telegram_html(result)
     )
+    if free_fallback:
+        # The notice rides in the same message, so it counts toward the limit.
+        rendered_result += _free_fallback_suffix(locale)
     needs_file_delivery = (
         len(result) > FILE_THRESHOLD or len(rendered_result) > TEXT_CHUNK_LIMIT
     )
@@ -265,11 +286,16 @@ async def deliver_result(
             docx_url=docx_url,
             artifact_id=artifact_id,
             fallback_to_markdown=True,
+            free_fallback=free_fallback,
         )
         outcome.base_name = outcome.base_name or generated_name
         return outcome
 
-    keyboard = kb.md_result_keyboard(content_type) if include_actions else None
+    keyboard = _result_keyboard(
+        kb.md_result_keyboard(content_type) if include_actions else None,
+        free_fallback,
+        locale,
+    )
     if len(result) <= FILE_THRESHOLD and len(rendered_result) <= TEXT_CHUNK_LIMIT:
         media_url: str | None = None
         media_file_id: str | None = None
@@ -328,6 +354,7 @@ async def deliver_result(
         processing_message_id=processing_message_id,
         docx_url=docx_url,
         artifact_id=artifact_id,
+        free_fallback=free_fallback,
     )
     outcome.base_name = generated_name
     return outcome
@@ -348,6 +375,7 @@ async def _deliver_as_file(
     processing_message_id: int | str | None,
     docx_url: str | None,
     artifact_id: str | None,
+    free_fallback: bool = False,
 ) -> DeliveryOutcome:
     base_name = _result_name(content_type, user_id, file_name_hint, content=result)
     file_name = _markdown_file_name(base_name)
@@ -365,17 +393,19 @@ async def _deliver_as_file(
     except Exception:
         logger.exception("Failed to upload MD result")
 
-    keyboard = (
+    keyboard = _result_keyboard(
         kb.md_result_keyboard(content_type, media_url=media_url, docx_url=docx_url)
         if include_actions
-        else None
+        else None,
+        free_fallback,
+        locale,
     )
     try:
         sent = await renderer.send_document(
             chat_id=chat_id,
             file_data=file_bytes,
             file_name=file_name,
-            caption=text("messages.result_document_caption", locale=locale),
+            caption=_document_caption(locale, free_fallback),
             inline_keyboard=keyboard,
             reply_to=message_id,
         )
@@ -412,6 +442,7 @@ async def deliver_docx_first_result(
     docx_url: str | None = None,
     artifact_id: str | None = None,
     fallback_to_markdown: bool = True,
+    free_fallback: bool = False,
 ) -> DeliveryOutcome:
     """
     Deliver a result as a .docx file by default instead of Markdown text.
@@ -466,6 +497,7 @@ async def deliver_docx_first_result(
                 processing_message_id=processing_message_id,
                 artifact_id=artifact_id,
                 force_docx=not fallback_to_markdown,
+                free_fallback=free_fallback,
             )
 
     base_name = _result_name(content_type, user_id, file_name_hint, content=result)
@@ -478,7 +510,11 @@ async def deliver_docx_first_result(
     # and is exactly what the Convert-menu handlers use for the same
     # problem -- reuse it here instead of a second, buggy implementation.
     file_name = _named_file(base_name, ".docx")
-    keyboard = kb.md_result_keyboard(content_type) if include_actions else None
+    keyboard = _result_keyboard(
+        kb.md_result_keyboard(content_type) if include_actions else None,
+        free_fallback,
+        locale,
+    )
 
     media_url: str | None = None
     media_file_id: str | None = None
@@ -499,7 +535,7 @@ async def deliver_docx_first_result(
             chat_id=chat_id,
             file_data=docx_bytes,
             file_name=file_name,
-            caption=text("messages.result_document_caption", locale=locale),
+            caption=_document_caption(locale, free_fallback),
             inline_keyboard=keyboard,
             reply_to=message_id,
         )
@@ -536,6 +572,7 @@ async def deliver_md_result(
     processing_message_id: int | str | None = None,
     docx_url: str | None = None,
     artifact_id: str | None = None,
+    free_fallback: bool = False,
 ) -> DeliveryOutcome:
     """Legacy wrapper; delegates to deliver_result."""
     return await deliver_result(
@@ -552,6 +589,7 @@ async def deliver_md_result(
         processing_message_id=processing_message_id,
         docx_url=docx_url,
         artifact_id=artifact_id,
+        free_fallback=free_fallback,
     )
 
 

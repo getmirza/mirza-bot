@@ -57,7 +57,7 @@ AVAILABLE_MODELS = [
     "deepseek/deepseek-v4-flash",
 ]
 
-DEFAULT_MODEL = "openai/gpt-5.6-terra"
+DEFAULT_MODEL = "openai/gpt-5.6-luna"
 
 
 def is_allowed_model(model: str) -> bool:
