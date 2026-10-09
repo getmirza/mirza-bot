@@ -29,7 +29,13 @@ DEFAULT_LOOKBACK_HOURS = 24
 # Don't re-forward the same unmet inbound more often than this.
 _FORWARD_CLAIM_TTL = 6 * 60 * 60
 
-_PROCESSING_PREFIXES = ("در حال", "Processing")
+_PROCESSING_PREFIXES = (
+    "در حال",
+    "Processing",
+    "هنوز در حال پردازش",
+    "هنوز در حال انجام",
+    "Still processing",
+)
 _ERROR_SNIPPETS = (
     "خطایی رخ داد",
     "نتونستم این درخواست رو کامل کنم",
@@ -57,6 +63,7 @@ _NOISE_COMMANDS = {
     "/info",
     "/version",
     "/models",
+    "/profile",
 }
 _IMMEDIATE_MENU_ACTIONS = {"help", "account", "settings"}
 _NON_ANSWER_REPLIES = {
@@ -99,14 +106,25 @@ def _lookback_hours() -> int:
     return int(raw)
 
 
+def _is_spam_text(text: str) -> bool:
+    """Detect promotional/scam messages that should not be tracked as real user needs."""
+    lowered = text.lower()
+    # Chinese spam bot signatures or massive link drops
+    if any(char >= "\u4e00" and char <= "\u9fff" for char in text) and ("http" in lowered or "@" in lowered):
+        return True
+    if "免费看片" in text or "双向联系" in text:
+        return True
+    return False
+
+
 def is_content_request(
     *,
     content: str,
     content_type: str | None,
     file_name: str | None = None,
-    sender_is_bot: bool | None = False,
+    sender_is_bot: bool | None = None,
 ) -> bool:
-    """True when this inbound is a real user need (not /start / phone / menu)."""
+    """True when the inbound message represents a real user request for content."""
     ct = (content_type or "text").lower()
     if sender_is_bot is not False or ct == "contact":
         return False
@@ -118,6 +136,8 @@ def is_content_request(
     if not text:
         return False
     if _is_immediate_menu_request(text):
+        return False
+    if _is_spam_text(text):
         return False
     if _PHONE_RE.match(text.replace(" ", "")):
         return False

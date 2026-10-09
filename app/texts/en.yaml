@@ -31,6 +31,8 @@ buttons:
   convert: "🔄 Convert"
   team: "🏢 Team"
   invite: "👥 Invite Friends"
+  pricing: "💰 Pricing"
+  pricing_open: "🌐 Open pricing & calculator"
   team_invite: "➕ Invite Member"
   team_members: "👥 List Members"
   team_create: "🏗 Create New Team Workspace"
@@ -85,6 +87,17 @@ messages:
     Final cost can vary a little. Check Balance or Buy Credits for your remaining coins.
   thinking: "Thinking..."
   processing: "Processing..."
+  processing_estimate: "⏱ Duration: {duration} | 💳 Estimated cost: {coins} {unit}"
+  pricing: |
+    Pricing (unit: coins)
+
+    • Speech to text: 1.2 coins per minute (a 5-minute voice note ≈ 6 coins)
+    • Image or PDF text extraction: 1.2 coins per page (a 10-page handout ≈ 12 coins)
+    • Webpage or YouTube link summary: 1.2 coins per link
+    • Text chat: under 1 coin per short conversation
+
+    Coins never expire, and a request that fails is not charged.
+    Open the pricing page for an exact calculator and the coin packages.
   processing_named: "{action}..."
   processing_progress: "Processing... ({completed}/{total} pages)"
   processing_progress_percent: "Processing... ({progress}%)"

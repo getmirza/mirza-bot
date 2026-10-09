@@ -55,6 +55,7 @@ def main_menu_keyboard() -> ReplyKeyboard:
             ],
             [
                 ReplyButton(button("team")),
+                ReplyButton(button("pricing")),
             ],
             [
                 ReplyButton(button("invite")),
@@ -63,6 +64,13 @@ def main_menu_keyboard() -> ReplyKeyboard:
         # Collapse the menu after a tap so it does not cover the chat and
         # result buttons; the keyboard icon in the input bar reopens it.
         one_time=True,
+    )
+
+
+def pricing_keyboard() -> InlineKeyboard:
+    """Build the inline button that opens the public pricing page."""
+    return InlineKeyboard(
+        rows=[[InlineButton(button("pricing_open"), url=Settings.pricing_url)]]
     )
 
 

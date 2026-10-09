@@ -12,6 +12,7 @@ MENU_ACTIONS: dict[str, str] = {
     button("settings"): "settings",
     button("team"): "team",
     button("invite"): "invite",
+    button("pricing"): "pricing",
     "راهنما": "help",
     "حساب من": "account",
     "خرید اعتبار": "purchase",
@@ -22,6 +23,8 @@ MENU_ACTIONS: dict[str, str] = {
     "🏢 Team": "team",
     "👥 دعوت دوستان": "invite",
     "👥 Invite Friends": "invite",
+    "تعرفه و قیمت‌ها": "pricing",
+    "💰 Pricing": "pricing",
     "/help": "help",
     "/balance": "balance",
     "/purchase": "purchase",
@@ -32,6 +35,7 @@ MENU_ACTIONS: dict[str, str] = {
     "/models": "models",
     "/team": "team",
     "/invite": "invite",
+    "/pricing": "pricing",
 }
 
 

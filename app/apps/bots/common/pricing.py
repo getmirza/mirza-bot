@@ -1,0 +1,58 @@
+"""
+Coin-rate estimates shown to users before a file is processed.
+
+Rates mirror the public /pricing page and ``messages.pricing`` copy.
+"""
+
+from __future__ import annotations
+
+import math
+
+from apps.bots.common.events import FileRef
+from utils.i18n import text
+
+COINS_PER_MINUTE = 1.2
+COINS_PER_PAGE = 1.2
+
+_FA_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+
+
+def _localize_digits(value: str, locale: str) -> str:
+    return value.translate(_FA_DIGITS) if locale == "fa" else value
+
+
+def estimate_coins(*, minutes: float = 0, pages: int = 0) -> int:
+    """Round the estimated cost up to whole coins; 0 when nothing is billable."""
+    cost = minutes * COINS_PER_MINUTE + pages * COINS_PER_PAGE
+    return math.ceil(round(cost, 6)) if cost > 0 else 0
+
+
+def format_duration(seconds: float, locale: str) -> str:
+    """Render a duration as minutes (rounded up), e.g. ``18 min``."""
+    minutes = max(1, math.ceil(seconds / 60))
+    unit = "دقیقه" if locale == "fa" else "min"
+    return _localize_digits(f"{minutes} {unit}", locale)
+
+
+def processing_estimate_line(file_ref: FileRef | None, locale: str) -> str | None:
+    """
+    Return the upfront duration/cost line, or None when it is unknown.
+
+    Only audio/video carries a duration at receive time; page counts for PDFs
+    are not known until extraction, so those get no estimate here.
+    """
+    if file_ref is None:
+        return None
+    seconds = file_ref.metadata.get("audio_duration_seconds")
+    if isinstance(seconds, bool) or not isinstance(seconds, int | float):
+        return None
+    if seconds <= 0:
+        return None
+    coins = estimate_coins(minutes=math.ceil(seconds / 60))
+    return text(
+        "messages.processing_estimate",
+        locale=locale,
+        duration=format_duration(seconds, locale),
+        coins=_localize_digits(str(coins), locale),
+        unit=text("labels.coin_unit", locale=locale),
+    )

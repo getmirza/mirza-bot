@@ -120,6 +120,10 @@ async def handle_menu_action(
         await show_products(event, ctx, locale, page=0)
         return True
 
+    if action == "pricing":
+        await send_pricing(event, ctx, locale)
+        return True
+
     if action == "team" and bot_user is not None:
         await send_team_menu(
             ctx, event.chat_id, locale, bot_user, usso_uid, reply_to=event.message_id
@@ -146,6 +150,20 @@ async def handle_menu_action(
         return True
 
     return False
+
+
+async def send_pricing(
+    event: MessageEvent,
+    ctx: BotRuntimeContext,
+    locale: str,
+) -> None:
+    """Send the coin rate breakdown with a button to the /pricing web page."""
+    await ctx.renderer.send_inline_text(
+        event.chat_id,
+        text("messages.pricing", locale=locale),
+        kb.pricing_keyboard(),
+        reply_to=event.message_id,
+    )
 
 
 async def show_products(

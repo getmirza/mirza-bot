@@ -32,6 +32,7 @@ from apps.bots.common.handlers.menu import (
     handle_menu_action,
     resolve_locale,
     send_main_menu,
+    send_pricing,
 )
 from apps.bots.common.menu import resolve_menu_action
 from apps.bots.common.models import BotUser
@@ -39,6 +40,7 @@ from apps.bots.common.onboarding import (
     is_typed_phone_rejection,
     typed_phone_rejection_message,
 )
+from apps.bots.common.pricing import processing_estimate_line
 from apps.bots.common.typing_keepalive import keep_typing
 from apps.bots.common.urls import handle_urls_message
 from server.config import Settings
@@ -276,6 +278,10 @@ async def _handle_slash_commands(
         )
         return True
 
+    if is_command(text_value, "/pricing"):
+        await send_pricing(event, ctx, locale)
+        return True
+
     if is_command(text_value, "/settings"):
         await ctx.renderer.send_inline_text(
             event.chat_id,
@@ -320,6 +326,13 @@ async def _handle_slash_commands(
     return False
 
 
+def _processing_text(event: MessageEvent, locale: str) -> str:
+    """Acknowledge text, with the duration and coin estimate when known."""
+    base = text("messages.processing", locale=locale)
+    estimate = processing_estimate_line(event.file, locale)
+    return f"{base}\n{estimate}" if estimate else base
+
+
 async def _handle_inbound_file(
     event: MessageEvent,
     ctx: BotRuntimeContext,
@@ -343,7 +356,7 @@ async def _handle_inbound_file(
             await ctx.renderer.send_upload_action(event.chat_id)
         processing_msg = await ctx.renderer.send_text(
             event.chat_id,
-            text("messages.processing", locale=locale),
+            _processing_text(event, locale),
             reply_to=event.message_id,
         )
         response_id = sent_message_id(processing_msg, event.message_id)

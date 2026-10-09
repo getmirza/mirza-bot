@@ -108,6 +108,9 @@ class Settings(config.Settings):
     # Viewer base URL for long MD results
     viewer_base_url: str = os.getenv("VIEWER_BASE_URL", "https://getmirza.ir/view")
 
+    # Public pricing page
+    pricing_url: str = os.getenv("PRICING_URL", "https://getmirza.ir/pricing")
+
     # Shop and SaaS service URLs
     shop_base_url: str = os.getenv("SHOP_BASE_URL", "https://getmirza.ir/api/shop/v1")
     shop_catalog_tenant: str = os.getenv(
