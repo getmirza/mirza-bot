@@ -16,6 +16,7 @@ from apps.bots.common.caption_classify import classify_attachment_caption
 from apps.bots.common.delivery import deliver_md_result
 from apps.bots.common.document_parsers import SUPPORTED_EXTENSIONS
 from apps.bots.common.events import MessageEvent
+from apps.bots.common.feedback import is_feedback_text, notify_admin_of_feedback
 from apps.bots.common.files import handle_file_event
 from apps.bots.common.handler_context import (
     BotRuntimeContext,
@@ -478,6 +479,9 @@ async def _handle_chat_text(
         ),
     )
 
+    if is_feedback_text(cleaned):
+        await _acknowledge_feedback(event, ctx, cleaned, locale)
+
     if _is_long_paste_for_actions(cleaned):
         delivery = await deliver_md_result(
             ctx.renderer,
@@ -565,6 +569,21 @@ async def _handle_chat_text(
         user_id=usso_uid,
         reply_to_platform_message_id=str(event.message_id),
     )
+
+
+async def _acknowledge_feedback(
+    event: MessageEvent, ctx: BotRuntimeContext, cleaned: str, locale: str
+) -> None:
+    """Alert admin and thank the user; AI completion continues afterwards."""
+    await notify_admin_of_feedback(ctx.renderer, event, cleaned)
+    try:
+        await ctx.renderer.send_text(
+            event.chat_id,
+            text("messages.feedback_received", locale=locale),
+            reply_to=event.message_id,
+        )
+    except Exception:
+        logger.warning("feedback ack failed chat=%s", event.chat_id, exc_info=True)
 
 
 def _is_long_paste_for_actions(cleaned: str) -> bool:

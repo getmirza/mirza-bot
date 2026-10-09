@@ -116,6 +116,7 @@ messages:
   no_content: "No content was found to process."
   content_added_to_chat: "Content was added to the conversation. Ask your question now."
   ai_error: "The AI service is temporarily unavailable. Please try again."
+  feedback_received: "Your feedback was received and sent straight to the Mirza team. We will review it shortly. 🙏"
   context_limit_exceeded: "This conversation or document is too long for the model. Send a shorter message, reply to a shorter chain, or use a smaller document."
   file_processing_error: "An error occurred while processing the file."
   youtube_link_error: "The YouTube link is invalid or its video ID could not be found."

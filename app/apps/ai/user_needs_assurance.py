@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlparse
 
+from apps.bots.common.feedback import is_feedback_text
 from apps.bots.common.menu import MENU_ACTIONS
 from server.config import Settings
 
@@ -243,8 +244,19 @@ def _preview(text: str | None, limit: int = 180) -> str | None:
     return normalized[:limit] + ("…" if len(normalized) > limit else "")
 
 
+def _feedback_item(row: Any, content: str) -> dict[str, Any]:
+    return {
+        "chat_id": row.chat_id,
+        "message_id": str(row.message_id or ""),
+        "username": row.username,
+        "first_name": row.first_name,
+        "preview": _preview(content, 120),
+        "created_at": row.created_at,
+    }
+
+
 async def _classify_window(since: datetime) -> dict[str, list[dict[str, Any]]]:
-    """Return buckets: met, unmet_stuck, unmet_failed, unmet_silence."""
+    """Return buckets: met, unmet_*, plus feedback (overlaps the others)."""
     from apps.ai import pending_tasks
     from apps.bots.common.models import MessageLog
 
@@ -271,12 +283,16 @@ async def _classify_window(since: datetime) -> dict[str, list[dict[str, Any]]]:
         "unmet_stuck": [],
         "unmet_failed": [],
         "unmet_silence": [],
+        "feedback": [],
     }
 
     for row in inbound:
         if row.sender_is_bot is not False:
             continue
         content = row.content or ""
+        is_feedback = row.content_type in (None, "text") and is_feedback_text(content)
+        if is_feedback:
+            buckets["feedback"].append(_feedback_item(row, content))
         if not is_content_request(
             content=content,
             content_type=row.content_type,
@@ -445,7 +461,8 @@ async def run_needs_digest_once() -> dict[str, int]:
         + buckets["unmet_failed"]
         + buckets["unmet_silence"]
     )
-    total_content = sum(counts.values())
+    feedback = buckets["feedback"]
+    total_content = sum(v for k, v in counts.items() if k != "feedback")
 
     lines = [
         "📋 گزارش اطمینان از نیاز کاربران",
@@ -455,7 +472,11 @@ async def run_needs_digest_once() -> dict[str, int]:
         f"⏳ گیر کرده / فقط «در حال…»: {counts['unmet_stuck']}",
         f"❌ خطای اعلام‌شده به یوزر: {counts['unmet_failed']}",
         f"🔇 بدون هیچ جواب: {counts['unmet_silence']}",
+        f"💬 بازخوردها و پیام‌های کاربران: {counts['feedback']}",
     ]
+    for item in feedback[:10]:
+        who = f"@{item['username']}" if item.get("username") else item.get("first_name") or "?"
+        lines.append(f"  • {who} ({item['chat_id']}): {item.get('preview') or ''}")
     if not unmet:
         lines.append("همهٔ درخواست‌های محتوایی این بازه جواب واقعی گرفته‌اند.")
     else:

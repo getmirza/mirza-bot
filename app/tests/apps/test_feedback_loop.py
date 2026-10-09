@@ -1,0 +1,144 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from apps.bots.common.events import MessageEvent
+from apps.bots.common.feedback import (
+    FEEDBACK_ADMIN_TAG,
+    is_feedback_text,
+    notify_admin_of_feedback,
+)
+
+
+@pytest.mark.parametrize(
+    "msg",
+    [
+        "یه باگ پیدا کردم",
+        "کیفیتش بد بود",
+        "چرا کار نمی‌کنه؟",
+        "چرا کار نمیکنه",
+        "پیشنهاد دارم",
+        "با پشتیبانی صحبت کنم",
+        "ادمین کجاست",
+        "نظرم اینه که خوبه",
+        "this is a bug",
+        "The bot is not working",
+    ],
+)
+def test_feedback_detected(msg: str) -> None:
+    assert is_feedback_text(msg)
+
+
+@pytest.mark.parametrize(
+    "msg",
+    ["hi", "خلاصه کن", "/start", "debugging tips please", "", None, "باگ " * 600],
+)
+def test_non_feedback_ignored(msg: str | None) -> None:
+    assert not is_feedback_text(msg)
+
+
+async def test_admin_alert_forwards_with_tag() -> None:
+    renderer = MagicMock()
+    event = MessageEvent(
+        chat_id=42,
+        message_id=7,
+        text="باگ",
+        sender=SimpleNamespace(username="ali", first_name="Ali"),
+    )
+    with (
+        patch("apps.ai.routes._admin_chat_id_for_platform", return_value=1),
+        patch(
+            "apps.bots.common.feedback.notify_admin_with_user_message", AsyncMock()
+        ) as notify,
+    ):
+        assert await notify_admin_of_feedback(renderer, event, "باگ") is True
+    kw = notify.call_args.kwargs
+    assert kw["admin_id"] == 1
+    assert kw["user_chat_id"] == 42 and kw["user_message_id"] == 7
+    assert kw["context_text"].startswith(FEEDBACK_ADMIN_TAG)
+    assert "@ali" in kw["context_text"] and "chat: 42" in kw["context_text"]
+
+
+async def test_admin_alert_never_raises() -> None:
+    event = MessageEvent(chat_id=42, message_id=7, text="باگ")
+    with patch("apps.ai.routes._admin_chat_id_for_platform", side_effect=RuntimeError):
+        assert await notify_admin_of_feedback(MagicMock(), event, "باگ") is False
+
+
+async def test_handle_chat_text_alerts_acks_and_still_answers() -> None:
+    from apps.bots.common.handlers import messages as handler
+
+    renderer = MagicMock()
+    renderer.send_text = AsyncMock()
+    ctx = SimpleNamespace(renderer=renderer, bot_name="b", bot_username=None)
+    event = MessageEvent(chat_id=1, message_id=2, text="باگ دارد")
+    with (
+        patch.object(handler.context, "store_message", AsyncMock()),
+        patch.object(
+            handler.context, "chat_completion", AsyncMock(return_value="answer")
+        ) as completion,
+        patch.object(
+            handler, "notify_admin_of_feedback", AsyncMock()
+        ) as alert,
+        patch.object(
+            handler,
+            "deliver_md_result",
+            AsyncMock(return_value=SimpleNamespace(message_id=9)),
+        ),
+    ):
+        await handler._handle_chat_text(
+            event, ctx, usso_uid="u", locale="fa", text_value="باگ دارد"
+        )
+    alert.assert_awaited_once()
+    assert "منتقل گردید" in renderer.send_text.call_args.args[1]
+    completion.assert_awaited_once()
+
+
+async def test_non_feedback_does_not_alert() -> None:
+    from apps.bots.common.handlers import messages as handler
+
+    renderer = MagicMock()
+    renderer.send_text = AsyncMock()
+    ctx = SimpleNamespace(renderer=renderer, bot_name="b", bot_username=None)
+    event = MessageEvent(chat_id=1, message_id=2, text="hi")
+    with (
+        patch.object(handler.context, "store_message", AsyncMock()),
+        patch.object(handler.context, "chat_completion", AsyncMock(return_value="a")),
+        patch.object(handler, "notify_admin_of_feedback", AsyncMock()) as alert,
+        patch.object(
+            handler,
+            "deliver_md_result",
+            AsyncMock(return_value=SimpleNamespace(message_id=9)),
+        ),
+    ):
+        await handler._handle_chat_text(
+            event, ctx, usso_uid="u", locale="fa", text_value="hi"
+        )
+    alert.assert_not_awaited()
+
+
+async def test_digest_has_feedback_bucket() -> None:
+    from apps.ai import user_needs_assurance as una
+
+    item = {"chat_id": 5, "username": "ali", "preview": "باگ", "message_id": "1"}
+    buckets = {
+        k: [] for k in ("met", "unmet_stuck", "unmet_failed", "unmet_silence")
+    } | {"feedback": [item]}
+    renderer = MagicMock()
+    renderer.send_text = AsyncMock()
+    with (
+        patch.object(una, "_classify_window", AsyncMock(return_value=buckets)),
+        patch("apps.ai.routes._admin_chat_id_for_platform", return_value=1),
+        patch(
+            "apps.bots.common.renderer_registry.get_renderer_for_platform",
+            return_value=renderer,
+        ),
+    ):
+        counts = await una.run_needs_digest_once()
+    assert counts["feedback"] == 1
+    body = renderer.send_text.call_args.args[1]
+    assert "💬 بازخوردها و پیام‌های کاربران: 1" in body
+    assert "@ali" in body
