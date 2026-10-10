@@ -36,9 +36,10 @@ def to_reply_markup(keyboard: ReplyKeyboard | None) -> ReplyKeyboardMarkup | Non
 
 def to_inline_markup(keyboard: InlineKeyboard | None) -> InlineKeyboardMarkup | None:
     """Convert an inline keyboard to telebot markup."""
-    if keyboard is None:
+    if keyboard is None or not keyboard.rows:
         return None
     markup = InlineKeyboardMarkup(row_width=2)
+    has_buttons = False
     for row in keyboard.rows:
         buttons: list[InlineKeyboardButton] = []
         for item in row:
@@ -48,8 +49,10 @@ def to_inline_markup(keyboard: InlineKeyboard | None) -> InlineKeyboardMarkup | 
                 buttons.append(
                     InlineKeyboardButton(item.label, callback_data=item.callback_data)
                 )
-        markup.add(*buttons)
-    return markup
+        if buttons:
+            markup.add(*buttons)
+            has_buttons = True
+    return markup if has_buttons else None
 
 
 def inline_row(buttons: list[InlineButton]) -> list[InlineKeyboardButton]:
