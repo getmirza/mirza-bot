@@ -80,7 +80,9 @@ def _reply_markup(keyboard: ReplyKeyboard) -> ReplyKeyboardMarkup:
     )
 
 
-def _inline_markup(keyboard: InlineKeyboard) -> InlineKeyboardMarkup:
+def _inline_markup(keyboard: InlineKeyboard) -> InlineKeyboardMarkup | None:
+    if not keyboard.rows:
+        return None
     rows: list[list[InlineKeyboardButton]] = []
     for row in keyboard.rows:
         buttons: list[InlineKeyboardButton] = []
@@ -91,8 +93,9 @@ def _inline_markup(keyboard: InlineKeyboard) -> InlineKeyboardMarkup:
                 buttons.append(
                     InlineKeyboardButton(item.label, callback_data=item.callback_data)
                 )
-        rows.append(buttons)
-    return InlineKeyboardMarkup(rows)
+        if buttons:
+            rows.append(buttons)
+    return InlineKeyboardMarkup(rows) if rows else None
 
 
 def _kurigram_markup(
@@ -171,26 +174,25 @@ class KurigramEventRenderer:
         )
         try:
             if text is not None:
-                if markup is not None:
-                    await self.client.edit_message_text(
-                        chat_id,
-                        int(message_id),
-                        text,
-                        parse_mode=ParseMode.HTML,
-                        reply_markup=markup,
-                    )
-                else:
-                    await self.client.edit_message_text(
-                        chat_id,
-                        int(message_id),
-                        text,
-                        parse_mode=ParseMode.HTML,
-                    )
+                await self.client.edit_message_text(
+                    chat_id,
+                    int(message_id),
+                    text,
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=markup,
+                )
             elif markup is not None:
                 await self.client.edit_message_reply_markup(
                     chat_id,
                     int(message_id),
                     reply_markup=markup,
+                )
+            else:
+                # Neither text nor markup provided, or clearing markup on existing message
+                await self.client.edit_message_reply_markup(
+                    chat_id,
+                    int(message_id),
+                    reply_markup=None,
                 )
         except MessageNotModified:
             return
