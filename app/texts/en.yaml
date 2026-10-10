@@ -141,6 +141,7 @@ messages:
   purchase_error: "Could not create the order. Please try again."
   purchase_prompt: "Use the button below to complete payment:"
   purchase_charged: "✅ Payment received. <b>{coins}</b> {unit} added to your account."
+  referral_reward: "🎉 Congratulations! Your friend joined Mirza and {coins} coins were added to your account as a gift."
   inline_empty: "Please type your question."
   inline_need_auth: "To use inline mode, open the bot first and verify your phone number."
   inline_title: "AI Answer"
