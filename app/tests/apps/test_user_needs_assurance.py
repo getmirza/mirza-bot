@@ -16,17 +16,23 @@ from apps.bots.common.models import MessageLog
 
 def test_content_request_detects_url_and_media() -> None:
     assert is_content_request(
-        content="https://x.com/a/status/1", content_type="text"
+        content="https://x.com/a/status/1", content_type="text", sender_is_bot=False
     )
-    assert is_content_request(content="", content_type="voice", file_name="a.ogg")
-    assert not is_content_request(content="/start", content_type="text")
+    assert is_content_request(
+        content="", content_type="voice", file_name="a.ogg", sender_is_bot=False
+    )
     assert not is_content_request(
-        content="⚙️ تنظیمات", content_type="text"
+        content="/start", content_type="text", sender_is_bot=False
+    )
+    assert not is_content_request(
+        content="⚙️ تنظیمات", content_type="text", sender_is_bot=False
     )
     assert not is_content_request(
         content="advertising bot message", content_type="text", sender_is_bot=True
     )
-    assert not is_content_request(content="09121234567", content_type="text")
+    assert not is_content_request(
+        content="09121234567", content_type="text", sender_is_bot=False
+    )
 
 
 def test_satisfying_reply_rejects_processing_and_errors() -> None:
@@ -117,3 +123,35 @@ async def test_classification_skips_bots_and_menu_but_accepts_short_reply(
     assert [item["message_id"] for item in buckets["met"]] == ["human-1"]
     assert buckets["unmet_stuck"] == []
     assert buckets["unmet_silence"] == []
+
+
+@pytest.mark.asyncio
+async def test_classification_counts_spam_and_active_users(
+    db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apps.ai import pending_tasks
+
+    monkeypatch.setattr(pending_tasks, "all_pending", AsyncMock(return_value=[]))
+    when = datetime.now(UTC) + timedelta(days=2)
+    for cid, mid, text in (
+        ("spam-chat", "s1", "免费看片 http://x.cn"),
+        ("real-chat", "r1", "⚙️ تنظیمات"),
+        ("real-chat", "r2", "https://x.com/a/status/1"),
+    ):
+        await MessageLog(
+            direction="inbound",
+            platform="telegram",
+            chat_id=cid,
+            message_id=mid,
+            created_at=when,
+            sender_is_bot=False,
+            content=text,
+            content_type="text",
+        ).save()
+
+    buckets = await _classify_window(when - timedelta(hours=1))
+
+    assert [i["message_id"] for i in buckets["spam"]] == ["s1"]
+    assert len(buckets["inbound_chats"]) == 3
+    assert set(buckets["inbound_chats"]) == {"spam-chat", "real-chat"}
+    assert [i["message_id"] for i in buckets["unmet_silence"]] == ["r2"]

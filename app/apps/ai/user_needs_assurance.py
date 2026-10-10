@@ -83,6 +83,7 @@ _NON_ANSWER_REPLIES = {
     "no",
     "got it",
 }
+_CONTENT_BUCKETS = ("met", "unmet_stuck", "unmet_failed", "unmet_silence")
 _PHONE_RE = re.compile(r"^[\s\d+\-()]{8,20}$")
 
 
@@ -284,12 +285,19 @@ async def _classify_window(since: datetime) -> dict[str, list[dict[str, Any]]]:
         "unmet_failed": [],
         "unmet_silence": [],
         "feedback": [],
+        "spam": [],
+        # one chat_id per human inbound message; len = total, set = active users
+        "inbound_chats": [],
     }
 
     for row in inbound:
         if row.sender_is_bot is not False:
             continue
         content = row.content or ""
+        buckets["inbound_chats"].append(row.chat_id)
+        if row.content_type in (None, "text") and _is_spam_text(content):
+            buckets["spam"].append(_feedback_item(row, content))
+            continue
         is_feedback = row.content_type in (None, "text") and is_feedback_text(content)
         if is_feedback:
             buckets["feedback"].append(_feedback_item(row, content))
@@ -382,6 +390,31 @@ async def _classify_window(since: datetime) -> dict[str, list[dict[str, Any]]]:
     return buckets
 
 
+async def _cumulative_stats() -> dict[str, int | None]:
+    """
+    All-time totals. Users come from BotUser (permanent). MessageLog keeps only
+    30 days (TTL), so «messages» is the retained history, not a true lifetime.
+    """
+    from apps.bots.common.models import BotUser, MessageLog
+
+    stats: dict[str, int | None] = {"users": None, "messages": None, "requests": None}
+    try:
+        stats["users"] = await BotUser.find({}).count()
+    except Exception:
+        logger.debug("needs: user count failed", exc_info=True)
+    try:
+        stats["messages"] = await MessageLog.find(
+            {"direction": "inbound", "sender_is_bot": False}
+        ).count()
+    except Exception:
+        logger.debug("needs: message count failed", exc_info=True)
+    return stats
+
+
+def _fmt(value: int | None) -> str:
+    return "نامشخص" if value is None else f"{value:,}"
+
+
 async def _notify_unmet_item(item: dict[str, Any], *, reason: str) -> None:
     from apps.ai.routes import _admin_chat_id_for_platform
     from apps.bots.common.admin_notify import notify_admin_with_user_message
@@ -455,18 +488,36 @@ async def run_needs_digest_once() -> dict[str, int]:
     since = datetime.now(UTC) - timedelta(hours=lookback)
     buckets = await _classify_window(since)
 
-    counts = {k: len(v) for k, v in buckets.items()}
+    inbound_chats = buckets.get("inbound_chats", [])
+    spam = buckets.get("spam", [])
+    counts = {
+        k: len(v)
+        for k, v in buckets.items()
+        if k not in ("spam", "inbound_chats")
+    }
+    counts["spam"] = len(spam)
+    counts["active_users"] = len(set(inbound_chats))
+    counts["inbound_total"] = len(inbound_chats)
+    cumulative = await _cumulative_stats()
     unmet = (
         buckets["unmet_stuck"]
         + buckets["unmet_failed"]
         + buckets["unmet_silence"]
     )
     feedback = buckets["feedback"]
-    total_content = sum(v for k, v in counts.items() if k != "feedback")
+    total_content = sum(counts[k] for k in _CONTENT_BUCKETS)
 
     lines = [
         "📋 گزارش اطمینان از نیاز کاربران",
         f"بازه: {lookback} ساعت اخیر",
+        "",
+        "📊 فعالیت کاربران",
+        f"👥 کاربران فعال در این بازه: {counts['active_users']} نفر",
+        f"📩 کل پیام‌های دریافتی: {counts['inbound_total']} پیام "
+        f"(شامل {counts['spam']} اسپم)",
+        f"🚫 هرزنامه / اسپم: {counts['spam']}",
+        "",
+        "🎯 درخواست‌های محتوایی (بدون اسپم)",
         f"درخواست‌های محتوایی: {total_content}",
         f"✅ برطرف‌شده: {counts['met']}",
         f"⏳ گیر کرده / فقط «در حال…»: {counts['unmet_stuck']}",
@@ -481,6 +532,12 @@ async def run_needs_digest_once() -> dict[str, int]:
         lines.append("همهٔ درخواست‌های محتوایی این بازه جواب واقعی گرفته‌اند.")
     else:
         lines.append("موارد باز را جداگانه فوروارد می‌کنم.")
+    lines += [
+        "",
+        "📈 آمارهای تجمعی",
+        f"👤 کل کاربران ثبت‌شده: {_fmt(cumulative['users'])} نفر",
+        f"✉️ کل پیام‌های کاربران (۳۰ روز نگهداری لاگ): {_fmt(cumulative['messages'])}",
+    ]
 
     admin_id = _admin_chat_id_for_platform("telegram")
     renderer = get_renderer_for_platform("telegram")

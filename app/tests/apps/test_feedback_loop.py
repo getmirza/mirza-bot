@@ -142,3 +142,41 @@ async def test_digest_has_feedback_bucket() -> None:
     body = renderer.send_text.call_args.args[1]
     assert "💬 بازخوردها و پیام‌های کاربران: 1" in body
     assert "@ali" in body
+
+
+async def test_digest_reports_spam_activity_and_cumulative() -> None:
+    from apps.ai import user_needs_assurance as una
+
+    buckets = {
+        k: [] for k in ("met", "unmet_stuck", "unmet_failed", "unmet_silence", "feedback")
+    } | {
+        "met": [{"chat_id": 1, "message_id": "1"}],
+        "spam": [{"chat_id": 9, "message_id": "2"}],
+        "inbound_chats": ["1", "1", "9"],
+    }
+    renderer = MagicMock()
+    renderer.send_text = AsyncMock()
+    with (
+        patch.object(una, "_classify_window", AsyncMock(return_value=buckets)),
+        patch.object(
+            una,
+            "_cumulative_stats",
+            AsyncMock(return_value={"users": 1234, "messages": 5678, "requests": None}),
+        ),
+        patch("apps.ai.routes._admin_chat_id_for_platform", return_value=1),
+        patch(
+            "apps.bots.common.renderer_registry.get_renderer_for_platform",
+            return_value=renderer,
+        ),
+    ):
+        counts = await una.run_needs_digest_once()
+    assert counts["spam"] == 1
+    assert counts["active_users"] == 2
+    assert counts["inbound_total"] == 3
+    body = renderer.send_text.call_args.args[1]
+    assert "👥 کاربران فعال در این بازه: 2 نفر" in body
+    assert "📩 کل پیام‌های دریافتی: 3 پیام (شامل 1 اسپم)" in body
+    assert "🚫 هرزنامه / اسپم: 1" in body
+    assert "درخواست‌های محتوایی: 1" in body
+    assert "کل کاربران ثبت‌شده: 1,234 نفر" in body
+    assert "5,678" in body
