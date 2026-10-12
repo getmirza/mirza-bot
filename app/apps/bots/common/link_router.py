@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from enum import StrEnum
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from utils.texttools import contains_valid_urls
 
@@ -52,19 +52,36 @@ class LinkKind(StrEnum):
     webpage = "webpage"
 
 
+def unwrap_redirect_url(url: str) -> str:
+    """Extract target URL from wrapper/redirect links (e.g. linkedin safety/go, google url)."""
+    cleaned = url.strip()
+    try:
+        parsed = urlparse(cleaned)
+        query = parse_qs(parsed.query)
+        for key in ("url", "q", "target", "destination", "dest", "redirect_to"):
+            if val := query.get(key):
+                candidate = unquote(val[0]).strip()
+                if candidate.startswith(("http://", "https://")):
+                    return candidate
+    except Exception:
+        pass
+    return cleaned
+
+
 def classify_url(url: str) -> LinkKind:
     """Classify a single URL."""
-    if YOUTUBE_PATTERN.search(url):
+    target_url = unwrap_redirect_url(url)
+    if YOUTUBE_PATTERN.search(target_url):
         return LinkKind.youtube
-    if is_x_video_url(url):
+    if is_x_video_url(target_url):
         return LinkKind.social_post
-    if is_social_video_url(url):
+    if is_social_video_url(target_url):
         return LinkKind.social_post
-    if is_linkedin_post_url(url) or is_telegram_post_url(url):
+    if is_linkedin_post_url(target_url) or is_telegram_post_url(target_url):
         return LinkKind.social_post
-    if GDRIVE_PATTERN.search(url):
+    if GDRIVE_PATTERN.search(target_url):
         return LinkKind.gdrive
-    if FILE_EXT_PATTERN.search(url):
+    if FILE_EXT_PATTERN.search(target_url):
         return LinkKind.file
     return LinkKind.webpage
 
@@ -163,7 +180,8 @@ def gdrive_direct_download_url(url: str) -> str:
 
 def extract_youtube_video_id(url: str) -> str | None:
     """Extract YouTube video ID from URL."""
-    parsed = urlparse(url)
+    target_url = unwrap_redirect_url(url)
+    parsed = urlparse(target_url)
     host = parsed.netloc.lower().removeprefix("www.")
     if host == "youtu.be":
         candidate = parsed.path.strip("/").split("/", 1)[0]

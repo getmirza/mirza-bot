@@ -34,6 +34,57 @@ TASK_PATHS: dict[str, str] = {
 REPLAY_CALLBACK_PREFIX = "replay:"
 _REPLAY_KEY_PREFIX = "task_replayed:"
 _REPLAY_KEY_TTL = 7 * 24 * 3600
+_FAILED_TASKS_PREFIX = "user_failed_tasks:"
+_FAILED_TASKS_TTL = 24 * 3600
+
+
+async def record_user_failed_task(user_id: str, task_uid: str, task_type: str | None = None) -> None:
+    """Track a recent failed task for a user so it can be replayed after recharge."""
+    if not user_id or not task_uid:
+        return
+    redis = get_redis()
+    if redis is None:
+        return
+    key = f"{_FAILED_TASKS_PREFIX}{user_id}"
+    item = f"{task_uid}:{task_type or ''}"
+    try:
+        await redis.zadd(key, {item: time.time()})
+        await redis.expire(key, _FAILED_TASKS_TTL)
+    except Exception:
+        logger.exception("Failed to record failed task %s for user %s", task_uid, user_id)
+
+
+async def replay_recent_failed_tasks_for_user(
+    user_id: str, max_age_seconds: int = 86400
+) -> list[ReplayOutcome]:
+    """Replay any recent failed tasks for a user after recharge/quota increase."""
+    if not user_id:
+        return []
+    redis = get_redis()
+    if redis is None:
+        return []
+    key = f"{_FAILED_TASKS_PREFIX}{user_id}"
+    min_score = time.time() - max_age_seconds
+    try:
+        raw_items = await redis.zrangebyscore(key, min=min_score, max="+inf")
+        if not raw_items:
+            return []
+        outcomes: list[ReplayOutcome] = []
+        for raw in raw_items:
+            item_str = raw.decode() if isinstance(raw, bytes) else str(raw)
+            parts = item_str.split(":", 1)
+            t_uid = parts[0]
+            t_type = parts[1] if len(parts) > 1 and parts[1] else None
+            try:
+                outcome = await replay_task(t_uid, task_type=t_type)
+                outcomes.append(outcome)
+                await redis.zrem(key, raw)
+            except Exception:
+                logger.debug("Failed to auto-replay task %s for user %s", t_uid, user_id, exc_info=True)
+        return outcomes
+    except Exception:
+        logger.exception("Error checking recent failed tasks for user %s", user_id)
+        return []
 
 
 class ReplayError(RuntimeError):

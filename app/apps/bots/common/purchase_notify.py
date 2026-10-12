@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from decimal import Decimal, InvalidOperation
 from typing import Literal
@@ -96,4 +97,8 @@ async def purchase_charged(payload: PurchaseChargedPayload) -> dict[str, str]:
         workspace_id=payload.workspace_id or bot_user.telegram_workspace_id,
     )
     await renderer.send_text(chat_id, f"{message}\n\n{balance}")
+
+    from apps.ai.replay import replay_recent_failed_tasks_for_user
+
+    asyncio.create_task(replay_recent_failed_tasks_for_user(payload.user_id))
     return {"status": "sent"}

@@ -889,6 +889,10 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
 
     if user_id:
         from apps.ai.insights import emit_job_event, prompt_title
+        from apps.ai.replay import record_user_failed_task
+
+        if insufficient or upstream_credit:
+            await record_user_failed_task(str(user_id), payload.uid)
 
         await emit_job_event(
             "job_failed",
