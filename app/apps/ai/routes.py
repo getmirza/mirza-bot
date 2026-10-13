@@ -279,7 +279,7 @@ async def _maybe_deliver_auto_structure(
             prompt_name=STRUCTURE_PROMPT_NAME,
             content=result,
             user_id=user_id,
-            target_language=locale,
+            target_language="auto",
             meta_data=promptic_meta,
             workspace_id=str(meta.get("workspace_id") or "") or None,
         )
