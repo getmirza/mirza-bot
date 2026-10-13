@@ -541,7 +541,9 @@ async def run_needs_digest_once() -> dict[str, int]:
 
     admin_id = _admin_chat_id_for_platform("telegram")
     renderer = get_renderer_for_platform("telegram")
-    if admin_id and renderer:
+    # Only alert the admin if there are actionable issues (unmet needs or user feedback).
+    # Do not spam green/all-clear digests every interval, so alerts retain high urgency.
+    if admin_id and renderer and (unmet or feedback):
         try:
             await asyncio.wait_for(
                 renderer.send_text(admin_id, "\n".join(lines)),
