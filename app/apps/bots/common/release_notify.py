@@ -1,4 +1,4 @@
-"""Deliver a CI build artifact (e.g. the Mirza Flow APK) to the admin chat."""
+"""Deliver a CI build artifact (e.g. the Mirza Qalam APK) to the admin chat."""
 
 from __future__ import annotations
 
