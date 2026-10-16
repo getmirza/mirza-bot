@@ -34,6 +34,32 @@ def format_duration(seconds: float, locale: str) -> str:
     return _localize_digits(f"{minutes} {unit}", locale)
 
 
+async def processing_eta_line(file_ref: FileRef | None, locale: str) -> str | None:
+    """Return "about N minutes until it is ready" from AI Toolkit, or None."""
+    from apps.ai.clients import TranscribeClient
+
+    seconds = _known_audio_seconds(file_ref)
+    if seconds is None:
+        return None
+    eta = await TranscribeClient.estimate_seconds(seconds)
+    if eta is None:
+        return None
+    return text(
+        "messages.processing_eta",
+        locale=locale,
+        duration=format_duration(eta, locale),
+    )
+
+
+def _known_audio_seconds(file_ref: FileRef | None) -> float | None:
+    if file_ref is None:
+        return None
+    seconds = file_ref.metadata.get("audio_duration_seconds")
+    if isinstance(seconds, bool) or not isinstance(seconds, int | float):
+        return None
+    return float(seconds) if seconds > 0 else None
+
+
 def processing_estimate_line(file_ref: FileRef | None, locale: str) -> str | None:
     """
     Return the upfront duration/cost line, or None when it is unknown.

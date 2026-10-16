@@ -90,6 +90,7 @@ messages:
   thinking: "دارم پاسخ را آماده می‌کنم..."
   processing: "در حال انجام درخواست شما..."
   processing_estimate: "⏱ مدت فایل: {duration} | 💳 برآورد هزینه: {coins} {unit}"
+  processing_eta: "⏳ زمان تقریبی انجام کار: حدود {duration}"
   pricing: |
     تعرفه و قیمت‌ها (واحد: سکه)
 

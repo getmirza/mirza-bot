@@ -89,6 +89,7 @@ messages:
   thinking: "Thinking..."
   processing: "Processing..."
   processing_estimate: "⏱ Duration: {duration} | 💳 Estimated cost: {coins} {unit}"
+  processing_eta: "⏳ Estimated time to finish: about {duration}"
   pricing: |
     Pricing (unit: coins)
 

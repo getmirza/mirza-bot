@@ -51,3 +51,32 @@ def test_pricing_copy_states_rates() -> None:
     fa = text("messages.pricing", locale="fa")
     assert "۱٫۲ سکه برای هر دقیقه" in fa
     assert "۱٫۲ سکه برای هر صفحه" in fa
+
+
+async def test_eta_line_uses_toolkit_estimate_and_persian_digits() -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from apps.bots.common.pricing import processing_eta_line
+
+    ref = FileRef("f", "a.ogg", metadata={"audio_duration_seconds": 18 * 60})
+    with patch(
+        "apps.ai.clients.TranscribeClient.estimate_seconds", AsyncMock(return_value=246)
+    ) as estimate:
+        line = await processing_eta_line(ref, "fa")
+    estimate.assert_awaited_once_with(1080.0)
+    assert line == "⏳ زمان تقریبی انجام کار: حدود ۵ دقیقه"
+
+
+async def test_eta_line_absent_without_duration_or_estimate() -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from apps.bots.common.pricing import processing_eta_line
+
+    with patch(
+        "apps.ai.clients.TranscribeClient.estimate_seconds", AsyncMock(return_value=None)
+    ) as estimate:
+        assert await processing_eta_line(None, "fa") is None
+        assert await processing_eta_line(FileRef("f", "a.pdf"), "fa") is None
+        ref = FileRef("f", "a.ogg", metadata={"audio_duration_seconds": 60})
+        assert await processing_eta_line(ref, "fa") is None
+    estimate.assert_awaited_once_with(60.0)
