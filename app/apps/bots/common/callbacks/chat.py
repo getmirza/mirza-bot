@@ -66,6 +66,27 @@ async def handle_action_callback(
         return True
     usso_uid, bot_user = verified
     action_name = data.split(":", 1)[1]
+    ui_locale = (
+        (bot_user.preferred_language if bot_user else None) or locale or "fa"
+    )
+
+    # Raw Transcript action: delivers the full raw text directly without LLM summarization
+    if action_name == "raw_transcript" and user_id:
+        content = await get_content(event, ctx, user_id=user_id)
+        if not content:
+            await ctx.renderer.send_text(
+                event.chat_id,
+                text("messages.no_content", locale=ui_locale),
+                reply_to=event.message_id,
+            )
+            return True
+        await ctx.renderer.send_text(
+            event.chat_id,
+            content,
+            reply_to=event.message_id,
+        )
+        return True
+
     prompt = actions.map_callback_action(action_name)
     if prompt and user_id:
         ui_locale = (

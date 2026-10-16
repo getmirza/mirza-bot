@@ -236,6 +236,24 @@ def normalize_kurigram_message(message: Message, bot_name: str) -> MessageEvent:
     )
     sender = _build_sender(message.from_user)
     reply_to = _build_reply_to(message)
+    # Group reply-to-media (docs/specs/group_reply_to_media.md): a text-only
+    # group message that replies to someone's voice/file asks the bot to
+    # process that media. Private chats and replies to bot output keep the
+    # reply-as-context text flow so results are not reprocessed and re-charged.
+    reply_msg = message.reply_to_message
+    if (
+        file_ref is None
+        and reply_msg is not None
+        and chat_type in {"group", "supergroup"}
+        and getattr(reply_msg.from_user, "is_bot", False) is not True
+    ):
+        file_ref = _build_file_ref(reply_msg)
+        if file_ref is not None:
+            file_ref.metadata["source_message_id"] = reply_msg.id
+            content_type = as_content_type(
+                file_ref.metadata.get("content_type", "document")
+            )
+
     resolved_chat_id: int | str = (
         chat.id if chat is not None and chat.id is not None else 0
     )

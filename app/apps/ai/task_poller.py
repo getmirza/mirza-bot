@@ -6,10 +6,11 @@ import asyncio
 import logging
 import time
 
-from apps.ai import pending_tasks
+from apps.ai import pending_tasks, task_lifecycle
 from apps.ai.routes import _as_chat_id, _as_message_id
 from apps.ai.schemas import TaskWebhookPayload
 from utils.i18n import text
+from utils.tracing import trace_scope
 
 POLL_INTERVAL = 30
 # Absolute safety-net ceiling for a task the poller can no longer confirm
@@ -103,7 +104,7 @@ async def _handle_completed_task(task: dict) -> None:
             result=result,
             **await _fetch_fallback_fields(task),
         )
-        await _deliver_result(payload, content_type)
+        await _deliver_result(payload, content_type, source="poll")
         await pending_tasks.remove(task_uid)
         logger.info("Poller: task %s (%s) completed", task_uid, task_type)
 
@@ -176,6 +177,7 @@ async def _notify_timeout(task: dict) -> None:
             logger.error("Poller: no renderer for bot %s (timeout)", bot_name)
 
     await pending_tasks.remove(task_uid)
+    await task_lifecycle.record_timeout(task)
     logger.warning("Poller: task %s timed out", task_uid)
 
 
@@ -208,8 +210,9 @@ async def _handle_poll_completed(task: dict, data: dict, label: str, ct: str) ->
             task_status="error",
             meta_data=task_meta,
             task_report="completed_without_result",
+            task_end_at=data.get("task_end_at"),
         )
-        await _deliver_result(payload, ct)
+        await _deliver_result(payload, ct, source="poll")
         await pending_tasks.remove(task_uid)
         logger.warning(
             "Poller: %s task %s completed with empty result", label, task_uid
@@ -221,10 +224,11 @@ async def _handle_poll_completed(task: dict, data: dict, label: str, ct: str) ->
         task_status="completed",
         meta_data=task_meta,
         result=result,
+        task_end_at=data.get("task_end_at"),
         provider_meta=data.get("provider_meta"),
         **_fallback_fields(data),
     )
-    await _deliver_result(payload, ct)
+    await _deliver_result(payload, ct, source="poll")
     await pending_tasks.remove(task_uid)
     logger.info("Poller: %s task %s completed", label, task_uid)
 
@@ -242,8 +246,9 @@ async def _handle_poll_error(task: dict, data: dict, label: str, ct: str) -> Non
         task_status="error",
         meta_data=task_meta,
         task_report=str(error_result),
+        task_end_at=data.get("task_end_at"),
     )
-    await _deliver_result(payload, ct)
+    await _deliver_result(payload, ct, source="poll")
     await pending_tasks.remove(task_uid)
 
 
@@ -256,9 +261,43 @@ async def _handle_still_processing(task: dict, submitted_at: float, now: float) 
         await _notify_progress(task, now)
 
 
-async def _poll_once() -> None:
+async def _poll_task(task: dict, now: float) -> None:
+    """Check one pending task under the trace ID it was submitted with."""
     from utils.clients.toolkit import toolkit_client
 
+    with trace_scope((task.get("meta_data") or {}).get("trace_id")):
+        submitted_at = task.get("submitted_at", now)
+        if now - submitted_at > MAX_TASK_AGE_SECONDS:
+            await _notify_timeout(task)
+            return
+
+        mapped = _FETCH_MAP.get(task["task_type"])
+        if not mapped:
+            return
+        endpoint, label = mapped
+
+        try:
+            async with toolkit_client() as c:
+                resp = await c.get(f"{endpoint}/{task['task_uid']}")
+                resp.raise_for_status()
+                data = resp.json()
+        except Exception:
+            logger.debug("Poller: failed to fetch %s task %s", label, task["task_uid"])
+            return
+
+        status = data.get("task_status")
+        if status not in ("completed", "error"):
+            await _handle_still_processing(task, submitted_at, now)
+            return
+
+        ct = _CONTENT_TYPE_MAP.get(task["task_type"], "document")
+        if status == "completed":
+            await _handle_poll_completed(task, data, label, ct)
+        elif status == "error":
+            await _handle_poll_error(task, data, label, ct)
+
+
+async def _poll_once() -> None:
     try:
         tasks = await pending_tasks.all_pending()
     except Exception as exc:
@@ -285,37 +324,10 @@ async def _poll_once() -> None:
         return
 
     now = time.time()
+    task_lifecycle.observe_pending(tasks, now)
 
     for task in tasks:
-        submitted_at = task.get("submitted_at", now)
-        if now - submitted_at > MAX_TASK_AGE_SECONDS:
-            await _notify_timeout(task)
-            continue
-
-        mapped = _FETCH_MAP.get(task["task_type"])
-        if not mapped:
-            continue
-        endpoint, label = mapped
-
-        try:
-            async with toolkit_client() as c:
-                resp = await c.get(f"{endpoint}/{task['task_uid']}")
-                resp.raise_for_status()
-                data = resp.json()
-        except Exception:
-            logger.debug("Poller: failed to fetch %s task %s", label, task["task_uid"])
-            continue
-
-        status = data.get("task_status")
-        if status not in ("completed", "error"):
-            await _handle_still_processing(task, submitted_at, now)
-            continue
-
-        ct = _CONTENT_TYPE_MAP.get(task["task_type"], "document")
-        if status == "completed":
-            await _handle_poll_completed(task, data, label, ct)
-        elif status == "error":
-            await _handle_poll_error(task, data, label, ct)
+        await _poll_task(task, now)
 
 
 async def run_task_poller() -> None:

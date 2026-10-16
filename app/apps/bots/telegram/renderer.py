@@ -385,26 +385,14 @@ class KurigramEventRenderer:
         self, event: MessageEvent | CallbackEvent
     ) -> tuple[bytes, str] | None:
         """Download the file attached to an inbound message or callback."""
-        raw = event.raw
-        if raw is None:
-            return None
-        message: Message | None = None
-        nested = getattr(raw, "message", None)
-        if isinstance(nested, Message):
-            message = nested
-        elif isinstance(raw, Message):
-            message = raw
-        if message is None:
-            return None
-        if not (
-            message.document
-            or message.photo
-            or message.voice
-            or message.audio
-            or message.video
-            or message.video_note
-            or message.sticker
-        ):
+        target: Message | str | None
+        if event.file and (event.file.metadata or {}).get("download_by_file_id"):
+            # An earlier voice in a group reply chain: it is not part of this
+            # update, so fetch it by its Telegram file id.
+            target = event.file.file_id
+        else:
+            target = _attached_message(event)
+        if target is None:
             return None
 
         async def _download(
@@ -412,7 +400,7 @@ class KurigramEventRenderer:
         ) -> bytes | None:
             return _in_memory_bytes(
                 await self.client.download_media(
-                    message,
+                    target,
                     in_memory=True,
                     progress=progress_callback,
                 )
@@ -436,6 +424,42 @@ class KurigramEventRenderer:
             ct = ct_raw if isinstance(ct_raw, str) else ""
             file_name = f"file.{_guess_ext(ct)}" if ct else "file.bin"
         return data, file_name
+
+
+def _attached_message(event: MessageEvent | CallbackEvent) -> Message | None:
+    """Return the message whose media an event refers to, if any."""
+    raw = event.raw
+    if raw is None:
+        return None
+    message: Message | None = None
+    nested = getattr(raw, "message", None)
+    if isinstance(nested, Message):
+        message = nested
+    elif isinstance(raw, Message):
+        message = raw
+    if message is None:
+        return None
+    if not (
+        message.document
+        or message.photo
+        or message.voice
+        or message.audio
+        or message.video
+        or message.video_note
+        or message.sticker
+    ):
+        # Group reply-to-media: the normalizer borrowed the replied
+        # message's FileRef, so download the bytes from that message.
+        reply = getattr(message, "reply_to_message", None)
+        borrowed_id = (
+            (event.file.metadata or {}).get("telegram_message_id")
+            if event.file
+            else None
+        )
+        if reply is None or borrowed_id is None or borrowed_id != reply.id:
+            return None
+        message = reply
+    return message
 
 
 _CONTENT_EXT: dict[str, str] = {

@@ -161,6 +161,16 @@ def normalize_bale_message(payload: dict[str, Any], bot_name: str) -> MessageEve
             chat_id=chat.get("id", 0),
             metadata=reply_meta,
         )
+        # Group reply-to-media: see the Telegram normalizer for the rules.
+        if (
+            file_ref is None
+            and _chat_type(chat) in {"group", "supergroup"}
+            and not reply_from.get("is_bot")
+        ):
+            reply_file, reply_ct = _file_from_message(reply_payload)
+            if reply_file is not None:
+                reply_file.metadata["source_message_id"] = reply_to.message_id
+                file_ref, content_type = reply_file, reply_ct
 
     return MessageEvent(
         platform="bale",

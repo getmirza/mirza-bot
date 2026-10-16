@@ -12,7 +12,7 @@ import httpx
 
 from apps.ai.clients import OCRClient, TranscribeClient, WebpageClient, YoutubeClient
 from apps.bots.common import models
-from apps.bots.common.events import MessageEvent
+from apps.bots.common.events import MessageEvent, media_source_message_id
 from apps.bots.common.link_router import (
     LinkKind,
     classify_url,
@@ -22,6 +22,7 @@ from apps.bots.common.link_router import (
 )
 from server.config import Settings
 from utils.clients.media import MediaClient
+from utils.tracing import stamp_meta
 
 logger = logging.getLogger(__name__)
 
@@ -165,7 +166,7 @@ def toolkit_task_meta(
     caption_metadata: str | None = None,
 ) -> dict:
     """Build trace metadata for AI Toolkit tasks."""
-    return {
+    return stamp_meta({
         "platform": event.platform,
         "source": "mirza-bot",
         "chat_id": event.chat_id,
@@ -174,6 +175,8 @@ def toolkit_task_meta(
         "source_reply_to_message_id": (
             str(event.reply_to.message_id) if event.reply_to else None
         ),
+        # Index for the transcript cache: the message that holds the media.
+        "media_message_id": media_source_message_id(event),
         "bot_name": bot_name,
         "content_type": content_type,
         "user_id": user_id,
@@ -190,7 +193,7 @@ def toolkit_task_meta(
             "metadata" if caption_metadata else "instruction" if user_prompt else None
         ),
         **_audio_duration_meta(event),
-    }
+    })
 
 
 def detailed_source_type(

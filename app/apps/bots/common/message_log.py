@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from apps.bots.common.events import MessageEvent
+from apps.bots.common.events import MessageEvent, media_source_message_id
 from apps.bots.common.handler_context import EventRenderer, sent_message_id
 from apps.bots.common.keyboards import InlineKeyboard, ReplyKeyboard
 from apps.bots.common.models import MessageLog
@@ -42,6 +42,13 @@ async def log_inbound(
         text_value = content
         if text_value is None:
             text_value = event.text or event.caption or ""
+        # A group reply borrows the replied voice's file; the voice belongs
+        # to the replied message, so this row must stay a plain text reply.
+        own_file = (
+            event.file
+            if media_source_message_id(event) == str(event.message_id)
+            else None
+        )
         await MessageLog(
             direction="inbound",
             platform=event.platform,
@@ -58,9 +65,10 @@ async def log_inbound(
             first_name=sender.first_name if sender else None,
             last_name=sender.last_name if sender else None,
             content=_truncate_content(text_value),
-            content_type=content_type or event.content_type,
-            file_name=event.file.file_name if event.file else None,
-            file_id=event.file.file_id if event.file else None,
+            content_type=content_type
+            or (event.content_type if own_file or not event.file else "text"),
+            file_name=own_file.file_name if own_file else None,
+            file_id=own_file.file_id if own_file else None,
         ).save()
     except Exception:
         logger.exception("Failed to log inbound message for chat %s", event.chat_id)

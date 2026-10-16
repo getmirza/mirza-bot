@@ -1,5 +1,6 @@
 buttons:
-  new_chat: "New Chat"
+  raw_transcript: "📄 Raw Transcript"
+  new_chat: "New chat"
   my_chats: "My Chats"
   upload_file: "Upload File"
   my_account: "My Account"

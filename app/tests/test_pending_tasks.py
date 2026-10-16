@@ -176,7 +176,7 @@ class TestPendingTasks:
 
         assert result is not None
         assert result["task_uid"] == "task-5"
-        assert result["meta_data"] == {"chat_id": 200}
+        assert result["meta_data"] == {"chat_id": 200, "task_attempt": 1}
 
     @pytest.mark.asyncio
     async def test_get_returns_none_for_missing(self) -> None:
@@ -195,7 +195,7 @@ class TestPendingTasks:
         assert result is not None
         assert result["last_progress_notified_at"] == pytest.approx(12345.0)
         assert result["task_uid"] == "task-6"
-        assert result["meta_data"] == {"chat_id": 300}
+        assert result["meta_data"] == {"chat_id": 300, "task_attempt": 1}
 
     @pytest.mark.asyncio
     async def test_remove_deletes_task(self, fake_redis: FakeRedis) -> None:

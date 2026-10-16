@@ -115,6 +115,20 @@ class MessageEvent:
     raw: object | None = None
 
 
+def media_source_message_id(event: MessageEvent) -> str | None:
+    """
+    Return the platform message id that actually carries ``event.file``.
+
+    Group reply-to-media borrows the replied message's file; normalizers then
+    record that message in ``source_message_id``. Transcripts are cached by
+    this id so a later reply to the same voice can reuse them.
+    """
+    if event.file is None:
+        return None
+    source = event.file.metadata.get("source_message_id")
+    return str(source if source is not None else event.message_id)
+
+
 @dataclass
 class CallbackEvent:
     """Normalized callback/inline-action from any platform."""

@@ -87,7 +87,7 @@ class TestServiceClient:
     def test_generate_trace_id_returns_string(self) -> None:
         tid = generate_trace_id()
         assert isinstance(tid, str)
-        assert len(tid) == 12
+        assert len(tid) == 36
 
     def test_admin_headers_with_trace_id(self) -> None:
         headers = _admin_headers(api_key="k1", trace_id="abc123")

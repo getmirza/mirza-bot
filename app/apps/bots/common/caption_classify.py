@@ -63,6 +63,35 @@ _DATE_RE = re.compile(
 _KIND_RE = re.compile(r'"kind"\s*:\s*"(instruction|metadata)"', re.IGNORECASE)
 
 
+# "Just write it out" requests on a voice (Case C, group_reply_chain.md). They
+# contain instruction verbs (بنویس/بده), so without this gate the heuristic
+# would send the transcript through an LLM instead of delivering it as-is.
+_POLITE = r"(?:لطفا|لطفاً|لطفن|please)"
+_TRANSCRIBE_REQUEST_RE = re.compile(
+    rf"^(?:{_POLITE}\s*)?"
+    r"(?:(?:اینو|این\s*(?:رو|را)|این|ویس(?:\s*(?:و|رو|را))?|صدا(?:\s*(?:رو|را))?)\s*)?"
+    r"(?:بنویس(?:ش)?|تایپ(?:ش)?\s*کن|پیاده(?:\s*اش|ش)?\s*کن|ترنسکرایب(?:ش)?\s*کن|"
+    r"به\s*متن\s*تبدیل(?:ش)?\s*کن|متن(?:ش)?(?:\s*(?:و|رو|را))?(?:\s*(?:بنویس|بده|کن))?|"
+    r"transcri(?:be|pt)(?:\s+(?:this|it))?)"
+    rf"(?:\s*{_POLITE})?$",
+    re.IGNORECASE,
+)
+
+
+def is_transcription_request(caption: str | None) -> bool:
+    """Return True when a caption only asks for the plain transcript."""
+    normalized = (
+        (caption or "")
+        .replace("‌", " ")
+        .replace("ي", "ی")
+        .replace("ك", "ک")
+        .strip()
+        .rstrip(".!،")
+        .strip()
+    )
+    return not normalized or bool(_TRANSCRIBE_REQUEST_RE.match(normalized))
+
+
 def _strip_urls(caption: str) -> str:
     """Remove http(s) URLs so query-string ``?`` is not treated as a question."""
     return _URL_RE.sub(" ", caption)
@@ -164,4 +193,5 @@ __all__ = [
     "CaptionClassification",
     "CaptionKind",
     "classify_attachment_caption",
+    "is_transcription_request",
 ]

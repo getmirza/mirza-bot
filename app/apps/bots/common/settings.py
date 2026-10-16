@@ -45,9 +45,7 @@ LANGUAGES: list[dict[str, str]] = [
 ]
 
 AVAILABLE_MODELS = [
-    "openai/gpt-5.6-sol",
-    "openai/gpt-5.6-terra",
-    "openai/gpt-5.6-luna",
+    "codex/gpt-6.1-sol",
     "google/gemini-3.5-flash",
     "google/gemini-2.5-pro-preview-05-06",
     "google/gemini-2.5-flash-lite",
@@ -57,7 +55,7 @@ AVAILABLE_MODELS = [
     "deepseek/deepseek-v4-flash",
 ]
 
-DEFAULT_MODEL = "openai/gpt-5.6-luna"
+DEFAULT_MODEL = "codex/gpt-6.1-sol"
 
 
 def is_allowed_model(model: str) -> bool:

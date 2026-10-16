@@ -2,9 +2,10 @@
 
 from typing import cast
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 from fastapi_mongo_base.core import app_factory
 
+from apps.ai import task_lifecycle  # ruff: ignore[F401]  registers task metrics
 from apps.ai.routes import router as ai_router
 from apps.ai.task_poller import start_task_poller
 from apps.ai.unanswered_watchdog import start_unanswered_watchdog
@@ -14,7 +15,9 @@ from apps.bots.common.purchase_notify import router as purchase_notify_router
 from apps.bots.common.referral_notify import router as referral_notify_router
 from apps.bots.common.release_notify import router as release_notify_router
 from apps.bots.runtime.handlers import BotHandler
+from utils.prom import CONTENT_TYPE, REGISTRY
 from utils.sentry_filters import install_http_402_filter
+from utils.tracing import install_tracing
 
 from . import config
 
@@ -29,6 +32,15 @@ app = app_factory.create_app(
         start_needs_assurance,
     ],
 )
+install_tracing(app)
+
+
+
+@app.get("/metrics", include_in_schema=False)
+async def metrics() -> Response:
+    """Prometheus scrape target; reachable on the Docker network only."""
+    return Response(REGISTRY.render(), media_type=CONTENT_TYPE)
+
 
 server_router = APIRouter()
 

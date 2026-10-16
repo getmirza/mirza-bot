@@ -7,17 +7,20 @@ Verified against live OpenAPI at https://getmirza.ir/api/ai/v1/openapi.json
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from typing import Any, Protocol
 
 import httpx
 
+from apps.ai import task_lifecycle
 from server.config import Settings
 from utils.clients.toolkit import (
     ToolkitTaskNotCompletedError,
     completed_result_or_raise,
     toolkit_client,
 )
+from utils.tracing import stamp_meta
 
 logger = logging.getLogger(__name__)
 
@@ -158,13 +161,13 @@ class OCRClient:
             "file_url": file_url,
             "user_id": user_id,
             "webhook_url": webhook_url,
-            "meta_data": meta_data or {},
+            "meta_data": stamp_meta(meta_data),
         }
         if workspace_id:
             payload["workspace_id"] = workspace_id
         if headers := _webhook_headers():
             payload["webhook_custom_headers"] = headers
-        async with toolkit_client() as c:
+        async with task_lifecycle.timed_submit("ocr"), toolkit_client() as c:
             resp = await c.post(
                 "/ocrs",
                 json=payload,
@@ -197,7 +200,7 @@ class TranscribeClient:
             "file_url": file_url,
             "user_id": user_id,
             "webhook_url": webhook_url,
-            "meta_data": meta_data or {},
+            "meta_data": stamp_meta(meta_data),
         }
         duration = (meta_data or {}).get("audio_duration_seconds")
         if isinstance(duration, int | float) and not isinstance(duration, bool):
@@ -206,7 +209,10 @@ class TranscribeClient:
             payload["workspace_id"] = workspace_id
         if headers := _webhook_headers():
             payload["webhook_custom_headers"] = headers
-        async with toolkit_client() as c:
+        async with (
+            task_lifecycle.timed_submit("transcribe"),
+            toolkit_client() as c,
+        ):
             resp = await c.post(
                 "/transcribes",
                 json=payload,
@@ -242,9 +248,12 @@ class YoutubeClient:
             payload["workspace_id"] = workspace_id
         if headers := _webhook_headers():
             payload["webhook_custom_headers"] = headers
-        if meta_data:
-            payload["meta_data"] = meta_data
-        async with toolkit_client() as c:
+        if stamped := stamp_meta(meta_data):
+            payload["meta_data"] = stamped
+        async with (
+            task_lifecycle.timed_submit("youtube"),
+            toolkit_client() as c,
+        ):
             resp = await c.post("/youtube", json=payload)
             resp.raise_for_status()
             return resp.json()
@@ -274,13 +283,16 @@ class WebpageClient:
             "url": url,
             "user_id": user_id,
             "webhook_url": webhook_url,
-            "meta_data": meta_data or {},
+            "meta_data": stamp_meta(meta_data),
         }
         if workspace_id:
             payload["workspace_id"] = workspace_id
         if headers := _webhook_headers():
             payload["webhook_custom_headers"] = headers
-        async with toolkit_client() as c:
+        async with (
+            task_lifecycle.timed_submit("webpage"),
+            toolkit_client() as c,
+        ):
             resp = await c.post("/webpages", json=payload)
             resp.raise_for_status()
             return resp.json()
@@ -378,10 +390,15 @@ class PrompticClient:
             payload["workspace_id"] = workspace_id
         if headers := _webhook_headers():
             payload["webhook_custom_headers"] = headers
-        if meta_data:
-            payload["meta_data"] = meta_data
+        if stamped := stamp_meta(meta_data):
+            payload["meta_data"] = stamped
 
-        async with toolkit_client() as c:
+        submit_scope = (
+            contextlib.nullcontext()
+            if blocking
+            else task_lifecycle.timed_submit("promptic")
+        )
+        async with submit_scope, toolkit_client() as c:
             resp = await _post_promptic_with_retry(
                 c,
                 prompt_name=prompt_name,

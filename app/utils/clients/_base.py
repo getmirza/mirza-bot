@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import uuid
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from typing import Protocol
@@ -18,6 +17,7 @@ from typing import Protocol
 import httpx
 
 from server.config import Settings
+from utils.tracing import get_trace_id, new_trace_id
 
 logger = logging.getLogger(__name__)
 
@@ -67,8 +67,8 @@ class HttpClient(Protocol):
 
 
 def generate_trace_id() -> str:
-    """Return a short unique trace ID for request tracing."""
-    return uuid.uuid4().hex[:12]
+    """Return the active trace ID, or a new UUID7 outside any request/event."""
+    return get_trace_id() or new_trace_id()
 
 
 def _admin_headers(

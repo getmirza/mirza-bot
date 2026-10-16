@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 
 from apps.ai.clients import (
     InsufficientCreditsError,
@@ -12,10 +13,13 @@ from apps.ai.clients import (
 from apps.bots.common import context, referrals, settings, team_invites
 from apps.bots.common import keyboards as kb
 from apps.bots.common.auth_gate import VerifiedUserStatus, resolve_verified_user
-from apps.bots.common.caption_classify import classify_attachment_caption
+from apps.bots.common.caption_classify import (
+    classify_attachment_caption,
+    is_transcription_request,
+)
 from apps.bots.common.delivery import deliver_md_result
 from apps.bots.common.document_parsers import SUPPORTED_EXTENSIONS
-from apps.bots.common.events import MessageEvent
+from apps.bots.common.events import FileRef, MessageEvent, media_source_message_id
 from apps.bots.common.feedback import is_feedback_text, notify_admin_of_feedback
 from apps.bots.common.files import handle_file_event
 from apps.bots.common.handler_context import (
@@ -342,8 +346,14 @@ async def _handle_inbound_file(
     locale: str,
     text_value: str,
     workspace_id: str | None = None,
+    prompt_context: str | None = None,
 ) -> None:
-    """Process an attached file (text extract or async OCR/transcribe)."""
+    """
+    Process an attached file (text extract or async OCR/transcribe).
+
+    ``prompt_context`` is earlier reply-chain text; it is prepended to a
+    question so the answer can use the conversation, not only the file.
+    """
     if event.file is None:
         return
     file_name = event.file.file_name or "file.bin"
@@ -364,12 +374,13 @@ async def _handle_inbound_file(
 
     try:
         classification = await classify_attachment_caption(
-            text_value,
+            _attachment_caption(text_value, ctx),
             user_id=usso_uid,
             workspace_id=workspace_id,
         )
-        user_prompt = (
-            classification.caption if classification.kind == "instruction" else None
+        user_prompt = _with_chain_context(
+            classification.caption if classification.kind == "instruction" else None,
+            prompt_context,
         )
         caption_metadata = (
             classification.caption
@@ -385,12 +396,16 @@ async def _handle_inbound_file(
                     role="user",
                     content=classification.caption,
                     user_id=usso_uid,
+                    reply_to_platform_message_id=(
+                        str(event.reply_to.message_id) if event.reply_to else None
+                    ),
                     content_type=event.content_type or "document",
                     workspace_id=workspace_id,
                     meta_data={
                         "caption_kind": classification.kind,
                         "file_name": file_name,
                         "platform_file_id": event.file.file_id,
+                        "media_message_id": media_source_message_id(event),
                     },
                 )
             except Exception:
@@ -448,6 +463,176 @@ async def _handle_inbound_file(
                 text("messages.file_processing_error", locale=locale),
                 reply_to=event.message_id,
             )
+
+
+def _with_chain_context(prompt: str | None, chain_context: str | None) -> str | None:
+    """Prefix a question with earlier reply-chain text when both exist."""
+    if not (prompt and chain_context):
+        return prompt
+    return f"[گفتگوی قبلی]\n{chain_context}\n\n{prompt}"
+
+
+def _attachment_caption(text_value: str, ctx: BotRuntimeContext) -> str:
+    """Caption without the bot mention; plain "write it" requests become empty."""
+    caption = strip_bot_mention(text_value, ctx.bot_username)
+    return "" if is_transcription_request(caption) else caption
+
+
+async def _answer_from_cached_transcript(
+    event: MessageEvent,
+    ctx: BotRuntimeContext,
+    *,
+    usso_uid: str,
+    locale: str,
+    text_value: str,
+    workspace_id: str | None = None,
+) -> bool:
+    """
+    Reuse an existing transcript for a replied-to voice (spec Case A).
+
+    Returns False when the voice was never transcribed, so the caller
+    transcribes it (Case B/C). Reuse avoids a second paid transcription.
+    """
+    media_id = media_source_message_id(event)
+    if (
+        event.file is None
+        or event.content_type not in context.TRANSCRIBABLE_CONTENT_TYPES
+        or media_id == str(event.message_id)
+    ):
+        return False
+    transcript = await context.get_cached_transcript(
+        event.platform,
+        event.chat_id,
+        str(media_id),
+        chat_type=event.chat_type,
+        user_id=usso_uid,
+        workspace_id=workspace_id,
+    )
+    if not transcript:
+        return False
+
+    caption = _attachment_caption(text_value, ctx)
+    classification = await classify_attachment_caption(
+        caption, user_id=usso_uid, workspace_id=workspace_id
+    )
+    prompt = classification.caption if classification.kind == "instruction" else None
+    result = transcript
+    if prompt:
+        try:
+            result = await context.extracted_content_completion(
+                transcript,
+                prompt,
+                sender_id=event.sender.id if event.sender else None,
+                user_id=usso_uid,
+                workspace_id=workspace_id or usso_uid,
+                audit_source="cached_transcript_prompt",
+                locale=locale,
+            )
+        except (InsufficientCreditsError, OpenRouterCreditsExhaustedError) as exc:
+            result = await context.message_for_credit_failure(
+                exc, renderer=ctx.renderer, chat_id=event.chat_id, locale=locale
+            )
+
+    delivery = await deliver_md_result(
+        ctx.renderer,
+        chat_id=event.chat_id,
+        message_id=event.message_id,
+        result=result,
+        content_type=event.content_type,
+        user_id=usso_uid,
+        workspace_id=workspace_id,
+        locale=locale,
+        include_actions=not prompt,
+    )
+    if delivery and delivery.message_id:
+        await context.store_artifact_message(
+            platform=event.platform,
+            platform_chat_id=str(event.chat_id),
+            platform_message_id=str(delivery.message_id),
+            reply_to_platform_message_id=str(event.message_id),
+            user_id=usso_uid,
+            workspace_id=workspace_id,
+            source_type=event.content_type,
+            artifact_content=transcript,
+            message_content=result if prompt else "",
+            base_name=delivery.base_name,
+            meta_data={
+                "media_message_id": str(media_id),
+                "user_prompt": prompt,
+                "transcript_reused": True,
+            },
+        )
+    return True
+
+
+async def _handle_attachment(
+    event: MessageEvent,
+    ctx: BotRuntimeContext,
+    *,
+    usso_uid: str,
+    locale: str,
+    text_value: str,
+    workspace_id: str | None,
+) -> None:
+    """Reuse a cached transcript when possible, else process the file."""
+    if await _answer_from_cached_transcript(
+        event,
+        ctx,
+        usso_uid=usso_uid,
+        locale=locale,
+        text_value=text_value,
+        workspace_id=workspace_id,
+    ):
+        return
+    await _handle_inbound_file(
+        event,
+        ctx,
+        usso_uid=usso_uid,
+        locale=locale,
+        text_value=text_value,
+        workspace_id=workspace_id,
+    )
+
+
+async def _transcribe_chain_media(
+    event: MessageEvent,
+    ctx: BotRuntimeContext,
+    media: context.ChainMedia,
+    *,
+    chain: context.ReplyChain,
+    usso_uid: str,
+    locale: str,
+    question: str,
+    workspace_id: str | None,
+) -> None:
+    """
+    Transcribe an earlier voice in the thread, then answer (spec Case B).
+
+    The voice is not the replied message, so it is downloaded by file id.
+    """
+    media_event = replace(
+        event,
+        content_type=media.content_type,
+        file=FileRef(
+            file_id=media.file_id,
+            file_name=media.file_name,
+            metadata={
+                "content_type": media.content_type,
+                "source_message_id": media.message_id,
+                "download_by_file_id": True,
+            },
+        ),
+    )
+    earlier = "\n".join(m["content"] for m in chain.messages[:-1])
+    await _handle_inbound_file(
+        media_event,
+        ctx,
+        usso_uid=usso_uid,
+        locale=locale,
+        text_value=question,
+        workspace_id=workspace_id,
+        prompt_context=earlier or None,
+    )
 
 
 async def _handle_chat_text(
@@ -518,6 +703,31 @@ async def _handle_chat_text(
                 )
         return
 
+    # Only group threads pass a prebuilt chain; private chats keep the
+    # completion's own reply-chain lookup.
+    prebuilt: dict[str, list[dict[str, str]]] = {}
+    if event.chat_type in context.GROUP_CHAT_TYPES and event.reply_to:
+        chain = await context.resolve_reply_chain(
+            event,
+            cleaned,
+            ctx.renderer,
+            user_id=usso_uid,
+            workspace_id=workspace_id or usso_uid,
+        )
+        if chain.untranscribed:
+            await _transcribe_chain_media(
+                event,
+                ctx,
+                chain.untranscribed[0],
+                chain=chain,
+                usso_uid=usso_uid,
+                locale=locale,
+                question=cleaned,
+                workspace_id=workspace_id,
+            )
+            return
+        prebuilt["messages"] = chain.messages
+
     try:
         response = await context.chat_completion(
             event,
@@ -526,6 +736,7 @@ async def _handle_chat_text(
             renderer=ctx.renderer,
             usso_uid=usso_uid,
             workspace_id=workspace_id,
+            **prebuilt,
         )
     except (InsufficientCreditsError, OpenRouterCreditsExhaustedError) as exc:
         response = await context.message_for_credit_failure(
@@ -662,7 +873,7 @@ async def handle_message_event(
             return
 
         if event.file:
-            await _handle_inbound_file(
+            await _handle_attachment(
                 event,
                 ctx,
                 usso_uid=usso_uid,

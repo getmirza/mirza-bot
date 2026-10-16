@@ -7,6 +7,7 @@ import re
 
 from fastapi import APIRouter, BackgroundTasks, Depends
 
+from apps.ai import task_lifecycle
 from apps.ai.schemas import TaskWebhookPayload
 from apps.bots.common import keyboards as kb
 from apps.bots.common.delivery import (
@@ -20,6 +21,7 @@ from apps.bots.common.delivery_types import DeliveryOutcome
 from apps.bots.common.renderer_registry import BotRenderer, get_renderer
 from server.config import Settings
 from utils.i18n import text
+from utils.tracing import adopt_trace_id
 from utils.webhook_auth import require_webhook_api_key
 
 router = APIRouter(
@@ -116,6 +118,7 @@ async def _resolve_delivery_meta(payload: TaskWebhookPayload) -> dict:
         return {}
 
     pending_meta = dict(pending.get("meta_data") or {})
+    adopt_trace_id(pending_meta.get("trace_id"))
     if not pending_meta:
         logger.error(
             "Webhook %s rejected: pending record has empty meta_data",
@@ -310,6 +313,7 @@ async def _maybe_deliver_auto_structure(
         promptic_uid,
     )
     await pending_tasks.remove(payload.uid)
+    task_lifecycle.mark_chained()
     return None
 
 
@@ -366,6 +370,7 @@ async def _store_completed_delivery(
         media_url=delivery.media_url,
         meta_data={
             "task_uid": meta.get("task_uid"),
+            "media_message_id": meta.get("media_message_id"),
             "caption_metadata": meta.get("caption_metadata"),
             "caption_kind": meta.get("caption_kind"),
             "user_prompt": meta.get("user_prompt"),
@@ -447,6 +452,8 @@ async def _deliver_completed_content(
             artifact_id=str(artifact_id) if artifact_id else None,
             free_fallback=payload.ran_on_free_fallback,
         )
+        if delivery:
+            task_lifecycle.mark_accepted()
         if delivery and user_id:
             await _store_completed_delivery(
                 meta=meta,
@@ -486,6 +493,8 @@ async def _deliver_completed_content(
             artifact_id=str(artifact_id) if artifact_id else None,
             free_fallback=payload.ran_on_free_fallback,
         )
+        if delivery:
+            task_lifecycle.mark_accepted()
         if delivery and user_id:
             await _store_completed_delivery(
                 meta=meta,
@@ -518,6 +527,8 @@ async def _deliver_completed_content(
         artifact_id=str(artifact_id) if artifact_id else None,
         free_fallback=payload.ran_on_free_fallback,
     )
+    if delivery:
+        task_lifecycle.mark_accepted()
     if delivery and user_id:
         await _store_completed_delivery(
             meta=meta,
@@ -584,10 +595,27 @@ async def _handle_non_completed_status(payload: TaskWebhookPayload) -> None:
     logger.warning("Task %s status=%s ignored", payload.uid, payload.task_status)
 
 
-async def _deliver_result(payload: TaskWebhookPayload, content_type: str) -> None:
+async def _deliver_result(
+    payload: TaskWebhookPayload, content_type: str, source: str = "webhook"
+) -> None:
+    """Deliver one task callback; ``source`` is ``webhook`` or ``poll``."""
+    async with task_lifecycle.delivery_scope(
+        payload.uid,
+        content_type,
+        source,
+        status=payload.task_status,
+        task_end_at=payload.task_end_at,
+    ):
+        await _deliver_result_inner(payload, content_type)
+
+
+async def _deliver_result_inner(
+    payload: TaskWebhookPayload, content_type: str
+) -> None:
     from apps.ai import pending_tasks
 
     if not await _claim_terminal_delivery_or_skip(payload):
+        task_lifecycle.mark_duplicate()
         return
 
     if payload.task_status == "error":
@@ -599,6 +627,7 @@ async def _deliver_result(payload: TaskWebhookPayload, content_type: str) -> Non
         return
 
     meta = await _resolve_delivery_meta(payload)
+    task_lifecycle.attach_meta(meta)
     # Provider payload metadata is intentionally ignored for routing. This
     # derived id is safe to add after resolving the trusted pending record and
     # lets the event stream correlate delivery with submission.
@@ -847,6 +876,7 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
     from apps.ai import pending_tasks
 
     meta = await _resolve_delivery_meta(payload)
+    task_lifecycle.attach_meta(meta)
 
     chat_id = _as_chat_id(meta.get("chat_id"))
     message_id = _as_message_id(meta.get("message_id"))
@@ -954,6 +984,7 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
                 error_text,
                 inline_keyboard=keyboard,
             )
+            task_lifecycle.mark_accepted()
         except Exception:
             logger.exception("Failed to notify task error for %s", payload.uid)
         if should_notify_admin:

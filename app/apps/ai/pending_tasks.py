@@ -17,6 +17,7 @@ import time
 
 from redis.asyncio import Redis
 
+from apps.ai import task_lifecycle
 from server.db import RedisNotConfiguredError, get_redis
 
 _KEY_PREFIX = "pending_task:"
@@ -60,6 +61,7 @@ async def add(
 ) -> None:
     """Register a new pending task."""
     redis = require_redis()
+    task_lifecycle.stamp_submission(meta_data)
     key = _key(task_uid)
     value: dict[str, str] = {
         "task_uid": task_uid,
@@ -75,6 +77,7 @@ async def add(
         pipe.sadd(_INDEX_KEY, task_uid)
         await pipe.execute()
     logging.debug("Pending task added: %s (%s)", task_uid, task_type)
+    await task_lifecycle.record_submission(task_uid, task_type, meta_data)
     try:
         from apps.bots.common.typing_keepalive import acquire_for_task
 

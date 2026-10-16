@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from typing import cast
 
 from apps.ai.clients import (
@@ -296,6 +297,293 @@ def _message_is_in_scope(
     return True
 
 
+GROUP_CHAT_TYPES = frozenset({"group", "supergroup"})
+TRANSCRIBABLE_CONTENT_TYPES = frozenset({"voice", "audio", "video"})
+# Guards against reply cycles and unbounded context in very long threads.
+MAX_REPLY_CHAIN_DEPTH = 30
+TRANSCRIPT_LABEL = "[متن پیاده‌شده‌ی فایل صوتی]"
+_VALID_ROLES = frozenset({"user", "assistant", "system"})
+
+
+@dataclass(frozen=True)
+class ChainMedia:
+    """An untranscribed voice/audio/video message found in a reply chain."""
+
+    message_id: str
+    file_id: str
+    content_type: str
+    file_name: str
+
+
+@dataclass
+class ReplyChain:
+    """Completion messages plus media the chain still needs transcribed."""
+
+    messages: list[dict[str, str]] = field(default_factory=list)
+    # Nearest-to-the-question first.
+    untranscribed: list[ChainMedia] = field(default_factory=list)
+
+
+@dataclass
+class _ChainNode:
+    role: str
+    content: str
+    reply_to: str | None
+    media: ChainMedia | None = None
+    transcript: str | None = None
+
+
+async def get_cached_transcript(
+    platform: str,
+    platform_chat_id: int | str,
+    media_message_id: int | str,
+    *,
+    chat_type: str,
+    user_id: str | None = None,
+    workspace_id: str | None = None,
+) -> str | None:
+    """
+    Return the stored transcript of a voice/audio message, if any.
+
+    Deliveries record ``meta_data.media_message_id`` (see media_flow and the
+    AI webhook). In groups the transcript is reusable by every member: the
+    audio is playable by all of them and the result was posted to the same
+    chat. Private chats keep the normal workspace scope.
+    """
+    candidates = (
+        await models.Message
+        .find({
+            "platform": platform,
+            "platform_chat_id": str(platform_chat_id),
+            "meta_data.media_message_id": str(media_message_id),
+            "artifact_id": {"$ne": None},
+        })
+        .sort("-created_at")
+        .to_list()
+    )
+    for stored in candidates:
+        if chat_type not in GROUP_CHAT_TYPES and not _message_is_in_scope(
+            stored, user_id=user_id, workspace_id=workspace_id
+        ):
+            continue
+        artifact = await models.Artifact.get(stored.artifact_id)
+        if artifact and artifact.content:
+            return artifact.content
+    return None
+
+
+def _with_transcript(content: str, transcript: str) -> str:
+    block = f"{TRANSCRIPT_LABEL}\n{transcript}"
+    return f"{content}\n\n{block}" if content else block
+
+
+async def _media_node(
+    event: MessageEvent,
+    message_id: str,
+    *,
+    role: str,
+    content: str,
+    reply_to: str | None,
+    file_id: str | None,
+    content_type: str,
+    file_name: str | None,
+    user_id: str | None,
+    workspace_id: str | None,
+) -> _ChainNode:
+    """Resolve a voice node to its cached transcript or mark it pending."""
+    transcript = await get_cached_transcript(
+        event.platform,
+        event.chat_id,
+        message_id,
+        chat_type=event.chat_type,
+        user_id=user_id,
+        workspace_id=workspace_id,
+    )
+    if transcript:
+        return _ChainNode(role, content, reply_to, transcript=transcript)
+    media = (
+        ChainMedia(
+            message_id=message_id,
+            file_id=file_id,
+            content_type=content_type,
+            file_name=file_name or "voice.ogg",
+        )
+        if file_id
+        else None
+    )
+    return _ChainNode(role, content, reply_to, media)
+
+
+async def _node_from_message_log(
+    event: MessageEvent,
+    message_id: str,
+    *,
+    user_id: str | None,
+    workspace_id: str | None,
+) -> _ChainNode | None:
+    """Rebuild a group message the bot saw but did not store in ``Message``."""
+    rows = (
+        await models.MessageLog
+        .find({
+            "platform": event.platform,
+            "chat_id": str(event.chat_id),
+            "message_id": message_id,
+        })
+        .sort("-created_at")
+        .limit(1)
+        .to_list()
+    )
+    if not rows:
+        return None
+    row = rows[0]
+    role = "assistant" if row.direction == "outbound" else "user"
+    if row.content_type in TRANSCRIBABLE_CONTENT_TYPES:
+        return await _media_node(
+            event,
+            message_id,
+            role=role,
+            content=row.content,
+            reply_to=row.reply_to_message_id,
+            file_id=row.file_id,
+            content_type=row.content_type,
+            file_name=row.file_name,
+            user_id=user_id,
+            workspace_id=workspace_id,
+        )
+    return _ChainNode(role, row.content, row.reply_to_message_id)
+
+
+async def _node_from_renderer(
+    event: MessageEvent, message_id: str, renderer: object | None
+) -> _ChainNode | None:
+    """Last resort: fetch the message text from the platform."""
+    if not (renderer and hasattr(renderer, "download_document")):
+        return None
+    download = cast(
+        Callable[..., Awaitable[bytes | None]],
+        renderer.download_document,
+    )
+    data = await download(event.chat_id, int(message_id))
+    if not data:
+        return None
+    try:
+        content = data.decode("utf-8")
+    except UnicodeDecodeError:
+        # Media bytes (e.g. an OGG voice) are not context text.
+        return None
+    if "\x00" in content:
+        return None
+    # The platform gives no parent id here, so the walk ends at this node.
+    return _ChainNode("user", content, None)
+
+
+async def _resolve_chain_node(
+    event: MessageEvent,
+    message_id: str,
+    *,
+    renderer: object | None,
+    user_id: str | None,
+    workspace_id: str | None,
+) -> _ChainNode | None:
+    is_group = event.chat_type in GROUP_CHAT_TYPES
+    stored = await get_message_by_platform_id(
+        event.platform, str(event.chat_id), message_id
+    )
+    if stored and _message_is_in_scope(
+        stored, user_id=user_id, workspace_id=workspace_id
+    ):
+        role = stored.role if stored.role in _VALID_ROLES else "user"
+        meta = getattr(stored, "meta_data", None) or {}
+        own_media = str(meta.get("media_message_id") or message_id) == message_id
+        if (
+            role == "user"
+            and getattr(stored, "content_type", "text") in TRANSCRIBABLE_CONTENT_TYPES
+            and own_media
+        ):
+            file_id = meta.get("platform_file_id")
+            file_name = meta.get("file_name")
+            return await _media_node(
+                event,
+                message_id,
+                role=role,
+                content=stored.content,
+                reply_to=stored.reply_to_platform_message_id,
+                file_id=file_id if isinstance(file_id, str) else None,
+                content_type=stored.content_type,
+                file_name=file_name if isinstance(file_name, str) else None,
+                user_id=user_id,
+                workspace_id=workspace_id,
+            )
+        content = await _message_content_with_artifact(
+            stored, user_id=user_id, workspace_id=workspace_id
+        )
+        return _ChainNode(role, content, stored.reply_to_platform_message_id)
+    if is_group:
+        # Out-of-scope or unknown: in a group, members may still see what was
+        # posted to the chat (MessageLog), never another workspace's artifact.
+        return await _node_from_message_log(
+            event, message_id, user_id=user_id, workspace_id=workspace_id
+        )
+    if stored:
+        return None
+    return await _node_from_renderer(event, message_id, renderer)
+
+
+async def resolve_reply_chain(
+    event: MessageEvent,
+    current_text: str,
+    renderer: object | None = None,
+    *,
+    user_id: str | None = None,
+    workspace_id: str | None = None,
+) -> ReplyChain:
+    """
+    Walk the reply chain, oldest message first, for a chat completion.
+
+    Groups also follow other members' messages through ``MessageLog`` and
+    resolve voice messages to cached transcripts; voices without one are
+    returned in ``untranscribed`` (docs/specs/group_reply_chain.md).
+    """
+    result = ReplyChain()
+    seen_ids: set[str] = set()
+    seen_contents: set[str] = set()
+    reply_id: str | None = str(event.reply_to.message_id) if event.reply_to else None
+
+    while reply_id and reply_id not in seen_ids:
+        if len(seen_ids) >= MAX_REPLY_CHAIN_DEPTH:
+            break
+        seen_ids.add(reply_id)
+        node = await _resolve_chain_node(
+            event,
+            reply_id,
+            renderer=renderer,
+            user_id=user_id,
+            workspace_id=workspace_id,
+        )
+        if node is None:
+            break
+        if node.media:
+            result.untranscribed.append(node.media)
+        content = node.content.strip()
+        # The bot's delivered transcript is usually met before its source
+        # voice; send the transcript once.
+        if node.transcript and not any(
+            node.transcript in seen for seen in seen_contents
+        ):
+            content = _with_transcript(content, node.transcript)
+        if content and content not in seen_contents:
+            seen_contents.add(content)
+            result.messages.append({"role": node.role, "content": content})
+        elif not content and not (node.media or node.transcript):
+            break
+        reply_id = str(node.reply_to) if node.reply_to else None
+
+    result.messages.reverse()
+    if current_text:
+        result.messages.append({"role": "user", "content": current_text})
+    return result
+
+
 async def build_reply_chain_messages(
     event: MessageEvent,
     current_text: str,
@@ -305,47 +593,14 @@ async def build_reply_chain_messages(
     workspace_id: str | None = None,
 ) -> list[dict[str, str]]:
     """Walk reply chain and build OpenAI-style messages for completions."""
-    chain: list[dict[str, str]] = []
-    reply_id: str | None = str(event.reply_to.message_id) if event.reply_to else None
-
-    while reply_id:
-        stored = await get_message_by_platform_id(
-            event.platform,
-            str(event.chat_id),
-            reply_id,
-        )
-        content = ""
-        if stored:
-            if not _message_is_in_scope(
-                stored, user_id=user_id, workspace_id=workspace_id
-            ):
-                break
-            content = await _message_content_with_artifact(
-                stored, user_id=user_id, workspace_id=workspace_id
-            )
-        elif renderer and hasattr(renderer, "download_document"):
-            download = cast(
-                Callable[..., Awaitable[bytes | None]],
-                renderer.download_document,
-            )
-            data = await download(event.chat_id, int(reply_id))
-            if data:
-                content = data.decode("utf-8", errors="replace")
-        if content:
-            valid_roles = {"user", "assistant", "system"}
-            role = stored.role if stored and stored.role in valid_roles else "user"
-            chain.append({"role": role, "content": content})
-            if stored:
-                reply_id = stored.reply_to_platform_message_id
-            else:
-                break
-        else:
-            break
-
-    chain.reverse()
-    if current_text:
-        chain.append({"role": "user", "content": current_text})
-    return chain
+    chain = await resolve_reply_chain(
+        event,
+        current_text,
+        renderer,
+        user_id=user_id,
+        workspace_id=workspace_id,
+    )
+    return chain.messages
 
 
 def should_respond_in_group(
@@ -382,15 +637,17 @@ async def chat_completion(
     renderer: object | None = None,
     usso_uid: str | None = None,
     workspace_id: str | None = None,
+    messages: list[dict[str, str]] | None = None,
 ) -> str:
     """Run stateless chat completion using reply-chain context."""
-    messages = await build_reply_chain_messages(
-        event,
-        user_text,
-        renderer=renderer,
-        user_id=usso_uid,
-        workspace_id=workspace_id or usso_uid,
-    )
+    if messages is None:
+        messages = await build_reply_chain_messages(
+            event,
+            user_text,
+            renderer=renderer,
+            user_id=usso_uid,
+            workspace_id=workspace_id or usso_uid,
+        )
     if not messages:
         messages = [{"role": "user", "content": user_text}]
     model = None

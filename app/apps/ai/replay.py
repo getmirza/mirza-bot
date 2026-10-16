@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
+from apps.ai import task_lifecycle
 from apps.bots.common.events import CallbackEvent, MessageEvent
 from apps.bots.common.handler_context import BotRuntimeContext
 from server.db import get_redis
@@ -204,6 +205,7 @@ async def replay_task(
         raise ReplayError("blog publish tasks have their own retry controls")
     meta.pop("task_uid", None)
     meta["retry_of"] = task_uid
+    task_lifecycle.stamp_submission(meta, replay=True)
 
     redis = get_redis()
     key = f"{_REPLAY_KEY_PREFIX}{task_uid}"

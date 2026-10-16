@@ -17,6 +17,8 @@ class TaskWebhookPayload(BaseModel):
     task_report: str | None = None
     task_progress: int | None = None
     error: str | None = None
+    # Toolkit task end time (ISO 8601); used to time poll recovery.
+    task_end_at: str | None = None
     provider_meta: dict | None = None
     # Grace-tier markers set by ai-toolkit when the task ran on the free engine.
     is_free_fallback: bool = False

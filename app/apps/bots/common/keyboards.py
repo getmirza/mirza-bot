@@ -120,18 +120,19 @@ def md_result_keyboard(
     """Build action buttons for OCR/transcribe results."""
     rows = [
         [
+            InlineButton(button("raw_transcript"), callback_data="action:raw_transcript"),
             InlineButton(button("summarize"), callback_data="action:summarize"),
-            InlineButton(button("format_notes"), callback_data="action:structure"),
         ],
         [
-            InlineButton(button("translate"), callback_data="action:translate"),
+            InlineButton(button("format_notes"), callback_data="action:structure"),
             InlineButton(button("cleanup"), callback_data="action:cleanup"),
         ],
         [
+            InlineButton(button("translate"), callback_data="action:translate"),
             InlineButton(button("minutes"), callback_data="action:minutes"),
-            InlineButton(button("quiz"), callback_data="action:quiz"),
         ],
         [
+            InlineButton(button("quiz"), callback_data="action:quiz"),
             InlineButton(
                 button("convert"), callback_data=f"convert:menu:{content_type}"
             ),
