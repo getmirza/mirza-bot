@@ -276,7 +276,11 @@ def webhook_url_for(route_name: str) -> str:
     from apps.ai.routes import router as ai_router
 
     path = ai_router.url_path_for(route_name)
-    return f"https://{Settings.root_url}{Settings.base_path}{path}"
+    # Source: 2026-10 toolkit logs, ConnectTimeout on the public callback left long
+    # transcriptions "processing" for up to an hour. The toolkit shares our Docker
+    # network, so it calls back directly when an internal origin is configured.
+    origin = Settings.internal_webhook_origin or f"https://{Settings.root_url}"
+    return f"{origin}{Settings.base_path}{path}"
 
 
 CONFIRM_TOKEN_RE = re.compile(r"confirm=([0-9A-Za-z_]+)")

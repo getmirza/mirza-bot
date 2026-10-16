@@ -648,6 +648,21 @@ class TestMediaFlow:
         assert "ocr" in url
 
     @pytest.mark.asyncio
+    async def test_webhook_url_for_uses_internal_origin_when_set(self) -> None:
+        with patch.object(
+            media_flow.Settings, "internal_webhook_origin", "http://bot:8000"
+        ):
+            url = media_flow.webhook_url_for("ocr_webhook")
+        assert url.startswith("http://bot:8000/api/bot/v1/")
+        assert "ocr" in url
+
+    @pytest.mark.asyncio
+    async def test_webhook_url_for_defaults_to_public_origin(self) -> None:
+        with patch.object(media_flow.Settings, "internal_webhook_origin", ""):
+            url = media_flow.webhook_url_for("ocr_webhook")
+        assert url.startswith(f"https://{media_flow.Settings.root_url}/")
+
+    @pytest.mark.asyncio
     async def test_submit_youtube_registers_pending(self) -> None:
         with (
             patch(
