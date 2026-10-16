@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from decimal import Decimal, InvalidOperation
+from typing import Literal
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
@@ -46,6 +47,51 @@ async def _claim(invitee_user_id: str) -> bool:
             f"{_CLAIM_PREFIX}{invitee_user_id}", "1", nx=True, ex=_CLAIM_TTL_SECONDS
         )
     )
+
+
+class GiftNoticePayload(BaseModel):
+    """What the shop sends once a user's gift has been granted."""
+
+    user_id: str
+    source: Literal["signup", "referral_invitee"]
+    coins: str
+    days: int
+
+
+@router.post("/gift-notice")
+async def gift_notice(payload: GiftNoticePayload) -> dict[str, str]:
+    """Tell a user in their own chat that they received a gift."""
+    bot_user = await models.BotUser.find_one({"usso_user_id": payload.user_id})
+    raw_chat = (
+        (bot_user.platform_user_id or bot_user.telegram_user_id) if bot_user else ""
+    )
+    renderer = get_renderer_for_platform(bot_user.platform) if bot_user else None
+    if bot_user is None or renderer is None or not raw_chat:
+        logger.warning(
+            "Gift %s for %s not announced: user=%s renderer=%s",
+            payload.source,
+            payload.user_id,
+            bot_user is not None,
+            renderer is not None,
+        )
+        return {"status": "skipped"}
+    if not await _claim(f"gift:{payload.source}:{payload.user_id}"):
+        return {"status": "duplicate"}
+
+    locale = bot_user.preferred_language or "fa"
+    try:
+        coins = format_quota(Decimal(payload.coins))
+    except (InvalidOperation, ValueError):
+        coins = payload.coins
+    days = str(payload.days)
+    if locale == "fa":
+        coins, days = coins.translate(_PERSIAN_DIGITS), days.translate(_PERSIAN_DIGITS)
+    chat_id = int(raw_chat) if str(raw_chat).isdecimal() else raw_chat
+    await renderer.send_text(
+        chat_id,
+        text(f"messages.gift_{payload.source}", locale=locale, coins=coins, days=days),
+    )
+    return {"status": "sent"}
 
 
 @router.post("/referral-reward")
