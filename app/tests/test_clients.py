@@ -9,7 +9,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
-from apps.accounts.clients import UssoAccountsClient, usso_accounts_client
+from apps.accounts.clients import (
+    RetryingUssoClient,
+    UssoAccountsClient,
+    usso_accounts_client,
+)
 from utils.clients.finance import SaasClient, ShopClient
 from utils.clients.toolkit import (
     ToolkitTaskNotCompletedError,
@@ -317,7 +321,7 @@ class TestUssoClient:
     @pytest.mark.asyncio
     async def test_usso_client_context_manager(self) -> None:
         with (
-            patch("apps.accounts.clients.OfficialAsyncUssoClient") as mock_official,
+            patch("apps.accounts.clients.RetryingUssoClient") as mock_official,
             patch("apps.accounts.clients.Settings") as mock_settings,
         ):
             mock_settings.usso_base_url = "https://usso.test"
@@ -326,6 +330,69 @@ class TestUssoClient:
 
             async with usso_accounts_client() as client:
                 assert isinstance(client, UssoAccountsClient)
+
+
+class TestRetryingUssoClient:
+    @staticmethod
+    def _client(statuses: list[object]) -> tuple[RetryingUssoClient, list[str]]:
+        calls: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(request.method)
+            outcome = statuses[len(calls) - 1]
+            if isinstance(outcome, Exception):
+                raise outcome
+            return httpx.Response(outcome, json={})
+
+        client = RetryingUssoClient(
+            api_key="k",
+            usso_base_url="http://usso.test",
+            transport=httpx.MockTransport(handler),
+        )
+        return client, calls
+
+    @pytest.mark.asyncio
+    async def test_get_retries_transient_502_then_succeeds(self) -> None:
+        client, calls = self._client([502, 502, 200])
+        with patch("apps.accounts.clients.asyncio.sleep", AsyncMock()):
+            resp = await client.get("/api/sso/v1/profiles/u1")
+        assert resp.status_code == 200
+        assert calls == ["GET", "GET", "GET"]
+
+    @pytest.mark.asyncio
+    async def test_get_returns_last_502_after_retries(self) -> None:
+        client, calls = self._client([502, 502, 502])
+        with patch("apps.accounts.clients.asyncio.sleep", AsyncMock()):
+            resp = await client.get("/api/sso/v1/profiles/u1")
+        assert resp.status_code == 502
+        assert len(calls) == 3
+
+    @pytest.mark.asyncio
+    async def test_post_is_not_retried_on_502(self) -> None:
+        client, calls = self._client([502, 200])
+        with patch("apps.accounts.clients.asyncio.sleep", AsyncMock()):
+            resp = await client.post("/api/sso/v1/workspaces", json={})
+        assert resp.status_code == 502
+        assert calls == ["POST"]
+
+    @pytest.mark.asyncio
+    async def test_post_retries_connect_error(self) -> None:
+        client, calls = self._client([httpx.ConnectError("boom"), 200])
+        with patch("apps.accounts.clients.asyncio.sleep", AsyncMock()):
+            resp = await client.post("/api/sso/v1/workspaces", json={})
+        assert resp.status_code == 200
+        assert calls == ["POST", "POST"]
+
+    @pytest.mark.asyncio
+    async def test_connect_error_raises_after_retries(self) -> None:
+        err = httpx.ConnectError("boom")
+        client, calls = self._client([err, err, err])
+        with (
+            patch("apps.accounts.clients.asyncio.sleep", AsyncMock()),
+            pytest.raises(httpx.ConnectError),
+        ):
+            await client.get("/api/sso/v1/profiles/u1")
+        assert len(calls) == 3
 
 
 class TestShopClient:

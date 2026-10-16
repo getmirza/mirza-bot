@@ -279,12 +279,8 @@ class TestSettings:
             phone_verified=True,
         )
         await user.save()
-        with patch(
-            "apps.bots.common.settings.usso_accounts_client",
-        ) as mock_ctx:
-            mock_client = AsyncMock()
-            mock_ctx.return_value.__aenter__.return_value = mock_client
-            updated = await settings.set_preferred_language("tg1", "en")
+        assert not hasattr(settings, "usso_accounts_client")
+        updated = await settings.set_preferred_language("tg1", "en")
         assert updated is not None
         assert updated.preferred_language == "en"
 
