@@ -143,6 +143,8 @@ messages:
   purchase_prompt: "Use the button below to complete payment:"
   purchase_charged: "✅ Payment received. <b>{coins}</b> {unit} added to your account."
   referral_reward: "🎉 Congratulations! Your friend joined Mirza and {coins} coins were added to your account as a gift."
+  gift_signup: "🎁 Welcome to Mirza! {coins} coins were added to your account as a gift, valid for {days} days."
+  gift_referral_invitee: "🎁 Thanks for joining via an invitation! {coins} coins were added to your account as a gift, valid for {days} days."
   inline_empty: "Please type your question."
   inline_need_auth: "To use inline mode, open the bot first and verify your phone number."
   inline_title: "AI Answer"
