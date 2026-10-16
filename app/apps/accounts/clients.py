@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -14,6 +15,46 @@ from apps.accounts.schemas import Profile
 from server.config import Settings
 
 logger = logging.getLogger(__name__)
+
+_USSO_MAX_RETRIES = 2
+_USSO_RETRY_STATUSES = frozenset({502, 503, 504})
+_USSO_IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "PUT", "DELETE", "OPTIONS"})
+
+
+class RetryingUssoClient(OfficialAsyncUssoClient):
+    """USSO client that rides out brief gateway 5xx and connection blips.
+
+    Connection failures are retried for every method (nothing was sent). 502/503/504
+    are retried only for idempotent methods so a half-applied POST is never repeated.
+    """
+
+    async def send(self, request: httpx.Request, **kwargs: object) -> httpx.Response:
+        """Send *request*, retrying transient failures with exponential backoff."""
+        idempotent = request.method in _USSO_IDEMPOTENT_METHODS
+        for attempt in range(_USSO_MAX_RETRIES + 1):
+            last = attempt == _USSO_MAX_RETRIES
+            try:
+                resp = await super().send(request, **kwargs)
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                if last:
+                    raise
+            else:
+                if last or not (
+                    idempotent and resp.status_code in _USSO_RETRY_STATUSES
+                ):
+                    return resp
+                await resp.aclose()
+            delay = 0.5 * (2**attempt)
+            logger.warning(
+                "usso retry %s %s attempt=%d/%d delay=%.1fs",
+                request.method,
+                request.url.path,
+                attempt + 1,
+                _USSO_MAX_RETRIES,
+                delay,
+            )
+            await asyncio.sleep(delay)
+        raise AssertionError("unreachable")  # pragma: no cover
 
 
 class UssoAccountsClient:
@@ -228,7 +269,7 @@ class UssoAccountsClient:
 @asynccontextmanager
 async def usso_accounts_client() -> AsyncGenerator[UssoAccountsClient]:
     """Yield a USSO accounts client authenticated with the configured API key."""
-    async with OfficialAsyncUssoClient(
+    async with RetryingUssoClient(
         api_key=Settings.usso_api_key,
         usso_base_url=Settings.usso_base_url,
         timeout=20,

@@ -279,12 +279,8 @@ class TestSettings:
             phone_verified=True,
         )
         await user.save()
-        with patch(
-            "apps.bots.common.settings.usso_accounts_client",
-        ) as mock_ctx:
-            mock_client = AsyncMock()
-            mock_ctx.return_value.__aenter__.return_value = mock_client
-            updated = await settings.set_preferred_language("tg1", "en")
+        assert not hasattr(settings, "usso_accounts_client")
+        updated = await settings.set_preferred_language("tg1", "en")
         assert updated is not None
         assert updated.preferred_language == "en"
 
@@ -650,6 +646,21 @@ class TestMediaFlow:
     async def test_webhook_url_for(self) -> None:
         url = media_flow.webhook_url_for("ocr_webhook")
         assert "ocr" in url
+
+    @pytest.mark.asyncio
+    async def test_webhook_url_for_uses_internal_origin_when_set(self) -> None:
+        with patch.object(
+            media_flow.Settings, "internal_webhook_origin", "http://bot:8000"
+        ):
+            url = media_flow.webhook_url_for("ocr_webhook")
+        assert url.startswith("http://bot:8000/api/bot/v1/")
+        assert "ocr" in url
+
+    @pytest.mark.asyncio
+    async def test_webhook_url_for_defaults_to_public_origin(self) -> None:
+        with patch.object(media_flow.Settings, "internal_webhook_origin", ""):
+            url = media_flow.webhook_url_for("ocr_webhook")
+        assert url.startswith(f"https://{media_flow.Settings.root_url}/")
 
     @pytest.mark.asyncio
     async def test_submit_youtube_registers_pending(self) -> None:

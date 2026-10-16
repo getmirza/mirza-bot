@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 
-from apps.accounts.clients import usso_accounts_client
 from apps.bots.common import models
 from apps.bots.common.onboarding import SUPPORTED_LOCALES, get_bot_user
 
@@ -15,7 +14,7 @@ async def set_preferred_language(
     platform_user_id: str,
     locale: str,
 ) -> models.BotUser | None:
-    """Persist language preference locally and sync to USSO profile."""
+    """Persist language preference locally (USSO profiles no longer store it)."""
     if locale not in SUPPORTED_LOCALES:
         locale = "fa"
 
@@ -25,16 +24,6 @@ async def set_preferred_language(
 
     bot_user.preferred_language = locale
     await bot_user.save()
-
-    if bot_user.usso_user_id:
-        try:
-            async with usso_accounts_client() as usso:
-                await usso.patch_profile(
-                    bot_user.usso_user_id,
-                    {"profile_data": {"engine_config": {"language": locale}}},
-                )
-        except Exception:
-            logger.exception("Failed to sync language preference to USSO")
 
     return bot_user
 
@@ -67,7 +56,7 @@ async def set_preferred_model(
     platform_user_id: str,
     model: str,
 ) -> models.BotUser | None:
-    """Persist model preference locally and sync to USSO profile."""
+    """Persist model preference locally (USSO profiles no longer store it)."""
     if not is_allowed_model(model):
         logger.warning("Rejected non-allowlisted model preference: %s", model)
         return None
@@ -78,16 +67,6 @@ async def set_preferred_model(
 
     bot_user.preferred_model = model
     await bot_user.save()
-
-    if bot_user.usso_user_id:
-        try:
-            async with usso_accounts_client() as usso:
-                await usso.patch_profile(
-                    bot_user.usso_user_id,
-                    {"profile_data": {"engine_config": {"model": model}}},
-                )
-        except Exception:
-            logger.exception("Failed to sync model preference to USSO")
 
     return bot_user
 

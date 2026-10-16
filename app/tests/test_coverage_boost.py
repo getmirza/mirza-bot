@@ -1144,18 +1144,10 @@ class TestSettingsCoverage:
 
         bot_user = MagicMock(usso_user_id="u", preferred_language="fa", preferred_model="")
         bot_user.save = AsyncMock()
-        usso = AsyncMock()
-        usso.patch_profile = AsyncMock()
-
-        from contextlib import asynccontextmanager
-
-        @asynccontextmanager
-        async def _usso():
-            yield usso
 
         with patch(
             "apps.bots.common.settings.get_bot_user", AsyncMock(return_value=bot_user)
-        ), patch("apps.bots.common.settings.usso_accounts_client", _usso):
+        ):
             await settings.set_preferred_language("9", "en")
             assert await settings.set_preferred_model("9", settings.DEFAULT_MODEL)
             assert await settings.get_user_locale("9") == "en"

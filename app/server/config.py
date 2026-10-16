@@ -26,6 +26,9 @@ class Settings(config.Settings):
 
     usso_base_url: str = os.getenv("USSO_BASE_URL", "https://sso.getmirza.ir")
     usso_namespace: str = os.getenv("USSO_NAMESPACE", "bot")
+    # Docker-network origin of this bot's API for AI Toolkit callbacks, e.g.
+    # http://mirza-bot-app-1:8000. Empty = use the public https://<root_url>.
+    internal_webhook_origin: str = os.getenv("INTERNAL_WEBHOOK_ORIGIN", "").rstrip("/")
 
     coverage_dir: Path = base_dir / "htmlcov"
     currency: str = "IRR"
