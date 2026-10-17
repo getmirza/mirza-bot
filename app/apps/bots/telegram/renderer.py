@@ -14,10 +14,12 @@ from pyrogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     InlineQueryResultArticle,
+    InputRichMessage,
     InputTextMessageContent,
     KeyboardButton,
     Message,
     ReplyKeyboardMarkup,
+    ReplyParameters,
 )
 
 from apps.bots.common.events import CallbackEvent, MessageEvent
@@ -144,6 +146,30 @@ class KurigramEventRenderer:
                 reply_to_message_id=int(reply_to) if reply_to else None,
                 reply_markup=reply_markup,
             )
+
+    async def send_rich_text(
+        self,
+        chat_id: int | str,
+        markdown: str,
+        reply_to: int | str | None = None,
+        inline_keyboard: InlineKeyboard | None = None,
+        *,
+        is_rtl: bool = False,
+    ) -> object | None:
+        """Send Markdown as a Telegram rich message (Bot API 10.1 sendRichMessage).
+
+        Raises on any failure so the caller can fall back to the HTML/file path.
+        """
+        return await self.client.send_rich_message(
+            _peer_id(chat_id),
+            InputRichMessage(markdown=markdown, is_rtl=is_rtl or None),
+            reply_parameters=(
+                ReplyParameters(message_id=int(reply_to)) if reply_to else None
+            ),
+            reply_markup=(
+                _inline_markup(inline_keyboard) if inline_keyboard is not None else None
+            ),
+        )
 
     async def send_text(
         self,
