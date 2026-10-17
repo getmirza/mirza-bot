@@ -92,6 +92,8 @@ async def log_outbound(
     chat_type: str | None = None,
 ) -> None:
     """Persist an outbound bot message. Never raises."""
+    from apps.ai.delivery_ledger import active_task_uid
+
     try:
         await MessageLog(
             direction="outbound",
@@ -109,6 +111,7 @@ async def log_outbound(
             content_type=content_type,
             file_name=file_name,
             file_id=file_id,
+            task_uid=active_task_uid(),
         ).save()
     except Exception:
         logger.exception("Failed to log outbound message for chat %s", chat_id)

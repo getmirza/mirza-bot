@@ -8,6 +8,7 @@ from fastapi_mongo_base.core import app_factory
 from apps.ai import task_lifecycle  # ruff: ignore[F401]  registers task metrics
 from apps.ai.routes import router as ai_router
 from apps.ai.task_poller import start_task_poller
+from apps.ai.delivery_ledger import start_delivery_recovery
 from apps.ai.unanswered_watchdog import start_unanswered_watchdog
 from apps.ai.user_needs_assurance import start_needs_assurance
 from apps.bots.bale.routes import router as bale_router
@@ -28,6 +29,7 @@ app = app_factory.create_app(
     init_functions=[
         _handler.setup,
         start_task_poller,
+        start_delivery_recovery,
         start_unanswered_watchdog,
         start_needs_assurance,
     ],

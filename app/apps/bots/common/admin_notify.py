@@ -55,14 +55,14 @@ async def notify_admin_with_user_message(
     context_text: str,
     platform: str | None = None,
     inline_keyboard: InlineKeyboard | None = None,
-) -> None:
+) -> bool:
     """
     Forward the user's message to admin, then send a short context caption.
 
     Never raises. If forward fails, appends a MessageLog preview into context.
     """
     if str(admin_id) == str(user_chat_id):
-        return
+        return False
 
     forwarded = None
     forward_ok = False
@@ -117,8 +117,10 @@ async def notify_admin_with_user_message(
             else renderer.send_text(admin_id, body, reply_to=reply_to)
         )
         await asyncio.wait_for(send, timeout=10)
+        return True
     except Exception:
         logger.exception("admin_notify: failed to send context to admin %s", admin_id)
+        return False
 
 
 async def notify_admin_new_signup(

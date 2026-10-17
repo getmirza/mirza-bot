@@ -58,24 +58,8 @@ async def get_content(
                 "Artifact content lookup failed for message %s", event.message_id
             )
 
-        file_ref = getattr(event, "file", None)
-        if file_ref and file_ref.file_id:
-            try:
-                downloaded = await ctx.renderer.download_attached_file(event)
-            except Exception:
-                logger.debug(
-                    "Attached-file download failed for message %s", event.message_id
-                )
-                downloaded = None
-            if downloaded:
-                data, name = downloaded
-                if not looks_like_binary_payload(data, name):
-                    return data.decode("utf-8", errors="replace")
+        # Callback display text and files are not an authorization boundary.
+        # A missing/foreign/expired artifact must never become fresh processing.
+        return ""
 
-        doc_bytes = await ctx.renderer.download_document(
-            event.chat_id, event.message_id
-        )
-        attached_name = event.file.file_name if event.file else ""
-        if doc_bytes and not looks_like_binary_payload(doc_bytes, attached_name):
-            return doc_bytes.decode("utf-8", errors="replace")
-    return event.message_text or ""
+    return ""

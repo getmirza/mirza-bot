@@ -670,7 +670,7 @@ async def _handle_chat_text(
     )
 
     if is_feedback_text(cleaned):
-        await _acknowledge_feedback(event, ctx, cleaned, locale)
+        await _acknowledge_feedback(event, ctx, cleaned, locale, user_id=usso_uid)
 
     if _is_long_paste_for_actions(cleaned):
         delivery = await deliver_md_result(
@@ -788,14 +788,34 @@ async def _handle_chat_text(
 
 
 async def _acknowledge_feedback(
-    event: MessageEvent, ctx: BotRuntimeContext, cleaned: str, locale: str
+    event: MessageEvent, ctx: BotRuntimeContext, cleaned: str, locale: str,
+    *, user_id: str = "",
 ) -> None:
-    """Alert admin and thank the user; AI completion continues afterwards."""
-    await notify_admin_of_feedback(ctx.renderer, event, cleaned)
+    """Acknowledge durable registration, separately track admin delivery."""
+    from apps.bots.common import feedback_cases
+    from apps.bots.common.keyboards import InlineButton, InlineKeyboard
+
+    linked = None
+    if event.reply_to:
+        linked = await context.get_artifact_by_platform_message(
+            event.platform, str(event.chat_id), str(event.reply_to.message_id),
+            user_id=user_id, workspace_id=None,
+        )
+    case = await feedback_cases.register(
+        platform=event.platform, bot_name=ctx.bot_name, chat_id=str(event.chat_id),
+        message_id=str(event.message_id), user_id=user_id,
+        platform_user_id=str(event.sender.id) if event.sender else "",
+        task_uid=(linked.meta_data or {}).get("task_uid") if linked else None,
+        kind="quality" if any(word in cleaned for word in ("کیفیت", "خلاصه", "لب مطلب")) else "unclassified",
+    )
+    notified = await notify_admin_of_feedback(ctx.renderer, event, cleaned)
+    await feedback_cases.collection().update_one({"case_id": case["case_id"]},
+        {"$set": {"admin_notified": bool(notified)}})
     try:
-        await ctx.renderer.send_text(
+        await ctx.renderer.send_inline_text(
             event.chat_id,
-            text("messages.feedback_received", locale=locale),
+            f"گزارشت ثبت شد. شناسهٔ پیگیری: {case['case_id']}",
+            InlineKeyboard(rows=[[InlineButton("وضعیت گزارش", callback_data=f"feedback:{case['case_id']}")]]),
             reply_to=event.message_id,
         )
     except Exception:

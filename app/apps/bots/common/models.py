@@ -129,6 +129,7 @@ class MessageLog(BaseEntity):
     content_type: str = "text"
     file_name: str | None = None
     file_id: str | None = None
+    task_uid: str | None = None
 
     class Settings:
         keep_nulls = False
@@ -142,4 +143,72 @@ class MessageLog(BaseEntity):
             IndexModel([("platform_user_id", ASCENDING), ("created_at", ASCENDING)]),
             IndexModel([("chat_id", ASCENDING), ("created_at", ASCENDING)]),
             IndexModel([("platform", ASCENDING), ("message_id", ASCENDING)]),
+        ]
+
+
+class TaskDelivery(BaseEntity):
+    """Durable trusted routing and delivery state, independent of Redis TTLs."""
+
+    task_uid: str
+    task_type: str
+    user_id: str
+    meta_data: dict = Field(default_factory=dict)
+    submitted_at: float = 0
+    processing_state: str = "accepted"
+    delivery_state: str = "pending"
+    attempts: int = 0
+    lease: str | None = None
+    lease_until: float = 0
+    retry_at: float = 0
+    message_ids: list[str] = Field(default_factory=list)
+    failure_type: str | None = None
+    recovery_started_at: float = 0
+
+    class Settings:
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel([("task_uid", ASCENDING)], unique=True),
+            IndexModel([("delivery_state", ASCENDING), ("retry_at", ASCENDING)]),
+        ]
+
+
+class FeedbackCase(BaseEntity):
+    """A privacy-minimal support case; source content stays in its own store."""
+
+    case_id: str
+    source_key: str
+    platform: str
+    bot_name: str
+    chat_id: str
+    message_id: str
+    user_id: str
+    platform_user_id: str
+    task_uid: str | None = None
+    kind: str = "unclassified"
+    status: str = "registered"
+    admin_notified: bool = False
+    notice_message_id: str | None = None
+    evidence: dict = Field(default_factory=dict)
+    resolution_claimed: bool = False
+
+    class Settings:
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel([("source_key", ASCENDING)], unique=True),
+            IndexModel([("case_id", ASCENDING)], unique=True),
+            IndexModel([("status", ASCENDING)]),
+        ]
+
+
+class ActionRequest(BaseEntity):
+    """Prevent a repeated callback from creating another billable task."""
+
+    action_key: str
+    state: str = "submitting"
+    task_uid: str | None = None
+
+    class Settings:
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel([("action_key", ASCENDING)], unique=True),
         ]

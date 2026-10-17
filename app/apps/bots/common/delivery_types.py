@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass
@@ -17,6 +17,7 @@ class DeliveryOutcome:
     toolkit_artifact_id: str | None = None
     # Topical name generated at delivery time when the source had none.
     base_name: str | None = None
+    message_ids: list[int | str] = field(default_factory=list)
 
     def __bool__(self) -> bool:
         """Return whether delivery produced a platform message id."""

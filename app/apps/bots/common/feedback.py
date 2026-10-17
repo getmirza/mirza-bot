@@ -86,7 +86,7 @@ async def notify_admin_of_feedback(
             f"platform: {platform}",
             f"text: {text_value[:500]}",
         ]
-        await notify_admin_with_user_message(
+        delivered = await notify_admin_with_user_message(
             renderer,
             admin_id=admin_id,
             user_chat_id=event.chat_id,
@@ -94,7 +94,7 @@ async def notify_admin_of_feedback(
             context_text="\n".join(lines),
             platform=platform,
         )
-        return True
+        return bool(delivered)
     except Exception:
         logger.exception("feedback: admin alert failed chat=%s", event.chat_id)
         return False

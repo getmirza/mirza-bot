@@ -60,8 +60,13 @@ async def add(
     meta_data: dict | None = None,
 ) -> None:
     """Register a new pending task."""
-    redis = require_redis()
     task_lifecycle.stamp_submission(meta_data)
+    from apps.ai import delivery_ledger
+
+    await delivery_ledger.register(task_uid, task_type, user_id, meta_data or {})
+    redis = get_redis()
+    if redis is None:
+        return
     key = _key(task_uid)
     value: dict[str, str] = {
         "task_uid": task_uid,
@@ -70,12 +75,15 @@ async def add(
         "meta_data": json.dumps(meta_data) if meta_data else "null",
         "submitted_at": str(time.time()),
     }
-    async with redis.pipeline(transaction=True) as pipe:
-        for field, field_value in value.items():
-            pipe.hset(key, key=field, value=field_value)
-        pipe.expire(key, _DEFAULT_TTL)
-        pipe.sadd(_INDEX_KEY, task_uid)
-        await pipe.execute()
+    try:
+        async with redis.pipeline(transaction=True) as pipe:
+            for field, field_value in value.items():
+                pipe.hset(key, key=field, value=field_value)
+            pipe.expire(key, _DEFAULT_TTL)
+            pipe.sadd(_INDEX_KEY, task_uid)
+            await pipe.execute()
+    except Exception:
+        logging.warning("Pending-task cache unavailable; durable record retained")
     logging.debug("Pending task added: %s (%s)", task_uid, task_type)
     await task_lifecycle.record_submission(task_uid, task_type, meta_data)
     try:
@@ -102,7 +110,14 @@ def _parse_task(data: dict) -> dict:
 
 async def get(task_uid: str) -> dict | None:
     """Fetch a single pending task, or ``None`` if expired / missing."""
-    redis = require_redis()
+    from apps.ai import delivery_ledger
+
+    durable = await delivery_ledger.get(task_uid)
+    if durable:
+        return durable
+    redis = get_redis()
+    if redis is None:
+        return None
     data = await redis.hgetall(_key(task_uid))
     if not data:
         return None
@@ -119,8 +134,9 @@ async def touch(task_uid: str) -> None:
     while -- only a task the poller can no longer confirm is alive
     ages out.
     """
-    redis = require_redis()
-    await redis.expire(_key(task_uid), _DEFAULT_TTL)
+    redis = get_redis()
+    if redis is not None:
+        await redis.expire(_key(task_uid), _DEFAULT_TTL)
 
 
 async def mark_progress_notified(task_uid: str, at: float) -> None:
@@ -165,7 +181,9 @@ async def claim_delivery(task_uid: str) -> bool:
 
 async def remove(task_uid: str) -> None:
     """Delete a task (e.g. after completion or timeout notification)."""
-    redis = require_redis()
+    redis = get_redis()
+    if redis is None:
+        return
     async with redis.pipeline(transaction=True) as pipe:
         pipe.delete(_key(task_uid))
         pipe.srem(_INDEX_KEY, task_uid)
@@ -184,10 +202,18 @@ async def remove(task_uid: str) -> None:
 
 async def all_pending() -> list[dict]:
     """Return every task that is still alive in Redis."""
-    redis = require_redis()
-    uids = await redis.smembers(_INDEX_KEY)
+    from apps.ai import delivery_ledger
+
+    durable = await delivery_ledger.pending()
+    redis = get_redis()
+    if redis is None:
+        return durable
+    try:
+        uids = await redis.smembers(_INDEX_KEY)
+    except Exception:
+        return durable
     if not uids:
-        return []
+        return durable
 
     tasks: list[dict] = []
     stale: list[str] = []
@@ -205,4 +231,10 @@ async def all_pending() -> list[dict]:
     if stale:
         await redis.srem(_INDEX_KEY, *stale)
 
-    return tasks
+    merged = {row["task_uid"]: row for row in tasks}
+    for uid in list(merged):
+        row = await delivery_ledger.get(uid)
+        if row and row["delivery_state"] != "pending":
+            merged.pop(uid)
+    merged.update({row["task_uid"]: row for row in durable})
+    return list(merged.values())

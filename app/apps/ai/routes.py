@@ -438,7 +438,7 @@ async def _deliver_completed_content(
     )
     target_id: int | str = response_message_id if response_message_id is not None else 0
     minutes_message_id = _as_message_id(meta.get("reply_to_message_id")) or target_id
-    if content_type == "promptic" and meta.get("action_name") == "minutes":
+    if meta.get("output_format") == "docx" and content_type == "promptic":
         delivery = await deliver_docx_first_result(
             renderer,
             chat_id=chat_id,
@@ -477,7 +477,7 @@ async def _deliver_completed_content(
     # When it's available, hand that back as the primary result instead of
     # Markdown -- re-deriving DOCX from the flattened Markdown later would
     # be strictly lower fidelity than the original.
-    if content_type == "document" and ocr_docx_url and ocr_is_long_document:
+    if meta.get("output_format") == "docx" and content_type == "document" and ocr_docx_url and ocr_is_long_document:
         source_message_id = _as_message_id(meta.get("reply_to_message_id")) or target_id
         delivery = await deliver_docx_first_result(
             renderer,
@@ -532,6 +532,9 @@ async def _deliver_completed_content(
         audio_button=wants_audio_button(content_type, meta.get("source_type")),
     )
     if delivery:
+        from apps.ai.delivery_ledger import note_receipt
+
+        await note_receipt(delivery.message_id)
         task_lifecycle.mark_accepted()
     if delivery and user_id:
         await _store_completed_delivery(
@@ -610,17 +613,43 @@ async def _deliver_result(
         status=payload.task_status,
         task_end_at=payload.task_end_at,
     ):
-        await _deliver_result_inner(payload, content_type)
+        from apps.ai import delivery_ledger, pending_tasks
+
+        if payload.task_status not in {"completed", "error"}:
+            await _handle_non_completed_status(payload)
+            return
+        record = await pending_tasks.get(payload.uid)
+        if not record:
+            logger.error("Delivery rejected: missing trusted task %s", payload.uid)
+            return
+        await delivery_ledger.register(
+            payload.uid, record.get("task_type", content_type),
+            str(record.get("user_id") or ""), record.get("meta_data") or {},
+        )
+        token = await delivery_ledger.claim(payload.uid)
+        if not token:
+            task_lifecycle.mark_duplicate()
+            return
+        with delivery_ledger.sending(payload.uid, token):
+            try:
+                await delivery_ledger.collection().update_one(
+                    {"task_uid": payload.uid}, {"$set": {"processing_state": payload.task_status}},
+                )
+                await _deliver_result_inner(payload, content_type)
+                current = await delivery_ledger.get(payload.uid)
+                if current and current.get("message_ids"):
+                    await delivery_ledger.finish(payload.uid, token)
+                else:
+                    await delivery_ledger.failed(payload.uid, token, RuntimeError("No confirmed final output"))
+            except Exception as exc:
+                await delivery_ledger.failed(payload.uid, token, exc)
+                logger.exception("Delivery attempt failed for %s", payload.uid)
 
 
 async def _deliver_result_inner(
     payload: TaskWebhookPayload, content_type: str
 ) -> None:
     from apps.ai import pending_tasks
-
-    if not await _claim_terminal_delivery_or_skip(payload):
-        task_lifecycle.mark_duplicate()
-        return
 
     if payload.task_status == "error":
         await _notify_task_error(payload)
@@ -974,11 +1003,14 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
     # which the admin delivers with the replay button.
     from apps.ai import recovery
 
-    recovery_text = (
-        await recovery.recover_failed_task(payload.uid, meta)
-        if should_notify_admin and chat_id and bot_name and renderer
-        else error_text
-    )
+    # Delivery retries must not create another billable provider task.
+    recovery_text = error_text
+    from apps.ai import delivery_ledger
+    from apps.bots.common import feedback_cases
+
+    durable = await delivery_ledger.get(payload.uid)
+    if durable:
+        await feedback_cases.for_task(durable)
     if recovery_text is not None:
         await _show_task_error(
             renderer,
@@ -1027,6 +1059,9 @@ async def _show_task_error(
             error_text,
             inline_keyboard=keyboard,
         )
+        from apps.ai.delivery_ledger import note_receipt
+
+        await note_receipt(message_id)
         task_lifecycle.mark_accepted()
     except Exception:
         logger.exception("Failed to notify task error for %s", payload.uid)

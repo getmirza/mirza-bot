@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from html import escape
 
 from apps.bots.common import keyboards as kb
 from apps.bots.common.delivery_types import DeliveryOutcome
@@ -261,14 +262,23 @@ async def _deliver_rich(
             inline_keyboard=keyboard,
             is_rtl=is_mostly_rtl(result),
         )
-    except Exception:
+    except Exception as exc:
+        from apps.ai.delivery_ledger import ambiguous
+
+        if ambiguous(exc):
+            raise
         logger.warning(
-            "Rich message send failed for chat %s; falling back to HTML/file",
+            "Rich message rejected for chat %s; falling back to chat text",
             chat_id,
             exc_info=True,
         )
         return None
     sent_id = getattr(sent, "id", None) or getattr(sent, "message_id", None)
+    if sent_id is None:
+        raise RuntimeError("Rich send returned no receipt")
+    from apps.ai.delivery_ledger import note_receipt
+
+    await note_receipt(sent_id)
 
     media_url: str | None = None
     media_file_id: str | None = None
@@ -292,8 +302,53 @@ async def _deliver_rich(
         media_file_id=media_file_id,
         current_format="md",
         toolkit_artifact_id=artifact_id,
-        base_name=None,
+        base_name=_result_name(content_type, user_id or "", file_name_hint, content=result),
+        message_ids=[sent_id],
     )
+
+
+def chat_chunks(value: str, limit: int = 3500) -> list[str]:
+    """Split by UTF-16 units, without breaking Unicode code points."""
+    chunks: list[str] = []
+    current: list[str] = []
+    units = 0
+    for char in value:
+        size = 2 if ord(char) > 0xFFFF else 1
+        if units + size > limit:
+            chunks.append("".join(current))
+            current, units = [], 0
+        current.append(char)
+        units += size
+    if current:
+        chunks.append("".join(current))
+    return chunks
+
+
+async def _deliver_chat_chunks(
+    renderer: BotRenderer, *, chat_id: int | str, message_id: int | str,
+    result: str, content_type: str, include_actions: bool,
+    processing_message_id: int | str | None, locale: str, audio_button: bool,
+) -> DeliveryOutcome:
+    """Keep every Telegram result readable in chat, including rich fallback."""
+    from apps.ai.delivery_ledger import note_receipt
+
+    chunks = chat_chunks(result)
+    ids: list[int | str] = []
+    keyboard = kb.md_result_keyboard(content_type, audio_button=audio_button) if include_actions else None
+    for index, chunk in enumerate(chunks):
+        # Renderers use HTML; escape plain text so source markup is never executed.
+        body = escape(chunk)
+        if index == len(chunks) - 1 and keyboard:
+            sent = await renderer.send_inline_text(chat_id, body, keyboard, reply_to=message_id)
+        else:
+            sent = await renderer.send_text(chat_id, body, reply_to=message_id)
+        sent_id = getattr(sent, "id", None) or getattr(sent, "message_id", None)
+        if sent_id is None:
+            raise RuntimeError("Chat send returned no receipt")
+        await note_receipt(sent_id)
+        ids.append(sent_id)
+    await _try_delete(renderer, chat_id, processing_message_id)
+    return DeliveryOutcome(message_id=ids[-1] if ids else None, message_ids=ids, current_format="text")
 
 
 async def deliver_result(
@@ -341,6 +396,15 @@ async def deliver_result(
         )
         if rich_outcome is not None:
             return rich_outcome
+    if getattr(renderer, "platform", None) == "telegram" and not force_docx:
+        outcome = await _deliver_chat_chunks(
+            renderer, chat_id=chat_id, message_id=message_id,
+            result=result + (_free_fallback_suffix(locale) if free_fallback else ""),
+            content_type=content_type, include_actions=include_actions,
+            processing_message_id=processing_message_id, locale=locale, audio_button=audio_button,
+        )
+        outcome.base_name = _result_name(content_type, user_id or "", file_name_hint, content=result)
+        return outcome
     render_markdown = getattr(type(renderer), "render_markdown", None)
     rendered_result = (
         render_markdown(result)
@@ -368,11 +432,7 @@ async def deliver_result(
     )
     generated_name: str | None = None
     if names_file and not file_name_hint:
-        from apps.bots.common.titles import suggest_result_title
-
-        generated_name = await suggest_result_title(
-            result, user_id=user_id, workspace_id=workspace_id
-        )
+        generated_name = _result_name(content_type, user_id or "", None, content=result)
         file_name_hint = generated_name
     if should_deliver_docx:
         # Bale does not provide a useful Markdown-reading experience, so its
