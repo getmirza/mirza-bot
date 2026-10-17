@@ -831,7 +831,15 @@ def _is_long_paste_for_actions(cleaned: str) -> bool:
     return len(text_value) >= 180 and len(lines) >= 6
 
 
-async def handle_message_event(
+async def handle_message_event(event: MessageEvent, ctx: BotRuntimeContext) -> None:
+    """Route one message with task-local topic context."""
+    from apps.bots.common.conversation import topic_scope
+
+    with topic_scope(event.chat_id, event.metadata.get("message_thread_id")):
+        await _handle_message_event(event, ctx)
+
+
+async def _handle_message_event(
     event: MessageEvent,
     ctx: BotRuntimeContext,
 ) -> None:

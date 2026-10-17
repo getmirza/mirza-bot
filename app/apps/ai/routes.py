@@ -353,7 +353,7 @@ async def _store_completed_delivery(
         from apps.bots.common.delivery import _strip_real_extension
 
         base_name = _strip_real_extension(base_name)
-    await store_artifact_message(
+    stored_message, stored_artifact = await store_artifact_message(
         platform=str(meta.get("platform") or "telegram"),
         platform_chat_id=str(chat_id),
         platform_message_id=str(delivered_message_id),
@@ -383,6 +383,19 @@ async def _store_completed_delivery(
             "media_file_id": delivery.media_file_id,
         },
     )
+    # All chunks address the same stored source, including replies to an early chunk.
+    from apps.bots.common.context import store_message
+
+    for chunk_id in delivery.message_ids:
+        if str(chunk_id) == str(delivered_message_id):
+            continue
+        await store_message(
+            platform=str(meta.get("platform") or "telegram"), platform_chat_id=str(chat_id),
+            platform_message_id=str(chunk_id), role="assistant", content="",
+            user_id=str(user_id), workspace_id=workspace_id, content_type=content_type,
+            artifact_id=str(stored_artifact.id),
+            reply_to_platform_message_id=stored_message.reply_to_platform_message_id,
+        )
     from apps.ai.insights import emit_job_event, prompt_title
 
     task_uid = str(meta.get("task_uid") or "")
@@ -630,7 +643,10 @@ async def _deliver_result(
         if not token:
             task_lifecycle.mark_duplicate()
             return
-        with delivery_ledger.sending(payload.uid, token):
+        from apps.bots.common.conversation import topic_scope
+
+        meta = record.get("meta_data") or {}
+        with delivery_ledger.sending(payload.uid, token), topic_scope(meta.get("chat_id"), meta.get("message_thread_id")):
             try:
                 await delivery_ledger.collection().update_one(
                     {"task_uid": payload.uid}, {"$set": {"processing_state": payload.task_status}},

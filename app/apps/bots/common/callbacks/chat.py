@@ -105,6 +105,18 @@ async def handle_action_callback(
             if action_name == "translate"
             else "auto"
         )
+        from apps.bots.common import action_requests
+
+        action_key = action_requests.key(
+            event.platform, ctx.bot_name, event.chat_id, event.message_id,
+            usso_uid, bot_user.telegram_workspace_id if bot_user else None, action_name,
+        )
+        if not await action_requests.claim(action_key):
+            await ctx.renderer.send_text(
+                event.chat_id, "این اقدام قبلاً ثبت شده و هنوز در حال پیگیری است.",
+                reply_to=event.message_id,
+            )
+            return True
         processing_msg = await ctx.renderer.send_text(
             event.chat_id,
             actions.processing_status_text(action_name, locale=ui_locale),
@@ -142,6 +154,7 @@ async def handle_action_callback(
         )
         meta = {
             **dict(event.metadata),
+            "action_key": action_key,
             "chat_id": event.chat_id,
             "message_id": processing_msg_id,
             "reply_to_message_id": event.message_id,
@@ -168,6 +181,8 @@ async def handle_action_callback(
                 ),
             )
             task_uid = str(result.get("uid") or result.get("id") or "")
+            if task_uid:
+                await action_requests.submitted(action_key, task_uid)
         except Exception:
             logger.exception("Promptic action %s submission failed", action_name)
             task_uid = ""

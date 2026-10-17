@@ -9,7 +9,7 @@ from apps.bots.common.models import FeedbackCase
 
 
 @pytest.fixture(autouse=True)
-async def clean_cases():
+async def clean_cases(db):
     await FeedbackCase.delete_all()
     yield
     await FeedbackCase.delete_all()

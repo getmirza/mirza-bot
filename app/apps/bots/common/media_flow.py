@@ -173,6 +173,7 @@ def toolkit_task_meta(
     return stamp_meta({
         **({"estimate_line": estimate_line} if estimate_line else {}),
         "platform": event.platform,
+        "message_thread_id": event.metadata.get("message_thread_id"),
         "source": "mirza-bot",
         "chat_id": event.chat_id,
         "message_id": response_message_id,

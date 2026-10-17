@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from apps.bots.common.conversation import thread_kwargs
+
 import inspect
 import logging
 from collections.abc import Callable
@@ -135,6 +137,7 @@ class KurigramEventRenderer:
                 parse_mode=ParseMode.HTML,
                 reply_to_message_id=int(reply_to) if reply_to else None,
                 reply_markup=reply_markup,
+                **thread_kwargs(chat_id),
             )
         except Exception as exc:
             if "parse" not in str(exc).lower() and "entities" not in str(exc).lower():
@@ -145,6 +148,7 @@ class KurigramEventRenderer:
                 text_value,
                 reply_to_message_id=int(reply_to) if reply_to else None,
                 reply_markup=reply_markup,
+                **thread_kwargs(chat_id),
             )
 
     async def send_rich_text(
@@ -169,6 +173,7 @@ class KurigramEventRenderer:
             reply_markup=(
                 _inline_markup(inline_keyboard) if inline_keyboard is not None else None
             ),
+            **thread_kwargs(chat_id),
         )
 
     async def send_text(

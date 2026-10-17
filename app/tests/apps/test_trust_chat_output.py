@@ -18,7 +18,7 @@ async def test_long_telegram_fallback_is_chat_text_without_llm_title_or_file():
     )
     body = "این نتیجه فارسی است و عدد ۱۲۳ دارد.\n" * 500
     with patch.object(delivery.Settings, "telegram_rich_enabled", False), patch(
-        "apps.bots.common.titles.suggest_result_title", AsyncMock()
+        "apps.bots.common.titles.suggest_result_title", AsyncMock(return_value="عنوان")
     ) as title:
         result = await delivery.deliver_result(renderer, chat_id=12, message_id=5,
             result=body, content_type="promptic", user_id="owner")

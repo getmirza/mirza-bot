@@ -11,7 +11,7 @@ from apps.bots.common.models import TaskDelivery
 
 
 @pytest.fixture(autouse=True)
-async def clean_delivery():
+async def clean_delivery(db):
     await TaskDelivery.delete_all()
     yield
     await TaskDelivery.delete_all()

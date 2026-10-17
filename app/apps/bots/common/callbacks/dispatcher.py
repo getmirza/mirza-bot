@@ -36,7 +36,15 @@ async def _lookup_user_id(
     return True, verified[0]
 
 
-async def handle_callback_event(
+async def handle_callback_event(event: CallbackEvent, ctx: BotRuntimeContext) -> None:
+    """Bind this callback's topic without changing shared renderer state."""
+    from apps.bots.common.conversation import topic_scope
+
+    with topic_scope(event.chat_id, event.metadata.get("message_thread_id")):
+        await _handle_callback_event(event, ctx)
+
+
+async def _handle_callback_event(
     event: CallbackEvent,
     ctx: BotRuntimeContext,
 ) -> None:
