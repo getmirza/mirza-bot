@@ -11,7 +11,88 @@ from apps.ai.user_needs_assurance import (
     is_failure_reply,
     is_satisfying_reply,
 )
-from apps.bots.common.models import MessageLog
+from apps.bots.common.models import BotUser, MessageLog
+
+
+async def _onboarded_user(chat_id: str, *, since: datetime | None = None) -> BotUser:
+    """A verified account whose onboarding finished at ``since`` (default: long ago)."""
+    user = BotUser(
+        user_id=f"usso-{chat_id}",
+        usso_user_id=f"usso-{chat_id}",
+        platform_user_id=chat_id,
+        telegram_user_id=chat_id,
+        phone_verified=True,
+        created_at=since or datetime(2020, 1, 1, tzinfo=UTC),
+    )
+    await user.save()
+    return user
+
+
+async def _link_request(chat_id: str, message_id: str, at: datetime) -> None:
+    await MessageLog(
+        direction="inbound",
+        platform="telegram",
+        chat_id=chat_id,
+        message_id=message_id,
+        created_at=at,
+        sender_is_bot=False,
+        content="https://www.instagram.com/reel/abc/",
+        content_type="text",
+    ).save()
+
+
+@pytest.mark.asyncio
+async def test_request_from_a_user_who_never_onboarded_is_not_a_failure(
+    db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apps.ai import pending_tasks
+
+    monkeypatch.setattr(pending_tasks, "all_pending", AsyncMock(return_value=[]))
+    when = datetime.now(UTC) + timedelta(days=3)
+    await _link_request("never-onboarded-chat", "p1", when)
+
+    buckets = await _classify_window(when - timedelta(hours=1))
+
+    assert [i["message_id"] for i in buckets["pre_onboarding"]] == ["p1"]
+    assert buckets["unmet_silence"] == []
+    assert buckets["unmet_stuck"] == []
+
+
+@pytest.mark.asyncio
+async def test_request_sent_before_the_account_existed_is_not_a_failure(
+    db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apps.ai import pending_tasks
+
+    monkeypatch.setattr(pending_tasks, "all_pending", AsyncMock(return_value=[]))
+    base = datetime.now(UTC) + timedelta(days=4)
+    await _onboarded_user("onboarded-midway-chat", since=base)
+    await _link_request("onboarded-midway-chat", "before", base - timedelta(minutes=5))
+    await _link_request("onboarded-midway-chat", "after", base + timedelta(minutes=5))
+
+    buckets = await _classify_window(base - timedelta(hours=1))
+
+    assert [i["message_id"] for i in buckets["pre_onboarding"]] == ["before"]
+    assert [i["message_id"] for i in buckets["unmet_silence"]] == ["after"]
+
+
+@pytest.mark.asyncio
+async def test_unverified_account_counts_as_not_onboarded(
+    db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apps.ai import pending_tasks
+
+    monkeypatch.setattr(pending_tasks, "all_pending", AsyncMock(return_value=[]))
+    when = datetime.now(UTC) + timedelta(days=5)
+    user = await _onboarded_user("unverified-chat")
+    user.phone_verified = False
+    await user.save()
+    await _link_request("unverified-chat", "u1", when)
+
+    buckets = await _classify_window(when - timedelta(hours=1))
+
+    assert [i["message_id"] for i in buckets["pre_onboarding"]] == ["u1"]
+    assert buckets["unmet_silence"] == []
 
 
 def test_content_request_detects_url_and_media() -> None:
@@ -118,6 +199,7 @@ async def test_classification_skips_bots_and_menu_but_accepts_short_reply(
         content_type="text",
     ).save()
 
+    await _onboarded_user("human-chat")
     buckets = await _classify_window(test_window - timedelta(hours=1))
 
     assert [item["message_id"] for item in buckets["met"]] == ["human-1"]
@@ -149,6 +231,7 @@ async def test_classification_counts_spam_and_active_users(
             content_type="text",
         ).save()
 
+    await _onboarded_user("real-chat")
     buckets = await _classify_window(when - timedelta(hours=1))
 
     assert [i["message_id"] for i in buckets["spam"]] == ["s1"]
