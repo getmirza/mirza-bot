@@ -1,8 +1,10 @@
-"""The "get audio" button: send the audio of a video, or of a video link, as a file.
+"""
+The "get audio" button: send the audio of a video or a video link as a file.
 
-Source: product request 2026-10-17. The result message of a video attachment or of a
-YouTube / X / Instagram link carries a button. A tap asks AI Toolkit for a messenger-sized
-mp3 (free, cached by task) and sends it back as a document in the same chat.
+Source: product request 2026-10-17. The result message of a video attachment or of
+a YouTube / X / Instagram link carries a button. A tap asks AI Toolkit for a
+messenger-sized mp3 (free, cached by task) and sends it back as a document in the
+same chat.
 """
 
 from __future__ import annotations
