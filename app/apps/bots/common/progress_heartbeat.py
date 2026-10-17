@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import suppress
 
 from apps.bots.common.handler_context import EventRenderer
+from apps.bots.common.pricing import with_estimate
 from server.config import Settings
 from utils.i18n import text
 
@@ -46,9 +47,12 @@ async def await_with_status_heartbeat[T](
     locale: str,
     status_key: str = "messages.receiving_file",
     timeout_key: str = "messages.receiving_file_timeout",
+    keep_line: str | None = None,
 ) -> T:
     """
     Await ``factory()`` while editing ``message_id`` every heartbeat interval.
+
+    ``keep_line`` (the upfront duration/cost estimate) stays under every status.
 
     Used for phases that happen *before* a Toolkit pending task exists
     (Telegram download, Media upload), when the task poller cannot yet send
@@ -72,7 +76,7 @@ async def await_with_status_heartbeat[T](
                     renderer,
                     chat_id,
                     message_id,
-                    text(timeout_key, locale=locale),
+                    with_estimate(text(timeout_key, locale=locale), keep_line),
                 )
                 break
 
@@ -86,7 +90,9 @@ async def await_with_status_heartbeat[T](
                 renderer,
                 chat_id,
                 message_id,
-                text(status_key, locale=locale, seconds=seconds),
+                with_estimate(
+                    text(status_key, locale=locale, seconds=seconds), keep_line
+                ),
             )
     except Exception:
         if not work.done():

@@ -166,7 +166,12 @@ def toolkit_task_meta(
     caption_metadata: str | None = None,
 ) -> dict:
     """Build trace metadata for AI Toolkit tasks."""
+    from apps.bots.common.pricing import processing_estimate_line
+
+    # Carried with the task so progress edits keep the first message's estimate.
+    estimate_line = processing_estimate_line(event.file, locale)
     return stamp_meta({
+        **({"estimate_line": estimate_line} if estimate_line else {}),
         "platform": event.platform,
         "source": "mirza-bot",
         "chat_id": event.chat_id,

@@ -115,7 +115,8 @@ async def list_notes(
         page = (total - 1) // PAGE_SIZE
     items = (
         await SavedNote.find(_scope(user_id, workspace_id))
-        .sort("-created_at")
+        # _id breaks created_at ties so paging is stable and newest-first.
+        .sort([("created_at", -1), ("_id", -1)])
         .skip(page * PAGE_SIZE)
         .limit(PAGE_SIZE)
         .to_list()

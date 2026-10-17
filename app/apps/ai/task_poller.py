@@ -134,14 +134,18 @@ async def _notify_progress(task: dict, now: float) -> None:
             elapsed_minutes = max(1, round((now - task["submitted_at"]) / 60))
             try:
                 from apps.bots.common.actions import processing_status_text
+                from apps.bots.common.pricing import with_estimate
 
                 await renderer.edit_message(
                     chat_id,
                     message_id,
-                    processing_status_text(
-                        meta.get("action_name"),
-                        locale=locale,
-                        minutes=elapsed_minutes,
+                    with_estimate(
+                        processing_status_text(
+                            meta.get("action_name"),
+                            locale=locale,
+                            minutes=elapsed_minutes,
+                        ),
+                        meta.get("estimate_line"),
                     ),
                 )
             except Exception:

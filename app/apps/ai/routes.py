@@ -1038,7 +1038,13 @@ async def _notify_task_progress(payload: TaskWebhookPayload) -> None:
             )
         )
         try:
-            await renderer.edit_message(chat_id, message_id, progress_text)
+            from apps.bots.common.pricing import with_estimate
+
+            await renderer.edit_message(
+                chat_id,
+                message_id,
+                with_estimate(progress_text, meta.get("estimate_line")),
+            )
         except Exception:
             logger.exception("Failed to notify task progress for %s", payload.uid)
     elif chat_id and bot_name:
