@@ -53,8 +53,9 @@ async def test_request_from_a_user_who_never_onboarded_is_not_a_failure(
     from apps.ai import pending_tasks
 
     monkeypatch.setattr(pending_tasks, "all_pending", AsyncMock(return_value=[]))
-    # Past dates keep these rows out of the other tests' (future) windows.
-    when = datetime.now(UTC) - timedelta(days=400)
+    # Past dates keep these rows out of the other tests' (future) windows; they must
+    # stay inside MessageLog's 30-day TTL or the mock database expires them on insert.
+    when = datetime.now(UTC) - timedelta(days=5)
     chat = "never-onboarded-chat"
     await _link_request(chat, "p1", when)
 
@@ -72,7 +73,7 @@ async def test_request_sent_before_the_account_existed_is_not_a_failure(
     from apps.ai import pending_tasks
 
     monkeypatch.setattr(pending_tasks, "all_pending", AsyncMock(return_value=[]))
-    base = datetime.now(UTC) - timedelta(days=300)
+    base = datetime.now(UTC) - timedelta(days=6)
     chat = "onboarded-midway-chat"
     await _onboarded_user(chat, since=base)
     await _link_request(chat, "before", base - timedelta(minutes=5))
@@ -91,7 +92,7 @@ async def test_unverified_account_counts_as_not_onboarded(
     from apps.ai import pending_tasks
 
     monkeypatch.setattr(pending_tasks, "all_pending", AsyncMock(return_value=[]))
-    when = datetime.now(UTC) - timedelta(days=200)
+    when = datetime.now(UTC) - timedelta(days=7)
     chat = "unverified-chat"
     user = await _onboarded_user(chat)
     user.phone_verified = False
