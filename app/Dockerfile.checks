@@ -1,0 +1,11 @@
+# Isolated checks for the same runtime dependencies as the deployed bot.
+ARG RUNTIME_IMAGE=mirza-mirza-bot:latest
+FROM ${RUNTIME_IMAGE}
+USER root
+RUN python -m pip install --no-cache-dir \
+    pytest pytest-asyncio pytest-cov pytest-httpx pytest-timeout \
+    mongomock-motor ruff mypy bandit
+WORKDIR /checks
+ENV REDIS_URI="" MONGO_URI="mongodb://127.0.0.1:27017/test_db" PYTHONDONTWRITEBYTECODE=1
+# No production env, sessions, network, or database is supplied to checks.
+CMD ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
