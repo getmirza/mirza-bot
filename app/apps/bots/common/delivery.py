@@ -8,6 +8,7 @@ import re
 from apps.bots.common import keyboards as kb
 from apps.bots.common.delivery_types import DeliveryOutcome
 from apps.bots.common.renderer_registry import BotRenderer
+from server.config import Settings
 from utils.clients.media import MediaClient
 from utils.i18n import text
 from utils.markdown_html import markdown_to_telegram_html
@@ -207,6 +208,94 @@ async def _try_delete(
         logger.debug("Failed to delete message %s in chat %s", msg_id, chat_id)
 
 
+def rich_eligible(renderer: object, result: str, *, free_fallback: bool = False) -> bool:
+    """True when this result may go out as a Telegram rich message.
+
+    The API limit is in UTF-8 bytes; Persian text is about two bytes per character,
+    so length is measured in bytes. The free-fallback notice is HTML, so those
+    results keep the HTML path.
+    """
+    return (
+        Settings.telegram_rich_enabled
+        and getattr(renderer, "platform", None) == "telegram"
+        and not free_fallback
+        and callable(getattr(renderer, "send_rich_text", None))
+        and 0 < len(result.encode("utf-8")) <= Settings.telegram_rich_max_bytes
+    )
+
+
+def is_mostly_rtl(value: str) -> bool:
+    """True when most letters are Arabic-script (Persian/Arabic) text."""
+    letters = [c for c in value if c.isalpha()]
+    if not letters:
+        return False
+    rtl = sum(1 for c in letters if "؀" <= c <= "ۿ" or "ݐ" <= c <= "ݿ")
+    return rtl * 2 > len(letters)
+
+
+async def _deliver_rich(
+    renderer: BotRenderer,
+    *,
+    chat_id: int | str,
+    message_id: int | str,
+    result: str,
+    content_type: str,
+    user_id: str | None,
+    workspace_id: str | None,
+    file_name_hint: str | None,
+    include_actions: bool,
+    processing_message_id: int | str | None,
+    artifact_id: str | None,
+) -> DeliveryOutcome | None:
+    """Send ``result`` as a rich message; None means "use the normal path"."""
+    keyboard = _result_keyboard(
+        kb.md_result_keyboard(content_type) if include_actions else None,
+        False,
+        "fa",
+    )
+    try:
+        sent = await renderer.send_rich_text(  # type: ignore[attr-defined]
+            chat_id,
+            result,
+            reply_to=message_id,
+            inline_keyboard=keyboard,
+            is_rtl=is_mostly_rtl(result),
+        )
+    except Exception:
+        logger.warning(
+            "Rich message send failed for chat %s; falling back to HTML/file",
+            chat_id,
+            exc_info=True,
+        )
+        return None
+    sent_id = getattr(sent, "id", None) or getattr(sent, "message_id", None)
+
+    media_url: str | None = None
+    media_file_id: str | None = None
+    if include_actions and user_id:
+        try:
+            base_name = _result_name(
+                content_type, user_id, file_name_hint, content=result
+            )
+            media_url, media_file_id = await MediaClient.upload_with_id(
+                result.encode("utf-8"),
+                _markdown_file_name(base_name),
+                user_id=user_id,
+                workspace_id=workspace_id,
+            )
+        except Exception:
+            logger.exception("Failed to upload MD copy of rich result for viewer")
+    await _try_delete(renderer, chat_id, processing_message_id)
+    return DeliveryOutcome(
+        message_id=sent_id,
+        media_url=media_url,
+        media_file_id=media_file_id,
+        current_format="md",
+        toolkit_artifact_id=artifact_id,
+        base_name=None,
+    )
+
+
 async def deliver_result(
     renderer: BotRenderer,
     *,
@@ -236,6 +325,22 @@ async def deliver_result(
     - processing_message_id is deleted after successful delivery.
     """
     result = strip_wrapping_separators(result)
+    if rich_eligible(renderer, result, free_fallback=free_fallback):
+        rich_outcome = await _deliver_rich(
+            renderer,
+            chat_id=chat_id,
+            message_id=message_id,
+            result=result,
+            content_type=content_type,
+            user_id=user_id,
+            workspace_id=workspace_id,
+            file_name_hint=file_name_hint,
+            include_actions=include_actions,
+            processing_message_id=processing_message_id,
+            artifact_id=artifact_id,
+        )
+        if rich_outcome is not None:
+            return rich_outcome
     render_markdown = getattr(type(renderer), "render_markdown", None)
     rendered_result = (
         render_markdown(result)

@@ -218,6 +218,34 @@ class LoggingRenderer:
         )
         return result
 
+    async def send_rich_text(
+        self,
+        chat_id: int | str,
+        markdown: str,
+        reply_to: int | str | None = None,
+        inline_keyboard: InlineKeyboard | None = None,
+        *,
+        is_rtl: bool = False,
+    ) -> object | None:
+        """Send a Telegram rich message and audit it (only on success)."""
+        result = await self._renderer.send_rich_text(
+            chat_id,
+            markdown,
+            reply_to=reply_to,
+            inline_keyboard=inline_keyboard,
+            is_rtl=is_rtl,
+        )
+        await log_outbound(
+            platform=self._platform,
+            bot_name=self._bot_name,
+            chat_id=chat_id,
+            content=markdown,
+            content_type="text",
+            message_id=sent_message_id(result, reply_to or chat_id),
+            reply_to_message_id=reply_to,
+        )
+        return result
+
     async def send_document(
         self,
         chat_id: int | str,
