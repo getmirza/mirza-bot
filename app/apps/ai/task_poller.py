@@ -326,11 +326,11 @@ async def _poll_once() -> None:
         logger.exception("Poller: failed to fetch pending tasks")
         return
 
+    now = time.time()
+    # Refresh even when nothing is pending, or the gauges keep the last non-zero snapshot.
+    task_lifecycle.observe_pending(tasks, now)
     if not tasks:
         return
-
-    now = time.time()
-    task_lifecycle.observe_pending(tasks, now)
 
     for task in tasks:
         await _poll_task(task, now)

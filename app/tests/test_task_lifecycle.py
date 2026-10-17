@@ -390,3 +390,18 @@ async def test_metrics_endpoint_serves_exposition() -> None:
     assert resp.headers["content-type"] == CONTENT_TYPE
     assert 'mirza_bot_task_terminal_total{task_type="ocr",outcome="delivered",source="webhook"} 1' in resp.text
     assert "x-trace-id" in resp.headers
+
+
+@pytest.mark.asyncio
+async def test_pending_gauges_reset_when_poller_sees_no_tasks() -> None:
+    """An empty poll must zero the gauges, not leave the last non-zero snapshot forever."""
+    now = time.time()
+    L.observe_pending([{"task_type": "transcribe", "submitted_at": now - 5}], now)
+    assert L.PENDING.value(task_type="transcribe") == 1
+    assert L.OLDEST_PENDING.value(task_type="transcribe") > 0
+
+    with patch("apps.ai.pending_tasks.all_pending", AsyncMock(return_value=[])):
+        await task_poller._poll_once()
+
+    assert L.PENDING.value(task_type="transcribe") == 0
+    assert L.OLDEST_PENDING.value(task_type="transcribe") == 0
