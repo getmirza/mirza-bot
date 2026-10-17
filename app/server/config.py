@@ -98,6 +98,9 @@ class Settings(config.Settings):
     file_download_max_attempts: int = int(
         os.getenv("FILE_DOWNLOAD_MAX_ATTEMPTS", "3")
     )
+    # Deliver جزوه instead of the transcript for long audio / YouTube. Off since
+    # 2026-10-17: users never received the original transcript. To be personalised.
+    auto_structure_enabled: bool = os.getenv("AUTO_STRUCTURE_ENABLED", "0") == "1"
     # Admin DM if a user request stays unanswered this long (pending or silence).
     unanswered_watchdog_seconds: int = int(
         os.getenv("UNANSWERED_WATCHDOG_SECONDS", "600")

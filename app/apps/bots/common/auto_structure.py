@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.config import Settings
+
 # Messenger voice/audio/video attachments.
 AUTO_STRUCTURE_VOICE_MIN_SECONDS = 600
 # YouTube links (separate, shorter threshold).
@@ -67,6 +69,8 @@ def should_auto_structure_voice(
     structured_notes: str = "",
 ) -> bool:
     """Return whether the first delivery should be structured notes (جزوه)."""
+    if not Settings.auto_structure_enabled:
+        return False
     threshold = _min_seconds_for_content_type(content_type)
     if threshold is None:
         return False

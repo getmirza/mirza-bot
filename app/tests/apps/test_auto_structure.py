@@ -16,6 +16,26 @@ from apps.bots.common.auto_structure import (
 )
 from apps.bots.common.delivery_types import DeliveryOutcome
 from apps.bots.common.events import FileRef, MessageEvent, Sender
+from server.config import Settings
+
+
+@pytest.fixture(autouse=True)
+def _auto_structure_on():
+    """The feature is off by default; these tests cover it when enabled."""
+    with patch.object(Settings, "auto_structure_enabled", True):
+        yield
+
+
+class TestDisabledByDefault:
+    @pytest.mark.parametrize("content_type", ["voice", "audio", "video", "youtube"])
+    def test_nothing_is_structured_when_off(self, content_type: str) -> None:
+        with patch.object(Settings, "auto_structure_enabled", False):
+            assert not should_auto_structure_voice(
+                content_type=content_type,
+                duration_seconds=7200,
+                user_prompt="",
+                structured_notes="notes from toolkit",
+            )
 
 
 class TestAutoStructureHelpers:
