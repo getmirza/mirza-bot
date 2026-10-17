@@ -146,6 +146,27 @@ class TestUssoClient:
         )
 
     @pytest.mark.asyncio
+    async def test_ensure_identifier_sends_messenger_username_meta_data(
+        self,
+    ) -> None:
+        official = AsyncMock()
+        official.post = AsyncMock(return_value=_mock_response(status_code=200))
+        client = UssoAccountsClient(official)
+
+        await client.ensure_identifier(
+            "user-1", "bale_id", "456", meta_data={"username": "ali"}
+        )
+
+        official.post.assert_awaited_once_with(
+            "/api/sso/v1/users/user-1/identifiers",
+            json={
+                "type": "bale_id",
+                "identifier": "456",
+                "meta_data": {"username": "ali"},
+            },
+        )
+
+    @pytest.mark.asyncio
     async def test_ensure_identifier_rejects_conflict_on_another_user(self) -> None:
         official = AsyncMock()
         conflict = _mock_response(status_code=409)

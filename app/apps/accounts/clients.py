@@ -124,11 +124,15 @@ class UssoAccountsClient:
         user_uid: str,
         identifier_type: str,
         identifier: str,
+        meta_data: dict | None = None,
     ) -> None:
         """Attach an additional identifier (e.g. phone) to a user."""
+        payload: dict = {"type": identifier_type, "identifier": identifier}
+        if meta_data is not None:
+            payload["meta_data"] = meta_data
         resp = await self._client.post(
             f"/api/sso/v1/users/{user_uid}/identifiers",
-            json={"type": identifier_type, "identifier": identifier},
+            json=payload,
         )
         resp.raise_for_status()
 
@@ -148,9 +152,14 @@ class UssoAccountsClient:
         user_uid: str,
         identifier_type: str,
         identifier: str,
+        meta_data: dict | None = None,
     ) -> None:
         """
         Attach an identifier, accepting an already-linked exact match only.
+
+        ``meta_data`` carries messenger profile data such as the username.
+        USSO also refreshes it on an already-linked identifier before
+        answering 409, so re-linking keeps the username current.
 
         The user-create endpoint accepts one primary identifier. Messenger and
         phone identities must therefore be reconciled through the dedicated
@@ -158,7 +167,9 @@ class UssoAccountsClient:
         belongs to this user with the same type and value.
         """
         try:
-            await self.link_identifier(user_uid, identifier_type, identifier)
+            await self.link_identifier(
+                user_uid, identifier_type, identifier, meta_data=meta_data
+            )
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code != 409:
                 raise
