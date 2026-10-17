@@ -1,7 +1,8 @@
-"""Drop expected HTTP 402 events so Sentry only records real failures."""
+"""Drop expected Sentry events (HTTP 402, shutdown cancellation) so only real failures are recorded."""
 
 from __future__ import annotations
 
+import asyncio
 import re
 import urllib.parse
 
@@ -100,6 +101,58 @@ def drop_http_402_event(event: Event, hint: Hint) -> Event | None:
     return event
 
 
+def _event_text(event: Event) -> str:
+    """All human-readable text of an event: message, log entry, exception and frame names."""
+    parts: list[str] = []
+    message = event.get("message")
+    if isinstance(message, str):
+        parts.append(message)
+    logentry = event.get("logentry")
+    if isinstance(logentry, dict):
+        for key in ("message", "formatted"):
+            if isinstance(logentry.get(key), str):
+                parts.append(logentry[key])
+    exception = event.get("exception")
+    values = exception.get("values") if isinstance(exception, dict) else None
+    for value in values or []:
+        if not isinstance(value, dict):
+            continue
+        parts.append(f"{value.get('type') or ''} {value.get('value') or ''}")
+        stacktrace = value.get("stacktrace")
+        frames = stacktrace.get("frames") if isinstance(stacktrace, dict) else None
+        parts.extend(
+            str(frame.get("function") or "")
+            for frame in frames or []
+            if isinstance(frame, dict)
+        )
+    return " ".join(parts)
+
+
+def event_is_lifespan_shutdown_cancel(event: Event, hint: Hint | None) -> bool:
+    """True for the CancelledError that uvicorn/starlette log while the app shuts down.
+
+    Both must hold: a CancelledError AND the ASGI lifespan context. A CancelledError in a
+    request handler, or a real error that merely mentions "lifespan", is kept.
+    """
+    cancelled = False
+    seen: set[int] = set()
+    exc = _exception_from_hint(hint)
+    while isinstance(exc, BaseException) and id(exc) not in seen:
+        seen.add(id(exc))
+        cancelled = cancelled or isinstance(exc, asyncio.CancelledError)
+        exc = exc.__cause__ or exc.__context__
+    text = _event_text(event)
+    cancelled = cancelled or "CancelledError" in text
+    return cancelled and "lifespan" in text.lower()
+
+
+def drop_lifespan_shutdown_event(event: Event, hint: Hint) -> Event | None:
+    """Sentry event processor: drop shutdown cancellation noise, keep everything else."""
+    if event_is_lifespan_shutdown_cancel(event, hint):
+        return None
+    return event
+
+
 def install_http_402_filter() -> bool:
     """Attach the 402 filter to the process-wide Sentry scope if active."""
     global _INSTALLED
@@ -114,5 +167,6 @@ def install_http_402_filter() -> bool:
         return False
     sentry_sdk.get_global_scope().add_event_processor(scrub_sensitive_request_data)
     sentry_sdk.get_global_scope().add_event_processor(drop_http_402_event)
+    sentry_sdk.get_global_scope().add_event_processor(drop_lifespan_shutdown_event)
     _INSTALLED = True
     return True
