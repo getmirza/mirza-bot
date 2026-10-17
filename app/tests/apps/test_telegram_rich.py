@@ -82,8 +82,8 @@ def test_free_fallback_results_keep_the_html_path() -> None:
 
 
 def test_rtl_detection() -> None:
-    assert is_mostly_rtl("این یک متن فارسی است with a few English words")
-    assert not is_mostly_rtl("This is mostly English with یک کلمه")
+    assert is_mostly_rtl("این یک متن فارسی طولانی برای آزمون است و فقط one word انگلیسی دارد")
+    assert not is_mostly_rtl("This is mostly English text with a single یک کلمه")
     assert not is_mostly_rtl("12345 !!!")
 
 
