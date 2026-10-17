@@ -63,7 +63,6 @@ class TestWhoGetsTheButton:
         ("content_type", "source_type"),
         [
             ("video", None),
-            ("youtube", None),
             ("url", "x_video"),
             ("url", "instagram_video"),
             ("voice", "x_video"),
@@ -83,15 +82,13 @@ class TestWhoGetsTheButton:
             ("url", None),
             ("url", "webpage"),
             ("promptic", None),
+            # YouTube blocks the server ("sign in to confirm you're not a bot"),
+            # so its audio cannot be fetched; no button that cannot work.
+            ("youtube", None),
         ],
     )
     def test_others_do_not(self, content_type: str, source_type: str | None) -> None:
         assert not audio_export.wants_audio_button(content_type, source_type)
-
-    def test_youtube_uses_the_youtube_task_type(self) -> None:
-        assert audio_export.toolkit_task_type("youtube") == "youtube"
-        assert audio_export.toolkit_task_type("video") == "transcribe"
-        assert audio_export.toolkit_task_type("url") == "transcribe"
 
 
 class TestKeyboard:
@@ -139,19 +136,18 @@ class TestCallback:
         assert args.args[:3] == (1, b"mp3", "a.mp3")
         assert args.kwargs["reply_to"] == 2
 
-    async def test_youtube_result_asks_for_the_youtube_task(self) -> None:
+    async def test_old_youtube_button_is_answered_without_a_request(self) -> None:
+        renderer = AsyncMock()
         verified, artifact = _patches(_artifact("youtube"))
         with (
             verified,
             artifact,
-            patch.object(
-                audio_export, "request_audio", AsyncMock(return_value={"url": "u"})
-            ) as request,
-            patch.object(audio_export, "fetch_audio", AsyncMock(return_value=b"x")),
+            patch.object(audio_export, "request_audio", AsyncMock()) as request,
         ):
-            await handle_audio_callback("audio:get", _event(), _ctx(AsyncMock()), "fa")
+            await handle_audio_callback("audio:get", _event(), _ctx(renderer), "fa")
 
-        assert request.await_args.args[0] == "youtube"
+        request.assert_not_awaited()
+        renderer.send_document.assert_not_awaited()
 
     async def test_social_link_result_is_accepted(self) -> None:
         verified, artifact = _patches(_artifact("url", source_kind="x_video"))
@@ -295,18 +291,66 @@ class TestToolkitCall:
         ):
             await audio_export.request_audio("transcribe", "t1", "u1")
 
-    async def test_fetch_failure_becomes_a_failure(self) -> None:
+    def _fetching(self, statuses: list[int | Exception]):
+        """Patch the HTTP client so GETs answer ``statuses`` in order."""
+        answers = iter(statuses)
+        calls: list[int] = []
+        real = httpx.AsyncClient
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(1)
+            answer = next(answers)
+            if isinstance(answer, Exception):
+                raise answer
+            return httpx.Response(answer, content=b"mp3")
+
+        def factory(**kwargs: object) -> httpx.AsyncClient:
+            return real(transport=httpx.MockTransport(handler), **kwargs)
+
+        return patch.object(audio_export.httpx, "AsyncClient", factory), calls
+
+    async def test_fetch_returns_the_bytes(self) -> None:
+        client, calls = self._fetching([200])
+        with client, patch.object(audio_export.asyncio, "sleep", AsyncMock()) as sleep:
+            assert await audio_export.fetch_audio("http://media/f/1") == b"mp3"
+
+        assert len(calls) == 1
+        sleep.assert_not_awaited()
+
+    async def test_fresh_upload_404_is_retried_until_readable(self) -> None:
+        client, calls = self._fetching([404, 404, 200])
+        with client, patch.object(audio_export.asyncio, "sleep", AsyncMock()) as sleep:
+            assert await audio_export.fetch_audio("http://media/f/1") == b"mp3"
+
+        assert len(calls) == 3
+        assert sleep.await_count == 2
+
+    async def test_dropped_connection_is_retried(self) -> None:
+        client, calls = self._fetching([httpx.ConnectError("reset"), 200])
+        with client, patch.object(audio_export.asyncio, "sleep", AsyncMock()):
+            assert await audio_export.fetch_audio("http://media/f/1") == b"mp3"
+
+        assert len(calls) == 2
+
+    async def test_permanent_404_gives_up_after_all_attempts(self) -> None:
+        attempts = audio_export.FETCH_ATTEMPTS
+        client, calls = self._fetching([404] * attempts)
         with (
-            patch.object(
-                httpx.AsyncClient, "get", AsyncMock(side_effect=httpx.ConnectError("x"))
-            ),
+            client,
+            patch.object(audio_export.asyncio, "sleep", AsyncMock()),
             pytest.raises(AudioExportError),
         ):
             await audio_export.fetch_audio("http://media/f/1")
 
-    async def test_fetch_returns_the_bytes(self) -> None:
-        response = httpx.Response(
-            200, content=b"mp3", request=httpx.Request("GET", "http://media/f/1")
-        )
-        with patch.object(httpx.AsyncClient, "get", AsyncMock(return_value=response)):
-            assert await audio_export.fetch_audio("http://media/f/1") == b"mp3"
+        assert len(calls) == attempts
+
+    async def test_server_error_is_not_retried(self) -> None:
+        client, calls = self._fetching([500, 200])
+        with (
+            client,
+            patch.object(audio_export.asyncio, "sleep", AsyncMock()),
+            pytest.raises(AudioExportError),
+        ):
+            await audio_export.fetch_audio("http://media/f/1")
+
+        assert len(calls) == 1

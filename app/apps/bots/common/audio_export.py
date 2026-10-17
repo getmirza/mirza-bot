@@ -2,13 +2,14 @@
 The "get audio" button: send the audio of a video or a video link as a file.
 
 Source: product request 2026-10-17. The result message of a video attachment or of
-a YouTube / X / Instagram link carries a button. A tap asks AI Toolkit for a
+an X / Instagram video link carries a button. A tap asks AI Toolkit for a
 messenger-sized mp3 (free, cached by task) and sends it back as a document in the
 same chat.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -27,8 +28,9 @@ logger = logging.getLogger(__name__)
 
 CALLBACK_DATA = "audio:get"
 VIDEO_CONTENT_TYPES = frozenset({"video"})
-YOUTUBE_CONTENT_TYPE = "youtube"
 SOCIAL_SOURCE_TYPES = frozenset({"x_video", "instagram_video"})
+FETCH_ATTEMPTS = 5
+FETCH_RETRY_SECONDS = 2.0
 DOWNLOAD_TIMEOUT_SECONDS = 180.0
 EXPORT_TIMEOUT_SECONDS = 600.0
 
@@ -43,17 +45,14 @@ class AudioExportError(RuntimeError):
 
 
 def wants_audio_button(content_type: str, source_type: str | None) -> bool:
-    """Return whether a result of this origin offers the audio button."""
-    return (
-        content_type in VIDEO_CONTENT_TYPES
-        or content_type == YOUTUBE_CONTENT_TYPE
-        or source_type in SOCIAL_SOURCE_TYPES
-    )
+    """
+    Return whether a result of this origin offers the audio button.
 
-
-def toolkit_task_type(content_type: str) -> str:
-    """Return the Toolkit task type that owns a result of ``content_type``."""
-    return "youtube" if content_type == YOUTUBE_CONTENT_TYPE else "transcribe"
+    YouTube is left out on purpose: the server is asked to sign in to confirm it is
+    not a bot (Cobalt ``error.api.youtube.login``, yt-dlp the same), so the audio
+    cannot be fetched. A button that cannot work is not shown.
+    """
+    return content_type in VIDEO_CONTENT_TYPES or source_type in SOCIAL_SOURCE_TYPES
 
 
 def _failure_key(status_code: int) -> str:
@@ -83,17 +82,32 @@ async def request_audio(task_type: str, task_uid: str, user_id: str) -> dict[str
 
 
 async def fetch_audio(url: str) -> bytes:
-    """Download the exported mp3 from Media."""
-    try:
-        async with httpx.AsyncClient(
-            timeout=DOWNLOAD_TIMEOUT_SECONDS, follow_redirects=True
-        ) as client:
-            response = await client.get(url)
-            response.raise_for_status()
-            return response.content
-    except httpx.HTTPError as exc:
-        logger.warning("audio download failed", exc_info=True)
-        raise AudioExportError("messages.audio_failed") from exc
+    """
+    Download the exported mp3 from Media.
+
+    Source: live check 2026-10-17. Media answered 404 for the first seconds after
+    an upload, so a 404 or a dropped connection is retried a few times.
+    """
+    last: httpx.HTTPError | None = None
+    async with httpx.AsyncClient(
+        timeout=DOWNLOAD_TIMEOUT_SECONDS, follow_redirects=True
+    ) as client:
+        for attempt in range(FETCH_ATTEMPTS):
+            if attempt:
+                await asyncio.sleep(FETCH_RETRY_SECONDS)
+            try:
+                response = await client.get(url)
+                response.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                last = exc
+                if exc.response.status_code != 404:
+                    break
+            except httpx.TransportError as exc:
+                last = exc
+            else:
+                return response.content
+    logger.warning("audio download failed", exc_info=last)
+    raise AudioExportError("messages.audio_failed") from last
 
 
 async def handle_audio_callback(
@@ -135,8 +149,7 @@ async def handle_audio_callback(
         reply_to=event.message_id,
     )
     try:
-        task_type = toolkit_task_type(content_type)
-        export = await request_audio(task_type, task_uid, usso_uid)
+        export = await request_audio("transcribe", task_uid, usso_uid)
         audio = await fetch_audio(str(export["url"]))
     except AudioExportError as exc:
         await ctx.renderer.send_text(
