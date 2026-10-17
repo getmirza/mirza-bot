@@ -259,6 +259,55 @@ def _feedback_item(row: Any, content: str) -> dict[str, Any]:
     }
 
 
+def _as_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+async def _onboarded_at(chat_ids: set[str]) -> dict[str, datetime]:
+    """Map platform user id -> when the user finished onboarding (verified account)."""
+    from apps.bots.common.models import BotUser
+
+    if not chat_ids:
+        return {}
+    ids = list(chat_ids)
+    users = await BotUser.find(
+        {
+            "phone_verified": True,
+            "$or": [
+                {"platform_user_id": {"$in": ids}},
+                {"telegram_user_id": {"$in": ids}},
+            ],
+        }
+    ).to_list()
+    result: dict[str, datetime] = {}
+    for user in users:
+        for key in (user.platform_user_id, user.telegram_user_id):
+            if not key or user.created_at is None:
+                continue
+            created = _as_utc(user.created_at)
+            if key not in result or created < result[key]:
+                result[key] = created
+    return result
+
+
+def _is_pre_onboarding(row: Any, onboarded_at: dict[str, datetime]) -> bool:
+    """True for a request sent before the user could be served (not a bot failure).
+
+    Before the phone number is shared the bot can only ask for it, so a link or
+    file sent then is expected to get no answer. That covers users who never
+    finished onboarding and requests sent before the account existed.
+    """
+    started = onboarded_at.get(str(row.chat_id))
+    if started is None or row.created_at is None:
+        return started is None
+    return _as_utc(row.created_at) < started
+
+
+async def is_pre_onboarding_request(row: Any) -> bool:
+    """Single-row form of the check, for the unanswered watchdog."""
+    return _is_pre_onboarding(row, await _onboarded_at({str(row.chat_id)}))
+
+
 async def _classify_window(since: datetime) -> dict[str, list[dict[str, Any]]]:
     """Return buckets: met, unmet_*, plus feedback (overlaps the others)."""
     from apps.ai import pending_tasks
@@ -271,6 +320,9 @@ async def _classify_window(since: datetime) -> dict[str, list[dict[str, Any]]]:
             "chat_type": {"$in": ["private", "Private", None]},
         }
     ).to_list()
+    onboarded_at = await _onboarded_at(
+        {str(row.chat_id) for row in inbound if row.sender_is_bot is False}
+    )
 
     pending_by_reply: dict[str, dict] = {}
     try:
@@ -289,6 +341,8 @@ async def _classify_window(since: datetime) -> dict[str, list[dict[str, Any]]]:
         "unmet_silence": [],
         "feedback": [],
         "spam": [],
+        # requests sent before onboarding finished: expected silence, not a failure
+        "pre_onboarding": [],
         # one chat_id per human inbound message; len = total, set = active users
         "inbound_chats": [],
     }
@@ -313,6 +367,9 @@ async def _classify_window(since: datetime) -> dict[str, list[dict[str, Any]]]:
             continue
         mid = str(row.message_id or "")
         if not mid:
+            continue
+        if _is_pre_onboarding(row, onboarded_at):
+            buckets["pre_onboarding"].append(_feedback_item(row, content))
             continue
 
         outs = await MessageLog.find(
@@ -519,6 +576,7 @@ async def run_needs_digest_once() -> dict[str, int]:
         f"📩 کل پیام‌های دریافتی: {counts['inbound_total']} پیام "
         f"(شامل {counts['spam']} اسپم)",
         f"🚫 هرزنامه / اسپم: {counts['spam']}",
+        f"🚪 قبل از ثبت‌نام (خطا حساب نمی‌شود): {counts.get('pre_onboarding', 0)}",
         "",
         "🎯 درخواست‌های محتوایی (بدون اسپم)",
         f"درخواست‌های محتوایی: {total_content}",

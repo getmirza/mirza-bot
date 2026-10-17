@@ -342,6 +342,16 @@ async def _handle_unanswered_row(
     if mid in pending_reply_ids:
         return
 
+    # Before onboarding the bot can only ask for the phone number; a link or file
+    # sent then is expected to go unanswered and is not an alert-worthy failure.
+    try:
+        from apps.ai.user_needs_assurance import is_pre_onboarding_request
+
+        if await is_pre_onboarding_request(row):
+            return
+    except Exception:
+        logger.exception("Watchdog: onboarding check failed; treating as a normal request")
+
     try:
         from apps.bots.common.models import MessageLog
 

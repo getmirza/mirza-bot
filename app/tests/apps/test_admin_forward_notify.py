@@ -186,6 +186,10 @@ async def test_message_log_silence_skips_bot_senders_and_immediate_commands(
 
     notify = AsyncMock()
     monkeypatch.setattr(
+        "apps.ai.user_needs_assurance.is_pre_onboarding_request",
+        AsyncMock(return_value=False),
+    )
+    monkeypatch.setattr(
         "apps.bots.common.models.MessageLog.find", lambda query: Query(query)
     )
     monkeypatch.setattr(

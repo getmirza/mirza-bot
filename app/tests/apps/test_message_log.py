@@ -123,3 +123,42 @@ async def test_wrap_logging_renderer_is_idempotent() -> None:
     twice = wrap_logging_renderer(once, platform="telegram", bot_name="b")
     assert once is twice
     assert isinstance(once, LoggingRenderer)
+
+
+@pytest.mark.asyncio
+async def test_contact_request_prompt_is_audited(db: None) -> None:
+    """The phone-number prompt bypassed the proxy and never reached the log."""
+    inner = MagicMock()
+    inner.send_contact_request = AsyncMock(return_value=None)
+    proxy = LoggingRenderer(inner, platform="telegram", bot_name="mirza_bot")
+
+    await proxy.send_contact_request(
+        "contact-prompt-chat", "برای ادامه شماره را بفرستید", reply_to=11
+    )
+
+    inner.send_contact_request.assert_awaited_once_with(
+        "contact-prompt-chat", "برای ادامه شماره را بفرستید", reply_to=11
+    )
+    stored = await MessageLog.find_one(
+        {"direction": "outbound", "chat_id": "contact-prompt-chat"}
+    )
+    assert stored is not None
+    assert stored.content == "برای ادامه شماره را بفرستید"
+    assert stored.reply_to_message_id == "11"
+
+
+@pytest.mark.asyncio
+async def test_failed_contact_request_is_not_logged(db: None) -> None:
+    inner = MagicMock()
+    inner.send_contact_request = AsyncMock(side_effect=RuntimeError("blocked"))
+    proxy = LoggingRenderer(inner, platform="telegram", bot_name="mirza_bot")
+
+    with pytest.raises(RuntimeError):
+        await proxy.send_contact_request("contact-fail-chat", "x", reply_to=1)
+
+    assert (
+        await MessageLog.find_one(
+            {"direction": "outbound", "chat_id": "contact-fail-chat"}
+        )
+        is None
+    )

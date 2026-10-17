@@ -218,6 +218,31 @@ class LoggingRenderer:
         )
         return result
 
+    async def send_contact_request(
+        self,
+        chat_id: int | str,
+        text_value: str,
+        reply_to: int | str | None = None,
+    ) -> None:
+        """Ask for the phone number and audit the prompt (only on success).
+
+        The inner renderer sends this through its own ``send_text``, bypassing this
+        proxy, so without this method the prompt never reached the message log and
+        users still in onboarding looked unanswered.
+        """
+        await self._renderer.send_contact_request(
+            chat_id, text_value, reply_to=reply_to
+        )
+        await log_outbound(
+            platform=self._platform,
+            bot_name=self._bot_name,
+            chat_id=chat_id,
+            content=text_value,
+            content_type="text",
+            message_id=reply_to or chat_id,
+            reply_to_message_id=reply_to,
+        )
+
     async def send_rich_text(
         self,
         chat_id: int | str,
