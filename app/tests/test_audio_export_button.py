@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from apps.bots.common import audio_export, keyboards
-from apps.bots.common.audio_export import AudioExportFailed, handle_audio_callback
+from apps.bots.common.audio_export import AudioExportError, handle_audio_callback
 from apps.bots.common.events import CallbackEvent, Sender
 from apps.bots.common.handler_context import BotRuntimeContext, PlatformCapabilities
 
@@ -198,7 +198,7 @@ class TestCallback:
             verified,
             artifact,
             patch.object(
-                audio_export, "request_audio", AsyncMock(side_effect=AudioExportFailed(key))
+                audio_export, "request_audio", AsyncMock(side_effect=AudioExportError(key))
             ),
         ):
             await handle_audio_callback("audio:get", _event(), _ctx(renderer), "fa")
@@ -229,7 +229,7 @@ class TestToolkitCall:
 
         with (
             patch.object(audio_export, "toolkit_client", return_value=context),
-            pytest.raises(AudioExportFailed) as error,
+            pytest.raises(AudioExportError) as error,
         ):
             await audio_export.request_audio("transcribe", "t1", "u1")
 
@@ -267,7 +267,7 @@ class TestToolkitCall:
 
         with (
             patch.object(audio_export, "toolkit_client", return_value=context),
-            pytest.raises(AudioExportFailed),
+            pytest.raises(AudioExportError),
         ):
             await audio_export.request_audio("transcribe", "t1", "u1")
 
@@ -276,7 +276,7 @@ class TestToolkitCall:
             patch.object(
                 httpx.AsyncClient, "get", AsyncMock(side_effect=httpx.ConnectError("x"))
             ),
-            pytest.raises(AudioExportFailed),
+            pytest.raises(AudioExportError),
         ):
             await audio_export.fetch_audio("http://media/f/1")
 

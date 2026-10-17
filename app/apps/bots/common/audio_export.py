@@ -14,7 +14,10 @@ import httpx
 
 from apps.bots.common.context import get_artifact_by_platform_message
 from apps.bots.common.events import CallbackEvent
-from apps.bots.common.handler_context import BotRuntimeContext, require_verified_callback
+from apps.bots.common.handler_context import (
+    BotRuntimeContext,
+    require_verified_callback,
+)
 from utils.clients.toolkit import toolkit_client
 from utils.i18n import text
 
@@ -28,7 +31,7 @@ DOWNLOAD_TIMEOUT_SECONDS = 180.0
 EXPORT_TIMEOUT_SECONDS = 600.0
 
 
-class AudioExportFailed(RuntimeError):
+class AudioExportError(RuntimeError):
     """Toolkit could not produce the audio; ``key`` names the user message."""
 
     def __init__(self, key: str) -> None:
@@ -71,10 +74,10 @@ async def request_audio(task_type: str, task_uid: str, user_id: str) -> dict[str
             return response.json()
     except httpx.HTTPStatusError as exc:
         logger.warning("audio export refused: %s", exc.response.status_code)
-        raise AudioExportFailed(_failure_key(exc.response.status_code)) from exc
+        raise AudioExportError(_failure_key(exc.response.status_code)) from exc
     except (httpx.HTTPError, ValueError) as exc:
         logger.warning("audio export unavailable", exc_info=True)
-        raise AudioExportFailed("messages.audio_failed") from exc
+        raise AudioExportError("messages.audio_failed") from exc
 
 
 async def fetch_audio(url: str) -> bytes:
@@ -88,7 +91,7 @@ async def fetch_audio(url: str) -> bytes:
             return response.content
     except httpx.HTTPError as exc:
         logger.warning("audio download failed", exc_info=True)
-        raise AudioExportFailed("messages.audio_failed") from exc
+        raise AudioExportError("messages.audio_failed") from exc
 
 
 async def handle_audio_callback(
@@ -130,9 +133,10 @@ async def handle_audio_callback(
         reply_to=event.message_id,
     )
     try:
-        export = await request_audio(toolkit_task_type(content_type), task_uid, usso_uid)
+        task_type = toolkit_task_type(content_type)
+        export = await request_audio(task_type, task_uid, usso_uid)
         audio = await fetch_audio(str(export["url"]))
-    except AudioExportFailed as exc:
+    except AudioExportError as exc:
         await ctx.renderer.send_text(
             event.chat_id, text(exc.key, locale=ui_locale), reply_to=event.message_id
         )
