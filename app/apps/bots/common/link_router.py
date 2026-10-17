@@ -50,6 +50,49 @@ class LinkKind(StrEnum):
     gdrive = "gdrive"
     file = "file"
     webpage = "webpage"
+    unsupported = "unsupported"
+
+
+# Video/social sites we have no way to read: a plain page fetch returns an empty
+# player shell, so the honest answer is "not supported", not a fake summary.
+UNSUPPORTED_HOSTS = frozenset({
+    "tiktok.com",
+    "facebook.com",
+    "fb.watch",
+    "fb.com",
+    "vimeo.com",
+    "dailymotion.com",
+    "twitch.tv",
+    "aparat.com",
+    "snapchat.com",
+    "bilibili.com",
+    "rumble.com",
+})
+
+
+def _host(url: str) -> str:
+    return urlparse(url.strip()).netloc.lower().split(":")[0].removeprefix("www.")
+
+
+def is_unsupported_link(url: str) -> bool:
+    """True for sites we cannot read, and Instagram pages that are not a post/reel."""
+    host = _host(url)
+    if any(host == h or host.endswith(f".{h}") for h in UNSUPPORTED_HOSTS):
+        return True
+    if host in {"instagram.com", "instagr.am"}:
+        return INSTAGRAM_VIDEO_PATTERN.search(urlparse(url.strip()).path) is None
+    return False
+
+
+def is_unsupported_source_error(raw_error: str | None) -> bool:
+    """True when AI Toolkit reports that a social link could not be resolved.
+
+    ``x_video_unavailable:<reason>`` (X/Instagram video not downloadable) and
+    ``unsupported_url`` come from the transcribe service; the user cannot fix
+    these by retrying, so they must be told the link is not supported.
+    """
+    value = (raw_error or "").strip().lower()
+    return value.startswith(("x_video_unavailable", "unsupported_url"))
 
 
 def unwrap_redirect_url(url: str) -> str:
@@ -73,6 +116,8 @@ def classify_url(url: str) -> LinkKind:
     target_url = unwrap_redirect_url(url)
     if YOUTUBE_PATTERN.search(target_url):
         return LinkKind.youtube
+    if is_unsupported_link(target_url):
+        return LinkKind.unsupported
     if is_x_video_url(target_url):
         return LinkKind.social_post
     if is_social_video_url(target_url):

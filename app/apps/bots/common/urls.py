@@ -13,7 +13,11 @@ from apps.bots.common.caption_classify import classify_attachment_caption
 from apps.bots.common.delivery import deliver_md_result
 from apps.bots.common.events import MessageEvent
 from apps.bots.common.handler_context import BotRuntimeContext, sent_message_id
-from apps.bots.common.link_router import classify_urls_in_text
+from apps.bots.common.link_router import (
+    LinkKind,
+    classify_url,
+    classify_urls_in_text,
+)
 from utils.i18n import text
 
 logger = logging.getLogger(__name__)
@@ -143,6 +147,14 @@ async def _submit_async_urls(
 ) -> None:
     """Enqueue file/YouTube toolkit tasks for each async URL."""
     for url in async_urls:
+        if classify_url(url) == LinkKind.unsupported:
+            # Say so right away; "processing" would promise a result we cannot give.
+            await ctx.renderer.send_text(
+                event.chat_id,
+                text("messages.link_unsupported", locale=locale),
+                reply_to=event.message_id,
+            )
+            continue
         processing_msg = await ctx.renderer.send_text(
             event.chat_id,
             text("messages.processing", locale=locale),

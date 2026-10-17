@@ -143,6 +143,7 @@ messages:
   file_processing_error: "An error occurred while processing the file."
   youtube_link_error: "The YouTube link is invalid or its video ID could not be found."
   x_video_link_error: "I could not fetch this X link. Make sure the post is public."
+  link_unsupported: "This link is not supported yet. If you can, send me the video or audio file itself and I will transcribe it."
   link_import_error: "I could not access this link. Please check that it is public."
   long_text_actions_hint: "Text saved. Use the buttons under the message to summarize or outline it."
   result_ready_full: "The result is ready. Use the button below to view the full version:"

@@ -20,6 +20,7 @@ from apps.bots.common.delivery import (
     is_upstream_credit_error,
 )
 from apps.bots.common.delivery_types import DeliveryOutcome
+from apps.bots.common.link_router import is_unsupported_source_error
 from apps.bots.common.renderer_registry import BotRenderer, get_renderer
 from server.config import Settings
 from utils.i18n import text
@@ -899,6 +900,7 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
         raw_error = str(payload.result)
     upstream_credit = bool(raw_error) and is_upstream_credit_error(raw_error)
     insufficient = bool(raw_error) and is_insufficient_credit_error(raw_error)
+    unsupported_link = is_unsupported_source_error(raw_error)
     error_text = (
         await _insufficient_quota_message(
             user_id,
@@ -910,12 +912,18 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
         else (
             text("messages.openrouter_unavailable", locale=locale)
             if upstream_credit
+            else text("messages.link_unsupported", locale=locale)
+            if unsupported_link
             else text("messages.task_error", locale=locale)
         )
     )
     # Quota and provider-credit failures have their own user path; every
     # other failure is ours to fix, so the admin always hears about it.
-    should_notify_admin = not insufficient and not upstream_credit
+    # An unsupported link cannot be fixed by a retry or by the admin: tell the user
+    # plainly instead of retrying and promising a background fix we cannot deliver.
+    should_notify_admin = (
+        not insufficient and not upstream_credit and not unsupported_link
+    )
 
     if user_id:
         from apps.ai.insights import emit_job_event, prompt_title
@@ -942,6 +950,8 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
                     if upstream_credit
                     else "insufficient_quota"
                     if insufficient
+                    else "unsupported_link"
+                    if unsupported_link
                     else "processing_error"
                 ),
                 "provider_report_present": bool(raw_error),
