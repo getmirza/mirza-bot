@@ -1,5 +1,6 @@
 buttons:
   raw_transcript: "📄 Raw Transcript"
+  get_audio: "🎧 Get audio"
   new_chat: "New chat"
   my_chats: "My Chats"
   upload_file: "Upload File"
@@ -88,6 +89,11 @@ messages:
     Final cost can vary a little. Check Balance or Buy Credits for your remaining coins.
   thinking: "Thinking..."
   processing: "Processing..."
+  audio_preparing: "🎧 Preparing the audio, one moment..."
+  audio_caption: "🎧 Audio of the video (free)"
+  audio_failed: "I could not prepare the audio. Please try again in a moment."
+  audio_too_long: "This video is too long for its audio to fit the messenger's upload limit."
+  audio_rate_limited: "You requested audio several times already; please try again later."
   processing_estimate: "⏱ Duration: {duration} | 💳 Estimated cost: {coins} {unit}"
   pricing: |
     Pricing (unit: coins)

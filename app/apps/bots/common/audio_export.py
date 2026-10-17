@@ -1,0 +1,147 @@
+"""The "get audio" button: send the audio of a video, or of a video link, as a file.
+
+Source: product request 2026-10-17. The result message of a video attachment or of a
+YouTube / X / Instagram link carries a button. A tap asks AI Toolkit for a messenger-sized
+mp3 (free, cached by task) and sends it back as a document in the same chat.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import httpx
+
+from apps.bots.common.context import get_artifact_by_platform_message
+from apps.bots.common.events import CallbackEvent
+from apps.bots.common.handler_context import BotRuntimeContext, require_verified_callback
+from utils.clients.toolkit import toolkit_client
+from utils.i18n import text
+
+logger = logging.getLogger(__name__)
+
+CALLBACK_DATA = "audio:get"
+VIDEO_CONTENT_TYPES = frozenset({"video"})
+YOUTUBE_CONTENT_TYPE = "youtube"
+SOCIAL_SOURCE_TYPES = frozenset({"x_video", "instagram_video"})
+DOWNLOAD_TIMEOUT_SECONDS = 180.0
+EXPORT_TIMEOUT_SECONDS = 600.0
+
+
+class AudioExportFailed(RuntimeError):
+    """Toolkit could not produce the audio; ``key`` names the user message."""
+
+    def __init__(self, key: str) -> None:
+        """Keep the text key for the reply."""
+        super().__init__(key)
+        self.key = key
+
+
+def wants_audio_button(content_type: str, source_type: str | None) -> bool:
+    """Return whether a result of this origin offers the audio button."""
+    return (
+        content_type in VIDEO_CONTENT_TYPES
+        or content_type == YOUTUBE_CONTENT_TYPE
+        or source_type in SOCIAL_SOURCE_TYPES
+    )
+
+
+def toolkit_task_type(content_type: str) -> str:
+    """Return the Toolkit task type that owns a result of ``content_type``."""
+    return "youtube" if content_type == YOUTUBE_CONTENT_TYPE else "transcribe"
+
+
+def _failure_key(status_code: int) -> str:
+    if status_code == 429:
+        return "messages.audio_rate_limited"
+    if status_code == 422:
+        return "messages.audio_too_long"
+    return "messages.audio_failed"
+
+
+async def request_audio(task_type: str, task_uid: str, user_id: str) -> dict[str, Any]:
+    """Ask AI Toolkit for the audio export of a task."""
+    try:
+        async with toolkit_client(request_timeout=EXPORT_TIMEOUT_SECONDS) as client:
+            response = await client.post(
+                "/audio-exports",
+                json={"task_type": task_type, "task_uid": task_uid, "user_id": user_id},
+            )
+            response.raise_for_status()
+            return response.json()
+    except httpx.HTTPStatusError as exc:
+        logger.warning("audio export refused: %s", exc.response.status_code)
+        raise AudioExportFailed(_failure_key(exc.response.status_code)) from exc
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("audio export unavailable", exc_info=True)
+        raise AudioExportFailed("messages.audio_failed") from exc
+
+
+async def fetch_audio(url: str) -> bytes:
+    """Download the exported mp3 from Media."""
+    try:
+        async with httpx.AsyncClient(
+            timeout=DOWNLOAD_TIMEOUT_SECONDS, follow_redirects=True
+        ) as client:
+            response = await client.get(url)
+            response.raise_for_status()
+            return response.content
+    except httpx.HTTPError as exc:
+        logger.warning("audio download failed", exc_info=True)
+        raise AudioExportFailed("messages.audio_failed") from exc
+
+
+async def handle_audio_callback(
+    data: str,
+    event: CallbackEvent,
+    ctx: BotRuntimeContext,
+    locale: str,
+) -> bool:
+    """Handle ``audio:get``; return True when the callback was ours."""
+    if data != CALLBACK_DATA:
+        return False
+    verified = await require_verified_callback(event, ctx, locale)
+    if not verified:
+        return True
+    usso_uid, bot_user = verified
+    ui_locale = (bot_user.preferred_language if bot_user else None) or locale or "fa"
+
+    artifact = await get_artifact_by_platform_message(
+        event.platform,
+        str(event.chat_id),
+        str(event.message_id),
+        user_id=usso_uid,
+        workspace_id=(bot_user.telegram_workspace_id if bot_user else None),
+    )
+    meta = (artifact.meta_data if artifact else None) or {}
+    task_uid = str(meta.get("task_uid") or "")
+    content_type = artifact.source_type if artifact else ""
+    if not task_uid or not wants_audio_button(content_type, meta.get("source_kind")):
+        await ctx.renderer.send_text(
+            event.chat_id,
+            text("messages.no_content", locale=ui_locale),
+            reply_to=event.message_id,
+        )
+        return True
+
+    await ctx.renderer.send_text(
+        event.chat_id,
+        text("messages.audio_preparing", locale=ui_locale),
+        reply_to=event.message_id,
+    )
+    try:
+        export = await request_audio(toolkit_task_type(content_type), task_uid, usso_uid)
+        audio = await fetch_audio(str(export["url"]))
+    except AudioExportFailed as exc:
+        await ctx.renderer.send_text(
+            event.chat_id, text(exc.key, locale=ui_locale), reply_to=event.message_id
+        )
+        return True
+    await ctx.renderer.send_document(
+        event.chat_id,
+        audio,
+        str(export.get("filename") or "audio.mp3"),
+        caption=text("messages.audio_caption", locale=ui_locale),
+        reply_to=event.message_id,
+    )
+    return True

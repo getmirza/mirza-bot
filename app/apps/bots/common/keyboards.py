@@ -116,6 +116,7 @@ def md_result_keyboard(
     content_type: str,
     media_url: str | None = None,
     docx_url: str | None = None,
+    audio_button: bool = False,
 ) -> InlineKeyboard:
     """Build action buttons for OCR/transcribe results."""
     rows = [
@@ -148,6 +149,8 @@ def md_result_keyboard(
                 ),
             ],
         )
+    if audio_button:
+        rows.append([InlineButton(button("get_audio"), callback_data="audio:get")])
     if docx_url:
         rows.append([
             InlineButton("📄 Word (DOCX)", url=docx_url),

@@ -224,6 +224,7 @@ async def deliver_result(
     artifact_id: str | None = None,
     force_docx: bool | None = None,
     free_fallback: bool = False,
+    audio_button: bool = False,
 ) -> DeliveryOutcome:
     """
     Send AI result — always as reply to the original user message.
@@ -292,7 +293,9 @@ async def deliver_result(
         return outcome
 
     keyboard = _result_keyboard(
-        kb.md_result_keyboard(content_type) if include_actions else None,
+        kb.md_result_keyboard(content_type, audio_button=audio_button)
+        if include_actions
+        else None,
         free_fallback,
         locale,
     )
@@ -355,6 +358,7 @@ async def deliver_result(
         docx_url=docx_url,
         artifact_id=artifact_id,
         free_fallback=free_fallback,
+        audio_button=audio_button,
     )
     outcome.base_name = generated_name
     return outcome
@@ -376,6 +380,7 @@ async def _deliver_as_file(
     docx_url: str | None,
     artifact_id: str | None,
     free_fallback: bool = False,
+    audio_button: bool = False,
 ) -> DeliveryOutcome:
     base_name = _result_name(content_type, user_id, file_name_hint, content=result)
     file_name = _markdown_file_name(base_name)
@@ -394,7 +399,12 @@ async def _deliver_as_file(
         logger.exception("Failed to upload MD result")
 
     keyboard = _result_keyboard(
-        kb.md_result_keyboard(content_type, media_url=media_url, docx_url=docx_url)
+        kb.md_result_keyboard(
+            content_type,
+            media_url=media_url,
+            docx_url=docx_url,
+            audio_button=audio_button,
+        )
         if include_actions
         else None,
         free_fallback,
@@ -573,6 +583,7 @@ async def deliver_md_result(
     docx_url: str | None = None,
     artifact_id: str | None = None,
     free_fallback: bool = False,
+    audio_button: bool = False,
 ) -> DeliveryOutcome:
     """Legacy wrapper; delegates to deliver_result."""
     return await deliver_result(
@@ -590,6 +601,7 @@ async def deliver_md_result(
         docx_url=docx_url,
         artifact_id=artifact_id,
         free_fallback=free_fallback,
+        audio_button=audio_button,
     )
 
 

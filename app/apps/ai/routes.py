@@ -10,6 +10,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends
 from apps.ai import task_lifecycle
 from apps.ai.schemas import TaskWebhookPayload
 from apps.bots.common import keyboards as kb
+from apps.bots.common.audio_export import wants_audio_button
 from apps.bots.common.delivery import (
     _result_name,
     deliver_docx_first_result,
@@ -370,6 +371,7 @@ async def _store_completed_delivery(
         media_url=delivery.media_url,
         meta_data={
             "task_uid": meta.get("task_uid"),
+            "source_kind": meta.get("source_type"),
             "media_message_id": meta.get("media_message_id"),
             "caption_metadata": meta.get("caption_metadata"),
             "caption_kind": meta.get("caption_kind"),
@@ -526,6 +528,7 @@ async def _deliver_completed_content(
         docx_url=str(ocr_docx_url) if ocr_docx_url else None,
         artifact_id=str(artifact_id) if artifact_id else None,
         free_fallback=payload.ran_on_free_fallback,
+        audio_button=wants_audio_button(content_type, meta.get("source_type")),
     )
     if delivery:
         task_lifecycle.mark_accepted()

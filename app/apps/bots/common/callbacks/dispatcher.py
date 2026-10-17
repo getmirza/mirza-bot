@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from apps.bots.common import actions, settings
+from apps.bots.common.audio_export import handle_audio_callback
 from apps.bots.common.callbacks.billing import handle_billing_callback
 from apps.bots.common.callbacks.chat import handle_action_callback, handle_chat_callback
 from apps.bots.common.callbacks.convert import handle_convert_callback
@@ -77,6 +78,8 @@ async def handle_callback_event(
         if await handle_billing_callback(data, event, ctx, locale):
             return
         if await handle_convert_callback(data, event, ctx, locale, lookup_user_id):
+            return
+        if await handle_audio_callback(data, event, ctx, locale):
             return
         if await handle_chat_callback(data, event, ctx, locale):
             return
