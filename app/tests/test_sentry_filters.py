@@ -4,11 +4,15 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import asyncio
+
 import httpx
 
 from utils.sentry_filters import (
     drop_http_402_event,
+    drop_lifespan_shutdown_event,
     event_is_http_402,
+    event_is_lifespan_shutdown_cancel,
     install_http_402_filter,
 )
 
@@ -156,6 +160,53 @@ def test_install_attaches_processor_when_sentry_active(monkeypatch: object) -> N
         assert added == [
             sentry_filters.scrub_sensitive_request_data,
             sentry_filters.drop_http_402_event,
+            sentry_filters.drop_lifespan_shutdown_event,
         ]
     finally:
         sentry_filters._INSTALLED = False
+
+
+_LIFESPAN_TRACEBACK = (
+    "Traceback (most recent call last):\n"
+    '  File "/usr/local/lib/python3.13/site-packages/starlette/routing.py", line 655, in lifespan\n'
+    "    await receive()\n"
+    "asyncio.exceptions.CancelledError\n"
+)
+
+
+def test_drops_lifespan_cancelled_error_logged_on_shutdown() -> None:
+    event = {"message": _LIFESPAN_TRACEBACK}
+    assert event_is_lifespan_shutdown_cancel(event, {}) is True
+    assert drop_lifespan_shutdown_event(event, {}) is None
+
+
+def test_drops_lifespan_cancel_from_logentry_and_exception_frames() -> None:
+    logentry_event = {"logentry": {"formatted": _LIFESPAN_TRACEBACK}}
+    assert event_is_lifespan_shutdown_cancel(logentry_event, {}) is True
+    frames_event = {
+        "exception": {
+            "values": [
+                {
+                    "type": "CancelledError",
+                    "value": "",
+                    "stacktrace": {"frames": [{"function": "lifespan"}]},
+                }
+            ]
+        }
+    }
+    assert event_is_lifespan_shutdown_cancel(frames_event, {}) is True
+
+
+def test_keeps_cancelled_error_outside_lifespan() -> None:
+    """A request cancelled mid-flight is not shutdown noise."""
+    exc = asyncio.CancelledError()
+    event = {"message": "Traceback ...\n  in handle_message\nCancelledError"}
+    hint = {"exc_info": (type(exc), exc, None)}
+    assert event_is_lifespan_shutdown_cancel(event, hint) is False
+    assert drop_lifespan_shutdown_event(event, hint) is event
+
+
+def test_keeps_real_errors_that_mention_lifespan() -> None:
+    event = {"message": "RuntimeError: lifespan startup failed: no database"}
+    assert event_is_lifespan_shutdown_cancel(event, {}) is False
+    assert drop_lifespan_shutdown_event(event, {}) is event
