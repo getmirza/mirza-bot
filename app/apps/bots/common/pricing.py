@@ -34,6 +34,17 @@ def format_duration(seconds: float, locale: str) -> str:
     return _localize_digits(f"{minutes} {unit}", locale)
 
 
+def with_estimate(status_text: str, estimate_line: object) -> str:
+    """Keep the upfront duration/cost line under a status text that changes.
+
+    The first message shows that line; every later status edit (download done,
+    "still processing", page progress) must keep it instead of replacing it.
+    """
+    if isinstance(estimate_line, str) and estimate_line.strip():
+        return f"{status_text}\n{estimate_line}"
+    return status_text
+
+
 def processing_estimate_line(file_ref: FileRef | None, locale: str) -> str | None:
     """
     Return the upfront duration/cost line, or None when it is unknown.

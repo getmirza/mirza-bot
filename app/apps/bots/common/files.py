@@ -13,6 +13,7 @@ from apps.bots.common.document_parsers import (
 )
 from apps.bots.common.events import MessageEvent
 from apps.bots.common.handler_context import BotRuntimeContext
+from apps.bots.common.pricing import processing_estimate_line, with_estimate
 from apps.bots.common.progress_heartbeat import await_with_status_heartbeat
 from utils.i18n import text
 
@@ -35,6 +36,7 @@ async def _download_attached(
         locale=locale,
         status_key="messages.receiving_file",
         timeout_key="messages.receiving_file_timeout",
+        keep_line=processing_estimate_line(event.file, locale),
     )
 
 
@@ -169,7 +171,10 @@ async def handle_file_event(  # ruff: ignore[complex-structure]
         await ctx.renderer.edit_message(
             event.chat_id,
             response_message_id,
-            text("messages.processing", locale=locale),
+            with_estimate(
+                text("messages.processing", locale=locale),
+                processing_estimate_line(event.file, locale),
+            ),
         )
     except Exception:
         logger.debug("Could not reset status to processing after download")
