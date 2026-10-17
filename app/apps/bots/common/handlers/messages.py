@@ -45,7 +45,7 @@ from apps.bots.common.onboarding import (
     is_typed_phone_rejection,
     typed_phone_rejection_message,
 )
-from apps.bots.common.pricing import processing_estimate_line
+from apps.bots.common.pricing import processing_eta_line, processing_estimate_line
 from apps.bots.common.typing_keepalive import keep_typing
 from apps.bots.common.urls import handle_urls_message
 from server.config import Settings
@@ -331,11 +331,16 @@ async def _handle_slash_commands(
     return False
 
 
-def _processing_text(event: MessageEvent, locale: str) -> str:
-    """Acknowledge text, with the duration and coin estimate when known."""
-    base = text("messages.processing", locale=locale)
+async def _processing_text(event: MessageEvent, locale: str) -> str:
+    """Acknowledge text, with duration, coin estimate and time estimate when known."""
+    lines = [text("messages.processing", locale=locale)]
     estimate = processing_estimate_line(event.file, locale)
-    return f"{base}\n{estimate}" if estimate else base
+    if estimate:
+        lines.append(estimate)
+    eta = await processing_eta_line(event.file, locale)
+    if eta:
+        lines.append(eta)
+    return "\n".join(lines)
 
 
 async def _handle_inbound_file(
@@ -367,7 +372,7 @@ async def _handle_inbound_file(
             await ctx.renderer.send_upload_action(event.chat_id)
         processing_msg = await ctx.renderer.send_text(
             event.chat_id,
-            _processing_text(event, locale),
+            await _processing_text(event, locale),
             reply_to=event.message_id,
         )
         response_id = sent_message_id(processing_msg, event.message_id)

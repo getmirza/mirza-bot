@@ -333,3 +333,33 @@ async def test_completion_complete_omits_user_and_workspace_id_when_absent() -> 
     sent_json = client.post.call_args.kwargs["json"]
     assert "user_id" not in sent_json
     assert "workspace_id" not in sent_json
+
+
+@pytest.mark.asyncio
+async def test_transcribe_estimate_returns_toolkit_seconds() -> None:
+    client = AsyncMock()
+    client.get = AsyncMock(return_value=_response({"estimated_seconds": 246}))
+    with patch("apps.ai.clients.toolkit_client", return_value=_client_ctx(client)):
+        assert await TranscribeClient.estimate_seconds(1080.0) == 246
+    client.get.assert_awaited_once_with(
+        "/estimates/transcribe", params={"audio_seconds": 1080.0}
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [None, 0, -3, True, "soon"])
+async def test_transcribe_estimate_ignores_unusable_values(value: object) -> None:
+    client = AsyncMock()
+    client.get = AsyncMock(return_value=_response({"estimated_seconds": value}))
+    with patch("apps.ai.clients.toolkit_client", return_value=_client_ctx(client)):
+        assert await TranscribeClient.estimate_seconds(60.0) is None
+
+
+@pytest.mark.asyncio
+async def test_transcribe_estimate_failure_means_no_estimate() -> None:
+    import httpx
+
+    client = AsyncMock()
+    client.get = AsyncMock(side_effect=httpx.ConnectTimeout("slow"))
+    with patch("apps.ai.clients.toolkit_client", return_value=_client_ctx(client)):
+        assert await TranscribeClient.estimate_seconds(60.0) is None

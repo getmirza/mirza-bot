@@ -221,6 +221,26 @@ class TranscribeClient:
             return resp.json()
 
     @staticmethod
+    async def estimate_seconds(audio_seconds: float) -> int | None:
+        """Ask AI Toolkit how long transcribing this audio will take, if it knows.
+
+        Best-effort: the estimate is a courtesy line, so any failure means no line.
+        """
+        try:
+            async with toolkit_client(request_timeout=3.0) as c:
+                resp = await c.get(
+                    "/estimates/transcribe", params={"audio_seconds": audio_seconds}
+                )
+                resp.raise_for_status()
+                value = resp.json().get("estimated_seconds")
+        except (httpx.HTTPError, ValueError, AttributeError):
+            logger.warning("Transcribe time estimate unavailable", exc_info=True)
+            return None
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            return None
+        return int(value) if value > 0 else None
+
+    @staticmethod
     async def get_result(task_uid: str) -> str:
         """Fetch the result of a completed transcription task."""
         async with toolkit_client() as c:

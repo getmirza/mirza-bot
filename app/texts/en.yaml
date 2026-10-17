@@ -109,6 +109,7 @@ messages:
   note_view_header: "⭐ \"{title}\""
   note_delete_confirm: "Delete \"{title}\" permanently?"
   note_deleted: "Deleted."
+  processing_eta: "⏳ Estimated time to finish: about {duration}"
   pricing: |
     Pricing (unit: coins)
 

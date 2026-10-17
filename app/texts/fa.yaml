@@ -110,6 +110,7 @@ messages:
   note_view_header: "⭐ «{title}»"
   note_delete_confirm: "«{title}» برای همیشه حذف شود؟"
   note_deleted: "حذف شد."
+  processing_eta: "⏳ زمان تقریبی انجام کار: حدود {duration}"
   pricing: |
     تعرفه و قیمت‌ها (واحد: سکه)
 
