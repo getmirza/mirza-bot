@@ -51,7 +51,9 @@ def _patches(artifact: object | None, *, verified: bool = True):
             AsyncMock(return_value=("u1", bot_user) if verified else None),
         ),
         patch.object(
-            audio_export, "get_artifact_by_platform_message", AsyncMock(return_value=artifact)
+            audio_export,
+            "get_artifact_by_platform_message",
+            AsyncMock(return_value=artifact),
         ),
     )
 
@@ -67,7 +69,9 @@ class TestWhoGetsTheButton:
             ("voice", "x_video"),
         ],
     )
-    def test_video_origins_get_it(self, content_type: str, source_type: str | None) -> None:
+    def test_video_origins_get_it(
+        self, content_type: str, source_type: str | None
+    ) -> None:
         assert audio_export.wants_audio_button(content_type, source_type)
 
     @pytest.mark.parametrize(
@@ -120,11 +124,15 @@ class TestCallback:
             patch.object(
                 audio_export,
                 "request_audio",
-                AsyncMock(return_value={"url": "http://media/f/1", "filename": "a.mp3"}),
+                AsyncMock(
+                    return_value={"url": "http://media/f/1", "filename": "a.mp3"}
+                ),
             ) as request,
             patch.object(audio_export, "fetch_audio", AsyncMock(return_value=b"mp3")),
         ):
-            assert await handle_audio_callback("audio:get", _event(), _ctx(renderer), "fa")
+            assert await handle_audio_callback(
+                "audio:get", _event(), _ctx(renderer), "fa"
+            )
 
         request.assert_awaited_once_with("transcribe", "task-1", "u1")
         args = renderer.send_document.await_args
@@ -172,7 +180,9 @@ class TestCallback:
             found,
             patch.object(audio_export, "request_audio", AsyncMock()) as request,
         ):
-            assert await handle_audio_callback("audio:get", _event(), _ctx(renderer), "fa")
+            assert await handle_audio_callback(
+                "audio:get", _event(), _ctx(renderer), "fa"
+            )
 
         request.assert_not_awaited()
         renderer.send_document.assert_not_awaited()
@@ -181,15 +191,25 @@ class TestCallback:
     async def test_unverified_user_gets_nothing(self) -> None:
         renderer = AsyncMock()
         verified, artifact = _patches(_artifact(), verified=False)
-        with verified, artifact, patch.object(audio_export, "request_audio", AsyncMock()) as request:
-            assert await handle_audio_callback("audio:get", _event(), _ctx(renderer), "fa")
+        with (
+            verified,
+            artifact,
+            patch.object(audio_export, "request_audio", AsyncMock()) as request,
+        ):
+            assert await handle_audio_callback(
+                "audio:get", _event(), _ctx(renderer), "fa"
+            )
 
         request.assert_not_awaited()
         renderer.send_document.assert_not_awaited()
 
     @pytest.mark.parametrize(
         "key",
-        ["messages.audio_rate_limited", "messages.audio_too_long", "messages.audio_failed"],
+        [
+            "messages.audio_rate_limited",
+            "messages.audio_too_long",
+            "messages.audio_failed",
+        ],
     )
     async def test_failures_tell_the_user_and_send_no_file(self, key: str) -> None:
         renderer = AsyncMock()
@@ -198,7 +218,9 @@ class TestCallback:
             verified,
             artifact,
             patch.object(
-                audio_export, "request_audio", AsyncMock(side_effect=AudioExportError(key))
+                audio_export,
+                "request_audio",
+                AsyncMock(side_effect=AudioExportError(key)),
             ),
         ):
             await handle_audio_callback("audio:get", _event(), _ctx(renderer), "fa")
@@ -209,7 +231,9 @@ class TestCallback:
 
 class TestToolkitCall:
     def _response(self, status: int) -> httpx.Response:
-        return httpx.Response(status, request=httpx.Request("POST", "http://t/audio-exports"))
+        return httpx.Response(
+            status, request=httpx.Request("POST", "http://t/audio-exports")
+        )
 
     @pytest.mark.parametrize(
         ("status", "key"),
