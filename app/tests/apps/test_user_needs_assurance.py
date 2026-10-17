@@ -28,6 +28,11 @@ async def _onboarded_user(chat_id: str, *, since: datetime | None = None) -> Bot
     return user
 
 
+def _msgs(bucket: list[dict], chat_id: str) -> list[str]:
+    """Message ids in a bucket for one chat (the test database is shared)."""
+    return [i["message_id"] for i in bucket if i["chat_id"] == chat_id]
+
+
 async def _link_request(chat_id: str, message_id: str, at: datetime) -> None:
     await MessageLog(
         direction="inbound",
@@ -48,14 +53,16 @@ async def test_request_from_a_user_who_never_onboarded_is_not_a_failure(
     from apps.ai import pending_tasks
 
     monkeypatch.setattr(pending_tasks, "all_pending", AsyncMock(return_value=[]))
-    when = datetime.now(UTC) + timedelta(days=3)
-    await _link_request("never-onboarded-chat", "p1", when)
+    # Past dates keep these rows out of the other tests' (future) windows.
+    when = datetime.now(UTC) - timedelta(days=400)
+    chat = "never-onboarded-chat"
+    await _link_request(chat, "p1", when)
 
     buckets = await _classify_window(when - timedelta(hours=1))
 
-    assert [i["message_id"] for i in buckets["pre_onboarding"]] == ["p1"]
-    assert buckets["unmet_silence"] == []
-    assert buckets["unmet_stuck"] == []
+    assert _msgs(buckets["pre_onboarding"], chat) == ["p1"]
+    assert _msgs(buckets["unmet_silence"], chat) == []
+    assert _msgs(buckets["unmet_stuck"], chat) == []
 
 
 @pytest.mark.asyncio
@@ -65,15 +72,16 @@ async def test_request_sent_before_the_account_existed_is_not_a_failure(
     from apps.ai import pending_tasks
 
     monkeypatch.setattr(pending_tasks, "all_pending", AsyncMock(return_value=[]))
-    base = datetime.now(UTC) + timedelta(days=4)
-    await _onboarded_user("onboarded-midway-chat", since=base)
-    await _link_request("onboarded-midway-chat", "before", base - timedelta(minutes=5))
-    await _link_request("onboarded-midway-chat", "after", base + timedelta(minutes=5))
+    base = datetime.now(UTC) - timedelta(days=300)
+    chat = "onboarded-midway-chat"
+    await _onboarded_user(chat, since=base)
+    await _link_request(chat, "before", base - timedelta(minutes=5))
+    await _link_request(chat, "after", base + timedelta(minutes=5))
 
     buckets = await _classify_window(base - timedelta(hours=1))
 
-    assert [i["message_id"] for i in buckets["pre_onboarding"]] == ["before"]
-    assert [i["message_id"] for i in buckets["unmet_silence"]] == ["after"]
+    assert _msgs(buckets["pre_onboarding"], chat) == ["before"]
+    assert _msgs(buckets["unmet_silence"], chat) == ["after"]
 
 
 @pytest.mark.asyncio
@@ -83,16 +91,17 @@ async def test_unverified_account_counts_as_not_onboarded(
     from apps.ai import pending_tasks
 
     monkeypatch.setattr(pending_tasks, "all_pending", AsyncMock(return_value=[]))
-    when = datetime.now(UTC) + timedelta(days=5)
-    user = await _onboarded_user("unverified-chat")
+    when = datetime.now(UTC) - timedelta(days=200)
+    chat = "unverified-chat"
+    user = await _onboarded_user(chat)
     user.phone_verified = False
     await user.save()
-    await _link_request("unverified-chat", "u1", when)
+    await _link_request(chat, "u1", when)
 
     buckets = await _classify_window(when - timedelta(hours=1))
 
-    assert [i["message_id"] for i in buckets["pre_onboarding"]] == ["u1"]
-    assert buckets["unmet_silence"] == []
+    assert _msgs(buckets["pre_onboarding"], chat) == ["u1"]
+    assert _msgs(buckets["unmet_silence"], chat) == []
 
 
 def test_content_request_detects_url_and_media() -> None:
