@@ -132,4 +132,4 @@ async def test_webhook_progress_keeps_the_estimate() -> None:
     ):
         await routes._notify_task_progress(payload)
     edited = renderer.edit_message.await_args.args[2]
-    assert "۴۰" in edited and edited.endswith(f"\n{LINE}")
+    assert "40" in edited and edited.endswith(f"\n{LINE}")
