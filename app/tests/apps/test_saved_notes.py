@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import pytest_asyncio
 import yaml
 
 from apps.bots.common import keyboards as kb
@@ -22,6 +23,13 @@ from apps.bots.common.models import SavedNote
 from utils.i18n import button, text
 
 U1, U2 = "usso-1", "usso-2"
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _clean_notes(db):
+    """The test database is session-scoped; start every test with no notes."""
+    await SavedNote.delete_all()
+    yield
 
 
 class FakeRenderer:
