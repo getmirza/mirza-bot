@@ -46,6 +46,10 @@ buttons:
   chat_with_ai: "💬 Chat with AI"
   ask_ai: "🤖 Ask AI"
   back: "🔙 Back"
+  saved: "⭐ Saved"
+  save_note: "⭐ Save"
+  note_delete_yes: "🗑 Yes, delete"
+  note_delete_no: "No, keep it"
 
 messages:
   start: |
@@ -74,6 +78,7 @@ messages:
     • Send image or PDF: text extraction
     • Send a link: read and summarize
     • In groups, reply to a message and mention the bot
+    • Tap ⭐ Save under a result to keep it, and open your list with /saved
 
     Result buttons cover translate, summarize, notes, and questions.
 
@@ -89,6 +94,15 @@ messages:
   thinking: "Thinking..."
   processing: "Processing..."
   processing_estimate: "⏱ Duration: {duration} | 💳 Estimated cost: {coins} {unit}"
+  note_saved: "⭐ Saved. Open it any time from the Saved menu or with /saved."
+  note_already_saved: "This is already in your Saved list."
+  note_limit_reached: "Your Saved list is full ({limit} items). Delete a few and try again."
+  notes_empty: "Nothing saved yet. Tap ⭐ Save under any result to keep it here."
+  notes_list_header: "⭐ Your saved items: {total} (page {page} of {pages})"
+  note_not_found: "That item was not found; it may have been deleted."
+  note_view_header: "⭐ \"{title}\""
+  note_delete_confirm: "Delete \"{title}\" permanently?"
+  note_deleted: "Deleted."
   pricing: |
     Pricing (unit: coins)
 
@@ -278,6 +292,7 @@ labels:
   instagram_label: "Instagram — {shortcode}"
   account_label: "Account"
   product_default: "Product"
+  note_untitled: "Untitled"
   personal_workspace: "Personal"
   team_workspace: "Team"
   default_team_name: "{name}'s Team"

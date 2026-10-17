@@ -6,6 +6,7 @@ from apps.bots.common import actions, settings
 from apps.bots.common.callbacks.billing import handle_billing_callback
 from apps.bots.common.callbacks.chat import handle_action_callback, handle_chat_callback
 from apps.bots.common.callbacks.convert import handle_convert_callback
+from apps.bots.common.callbacks.notes import handle_notes_callback
 from apps.bots.common.callbacks.prefs import handle_settings_callback
 from apps.bots.common.callbacks.team import handle_team_callback
 from apps.bots.common.events import CallbackEvent
@@ -75,6 +76,8 @@ async def handle_callback_event(
         if await handle_team_callback(data, event, ctx, locale):
             return
         if await handle_billing_callback(data, event, ctx, locale):
+            return
+        if await handle_notes_callback(data, event, ctx, locale):
             return
         if await handle_convert_callback(data, event, ctx, locale, lookup_user_id):
             return

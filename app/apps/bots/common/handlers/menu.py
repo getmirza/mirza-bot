@@ -124,6 +124,22 @@ async def handle_menu_action(
         await send_pricing(event, ctx, locale)
         return True
 
+    if action == "saved":
+        from apps.bots.common.callbacks.notes import (
+            notes_workspace_id,
+            send_notes_page,
+        )
+
+        await send_notes_page(
+            ctx,
+            chat_id=event.chat_id,
+            user_id=usso_uid,
+            workspace_id=notes_workspace_id(bot_user, usso_uid),
+            locale=locale,
+            reply_to=event.message_id,
+        )
+        return True
+
     if action == "team" and bot_user is not None:
         await send_team_menu(
             ctx, event.chat_id, locale, bot_user, usso_uid, reply_to=event.message_id
