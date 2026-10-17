@@ -91,6 +91,25 @@ class Artifact(UserOwnedEntity):
     meta_data: dict | None = None
 
 
+class SavedNote(UserOwnedEntity):
+    """A result the user chose to keep. Holds a COPY of the text on purpose.
+
+    Artifacts may be cleaned up later; a saved note must keep working.
+    Scope is (user_id, workspace_id), checked on every read and delete.
+    """
+
+    workspace_id: str = ""
+    title: str = ""
+    content: str = ""
+    content_hash: str = ""
+    source_type: str = ""
+    artifact_id: str | None = None
+    platform: str = "telegram"
+    source_chat_id: str | None = None
+    source_message_id: str | None = None
+    media_url: str | None = None
+
+
 class MessageLog(BaseEntity):
     """Audit log of inbound user messages and outbound bot replies (30-day TTL)."""
 
