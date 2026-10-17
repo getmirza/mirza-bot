@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from urllib.parse import urlencode
 
+from apps.bots.common.models import SavedNote
+from apps.bots.common.notes import PAGE_SIZE as NOTES_PAGE_SIZE
 from server.config import Settings
 from utils.i18n import button, text
 
@@ -59,6 +61,7 @@ def main_menu_keyboard() -> ReplyKeyboard:
             ],
             [
                 ReplyButton(button("invite")),
+                ReplyButton(button("saved")),
             ],
         ],
         # Collapse the menu after a tap so it does not cover the chat and
@@ -151,11 +154,58 @@ def md_result_keyboard(
         )
     if audio_button:
         rows.append([InlineButton(button("get_audio"), callback_data="audio:get")])
+    rows.append([InlineButton(button("save_note"), callback_data="note:save")])
     if docx_url:
         rows.append([
             InlineButton("📄 Word (DOCX)", url=docx_url),
         ])
     return InlineKeyboard(rows=rows)
+
+
+def notes_list_keyboard(
+    notes: list[SavedNote], page: int, total: int
+) -> InlineKeyboard:
+    """One button per saved note (open), plus previous/next paging."""
+    rows: list[list[InlineButton]] = []
+    for note in notes:
+        label = f"⭐ {note.title or text('labels.note_untitled')}"
+        if len(label) > 48:
+            label = label[:45] + "…"
+        rows.append([InlineButton(label, callback_data=f"note:open:{note.uid}")])
+    nav: list[InlineButton] = []
+    if page > 0:
+        nav.append(InlineButton(button("previous"), callback_data=f"note:page:{page - 1}"))
+    if (page + 1) * NOTES_PAGE_SIZE < total:
+        nav.append(InlineButton(button("next"), callback_data=f"note:page:{page + 1}"))
+    if nav:
+        rows.append(nav)
+    return InlineKeyboard(rows=rows)
+
+
+def note_view_keyboard(note_uid: str) -> InlineKeyboard:
+    """Actions under an opened note: delete, back to the list."""
+    return InlineKeyboard(
+        rows=[
+            [
+                InlineButton(button("delete"), callback_data=f"note:del:{note_uid}"),
+                InlineButton(button("back"), callback_data="note:page:0"),
+            ]
+        ]
+    )
+
+
+def note_delete_confirm_keyboard(note_uid: str) -> InlineKeyboard:
+    """Ask before deleting; cancelling returns to the list."""
+    return InlineKeyboard(
+        rows=[
+            [
+                InlineButton(
+                    button("note_delete_yes"), callback_data=f"note:delc:{note_uid}"
+                ),
+                InlineButton(button("note_delete_no"), callback_data="note:page:0"),
+            ]
+        ]
+    )
 
 
 def convert_keyboard(
