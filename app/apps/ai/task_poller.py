@@ -170,10 +170,12 @@ async def _notify_timeout(task: dict) -> None:
         renderer = get_renderer(str(bot_name))
         if renderer and message_id is not None:
             try:
+                # The watchdog already alerted the admin with this task's uid
+                # long before this ceiling, so promise the result, not a retry.
                 await renderer.edit_message(
                     chat_id,
                     message_id,
-                    text("messages.task_timeout", locale=locale),
+                    text("messages.task_failed_apology", locale=locale),
                 )
             except Exception:
                 logger.exception("Poller: failed to send timeout for task %s", task_uid)

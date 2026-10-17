@@ -1265,11 +1265,14 @@ async def test_notify_task_error_non_credit_error_is_sanitized() -> None:
             AsyncMock(return_value={"meta_data": meta}),
         ),
         patch("apps.ai.routes.Settings.admin_chat_id", 99),
+        patch("apps.ai.recovery.auto_retry", AsyncMock(return_value=False)),
     ):
         await _notify_task_error(payload)
 
+    # The automatic retry failed, so the user gets an apology that promises
+    # the result instead of being asked to try again.
     user_text = renderer.edit_message.await_args.args[2]
-    assert user_text == i18n_text("messages.task_error", locale="fa")
+    assert user_text == i18n_text("messages.task_failed_apology", locale="fa")
     assert "Upstream HTTP" not in user_text
     assert "credentials" not in user_text
     assert renderer.edit_message.await_args.kwargs["inline_keyboard"] is None
@@ -1309,11 +1312,12 @@ async def test_empty_task_result_is_reported_to_admin() -> None:
         patch("apps.ai.pending_tasks.get", AsyncMock(return_value={"meta_data": meta})),
         patch("apps.ai.pending_tasks.remove", AsyncMock()),
         patch("apps.ai.routes.Settings.admin_chat_id", 99),
+        patch("apps.ai.recovery.auto_retry", AsyncMock(return_value=False)),
     ):
         await _empty_result_error(payload, meta)
 
     assert renderer.edit_message.await_args.args[2] == i18n_text(
-        "messages.task_error", locale="fa"
+        "messages.task_failed_apology", locale="fa"
     )
     assert renderer.send_inline_text.await_args.args[0] == 99
     assert "completed_without_result" in renderer.send_inline_text.await_args.args[1]
