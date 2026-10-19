@@ -97,6 +97,7 @@ async def _cache_transcript(
     user_id: str = "usso-1",
     workspace_id: str = "ws-1",
     content: str = TRANSCRIPT,
+    content_type: str = "voice",
     platform_file_id: str | None = None,
 ) -> None:
     """Persist a transcript exactly the way the transcribe webhook does."""
@@ -114,7 +115,7 @@ async def _cache_transcript(
         delivered_message_id=delivered_id,
         result=content,
         user_id=user_id,
-        content_type="voice",
+        content_type=content_type,
     )
 
 
@@ -198,6 +199,68 @@ def test_toolkit_meta_carries_media_message_id() -> None:
     )
 
     assert meta["media_message_id"] == "100"
+    assert meta["platform_file_id"] == "voice-file-1"
+
+
+@pytest.mark.asyncio
+async def test_old_x_result_is_recovered_from_chat_history() -> None:
+    chat_id = _chat()
+    await _log(
+        chat_id,
+        "101",
+        content="https://x.com/original/status/2111811360002564501?s=20",
+    )
+    await _cache_transcript(
+        chat_id,
+        "101",
+        content="Previously extracted X post",
+        content_type="x_video",
+    )
+
+    cached = await context.get_cached_link_content(
+        "telegram",
+        chat_id,
+        "https://x.com/another/status/2111811360002564501",
+        chat_type="supergroup",
+        user_id="usso-2",
+        workspace_id="ws-2",
+    )
+
+    assert cached == "Previously extracted X post"
+
+
+@pytest.mark.asyncio
+async def test_cached_old_x_link_skips_new_toolkit_submission() -> None:
+    from apps.bots.common.urls import handle_urls_message
+
+    event = MessageEvent(
+        platform="telegram",
+        chat_id="chat-cache",
+        message_id="102",
+        text="https://x.com/another/status/2111811360002564501?s=20",
+        sender=Sender(id="member-2"),
+    )
+    renderer = _renderer()
+    delivered = AsyncMock(return_value=DeliveryOutcome(message_id=901))
+    lookup = AsyncMock(return_value="Previously extracted X post")
+    ctx = _ctx(renderer)
+
+    with (
+        patch("apps.bots.common.urls.context.get_cached_link_content", lookup),
+        patch("apps.bots.common.urls.classify_attachment_caption", AsyncMock(
+            return_value=SimpleNamespace(kind="empty", caption=None)
+        )),
+        patch("apps.bots.common.urls.deliver_md_result", delivered),
+        patch("apps.bots.common.urls.context.store_artifact_message", AsyncMock()),
+        patch("apps.bots.common.urls._submit_async_urls", AsyncMock()) as submit,
+    ):
+        await handle_urls_message(
+            event, ctx, event.text or "", "usso-1", "fa", workspace_id="ws-1"
+        )
+
+    submit.assert_not_awaited()
+    lookup.assert_awaited_once()
+    assert delivered.await_args.kwargs["result"] == "Previously extracted X post"
 
 
 @pytest.mark.asyncio

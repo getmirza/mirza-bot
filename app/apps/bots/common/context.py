@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import cast
+from urllib.parse import urlsplit
 
 from apps.ai.clients import (
     CompletionClient,
@@ -295,6 +297,56 @@ def _message_is_in_scope(
     if user_id:
         return stored.user_id == user_id and not stored.workspace_id
     return True
+
+
+def _link_identity(url: str) -> tuple[str, str]:
+    """Return a stable key and search pattern for a previously sent link."""
+    parsed = urlsplit(url)
+    status = re.fullmatch(r"/[^/]+/status/(\d+)/?(?:video/\d+)?/?", parsed.path)
+    if parsed.netloc.lower() in {
+        "x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com"
+    } and status:
+        post_id = status[1]
+        return f"x:{post_id}", rf"(?:x|twitter)\.com/[^\s/]*/status/{post_id}(?:/|\?|#|\s|$)"
+    return url, re.escape(url)
+
+
+async def get_cached_link_content(
+    platform: str,
+    platform_chat_id: int | str,
+    url: str,
+    *,
+    chat_type: str,
+    user_id: str | None = None,
+    workspace_id: str | None = None,
+) -> str | None:
+    """Find an earlier extraction by joining the sent link to its delivered result."""
+    _, pattern = _link_identity(url)
+    sources = await models.MessageLog.find({
+        "platform": platform,
+        "chat_id": str(platform_chat_id),
+        "direction": "inbound",
+        "content": {"$regex": pattern, "$options": "i"},
+    }).sort("-created_at").limit(100).to_list()
+    for source in sources:
+        if not source.message_id:
+            continue
+        replies = await models.Message.find({
+            "platform": platform,
+            "platform_chat_id": str(platform_chat_id),
+            "reply_to_platform_message_id": str(source.message_id),
+            "role": "assistant",
+            "artifact_id": {"$ne": None},
+        }).sort("-created_at").limit(20).to_list()
+        for reply in replies:
+            if chat_type not in GROUP_CHAT_TYPES and not _message_is_in_scope(
+                reply, user_id=user_id, workspace_id=workspace_id
+            ):
+                continue
+            artifact = await models.Artifact.get(reply.artifact_id)
+            if artifact and artifact.content and artifact.content.strip():
+                return artifact.content
+    return None
 
 
 GROUP_CHAT_TYPES = frozenset({"group", "supergroup"})
