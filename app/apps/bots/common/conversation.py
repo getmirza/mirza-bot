@@ -2,12 +2,13 @@
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+from collections.abc import Iterator
 
 _topic: ContextVar[tuple[str, int] | None] = ContextVar("conversation_topic", default=None)
 
 
 @contextmanager
-def topic_scope(chat_id: object, thread_id: object):
+def topic_scope(chat_id: object, thread_id: object) -> Iterator[None]:
     """Bind a verified input's topic for the lifetime of one async operation."""
     value = (str(chat_id), thread_id) if isinstance(thread_id, int) and not isinstance(thread_id, bool) else None
     token = _topic.set(value)

@@ -5,24 +5,30 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
-from typing import Any
+from collections.abc import Iterator
 from uuid import uuid4
 
 import httpx
 from pymongo import ReturnDocument
+from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.errors import DuplicateKeyError
 
 from apps.bots.common.models import ActionRequest, MessageLog, TaskDelivery
+from utils.prom import Gauge, REGISTRY
 
 logger = logging.getLogger(__name__)
 RETRY_DELAYS = (5, 30, 120)
 LEASE_SECONDS = 300
 _active: ContextVar[tuple[str, str] | None] = ContextVar("delivery_receipt", default=None)
+DELIVERY_STATES = ("pending", "sending", "retry", "uncertain", "escalated", "delivered")
+BACKLOG = REGISTRY.register(Gauge("mirza_bot_delivery_backlog", "Durable task delivery states.", {"state": DELIVERY_STATES}))
+OPEN_CASES = REGISTRY.register(Gauge("mirza_bot_feedback_open_cases", "Support cases awaiting resolution.", {}))
+OVERDUE = REGISTRY.register(Gauge("mirza_bot_delivery_overdue", "Tasks beyond their absolute deadline.", {}))
 
 
-def collection() -> Any:
+def collection() -> AsyncCollection:
     """Return the initialized durable ledger collection."""
     return TaskDelivery.get_pymongo_collection()
 
@@ -34,13 +40,11 @@ async def get(task_uid: str) -> dict | None:
 
 async def register(task_uid: str, task_type: str, user_id: str, meta: dict) -> None:
     """Insert trusted routing once; never overwrite it on callback or retry."""
-    try:
+    with suppress(DuplicateKeyError):
         await TaskDelivery(
             task_uid=task_uid, task_type=task_type, user_id=user_id,
             meta_data=dict(meta), submitted_at=time.time(),
         ).insert()
-    except DuplicateKeyError:
-        pass
 
 
 async def claim(task_uid: str, *, now: float | None = None) -> str | None:
@@ -62,7 +66,7 @@ async def claim(task_uid: str, *, now: float | None = None) -> str | None:
 
 
 @contextmanager
-def sending(task_uid: str, token: str):
+def sending(task_uid: str, token: str) -> Iterator[None]:
     """Bind receipts to this attempt, isolated across concurrent callbacks."""
     context_token = _active.set((task_uid, token))
     try:
@@ -108,7 +112,8 @@ async def finish(task_uid: str, token: str) -> None:
     key = (row or {}).get("meta_data", {}).get("action_key")
     if key:
         await ActionRequest.get_pymongo_collection().update_one(
-            {"action_key": key, "task_uid": task_uid}, {"$set": {"state": "done"}},
+            {"action_key": key, "$or": [{"task_uid": task_uid}, {"state": "submitting", "task_uid": None}]},
+            {"$set": {"state": "done", "task_uid": task_uid}},
         )
 
 
@@ -120,7 +125,7 @@ def definitely_unsent(exc: BaseException) -> bool:
 
 
 def ambiguous(exc: BaseException) -> bool:
-    """A request timeout/disconnect may mean the messenger accepted the send."""
+    """Detect sends whose acceptance cannot safely be inferred."""
     return isinstance(exc, (TimeoutError, httpx.ReadTimeout, httpx.WriteTimeout,
                             httpx.ReadError, httpx.WriteError, ConnectionError))
 
@@ -182,12 +187,21 @@ async def recover_once() -> None:
     )
     rows = await collection().find({"delivery_state": {"$in": ["retry", "uncertain", "escalated"]}}).to_list(length=1000)
     for row in rows:
+        if row["delivery_state"] == "retry" and now - row["submitted_at"] > 14400:
+            await collection().update_one({"task_uid": row["task_uid"]},
+                {"$set": {"delivery_state": "escalated", "failure_type": "delivery_deadline"}})
+            await feedback_cases.for_task(row)
+            continue
         if row["delivery_state"] == "retry" and row["retry_at"] <= now:
             await _handle_completed_task(row)
         elif row["delivery_state"] in {"uncertain", "escalated"}:
             await reconcile(row["task_uid"])
             await feedback_cases.for_task(row, kind="delivery_uncertain" if row["delivery_state"] == "uncertain" else "technical")
     await feedback_cases.resolve_ready_once()
+    for state in DELIVERY_STATES:
+        BACKLOG.set(await collection().count_documents({"delivery_state": state}), state=state)
+    OPEN_CASES.set(await feedback_cases.collection().count_documents({"status": {"$ne": "resolved"}}))
+    OVERDUE.set(await collection().count_documents({"processing_state": "timeout"}))
 
 
 async def _run() -> None:
@@ -199,6 +213,11 @@ async def _run() -> None:
         await asyncio.sleep(5)
 
 
+_workers: set[asyncio.Task] = set()
+
+
 def start_delivery_recovery() -> None:
     """Start the supervised recovery loop in the application lifecycle."""
-    asyncio.create_task(_run(), name="delivery-recovery")
+    worker = asyncio.create_task(_run(), name="delivery-recovery")
+    _workers.add(worker)
+    worker.add_done_callback(_workers.discard)

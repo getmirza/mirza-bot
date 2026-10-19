@@ -299,6 +299,12 @@ async def _poll_task(task: dict, now: float) -> None:
 
         status = data.get("task_status")
         if status not in ("completed", "error"):
+            from apps.ai import delivery_ledger
+
+            state = "queued" if status in {"init", "queued", "pending"} else "processing"
+            task["processing_state"] = state
+            await delivery_ledger.collection().update_one({"task_uid": task["task_uid"]},
+                {"$set": {"processing_state": state}})
             await _handle_still_processing(task, submitted_at, now)
             return
 

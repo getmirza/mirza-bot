@@ -119,3 +119,28 @@ async def test_completed_callback_failure_is_retried_through_the_shared_path():
         await routes._deliver_result(payload, "promptic")
     assert (await ledger.get("task"))["delivery_state"] == "retry"
 
+
+async def test_delivery_retry_reuses_prepared_result_without_another_model_call():
+    from apps.ai import routes
+    from apps.ai.schemas import TaskWebhookPayload
+    from apps.bots.common.renderer_registry import register_renderer
+
+    await register()
+    register_renderer("test", AsyncMock())
+    payload = TaskWebhookPayload(uid="task", task_status="completed", result="source")
+    calls = 0
+
+    async def send(**kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise httpx.ConnectError("not connected")
+        await ledger.note_receipt(77)
+
+    with patch.object(routes, "_transform_completed_result", AsyncMock(return_value=("prepared", "source"))) as transform, patch.object(routes, "_deliver_completed_content", send):
+        await routes._deliver_result(payload, "promptic")
+        await ledger.collection().update_one({"task_uid": "task"}, {"$set": {"retry_at": 0}})
+        await routes._deliver_result(payload, "promptic")
+    transform.assert_awaited_once()
+    assert (await ledger.get("task"))["delivery_state"] == "delivered"
+

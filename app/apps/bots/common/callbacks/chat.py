@@ -187,10 +187,16 @@ async def handle_action_callback(
             logger.exception("Promptic action %s submission failed", action_name)
             task_uid = ""
         if not task_uid:
+            from apps.bots.common import feedback_cases
+
+            case = await feedback_cases.for_task({
+                "task_uid": f"action-{action_key}", "user_id": usso_uid,
+                "meta_data": {**meta, "platform_user_id": str(event.sender.id) if event.sender else ""},
+            }, kind="delivery_uncertain")
             await ctx.renderer.edit_message(
                 event.chat_id,
                 processing_msg_id,
-                text("messages.file_processing_error", locale=ui_locale),
+                f"ثبت درخواست تأیید نشد؛ برای جلوگیری از هزینهٔ تکراری در حال پیگیری است. گزارش: {case['case_id']}",
             )
     return True
 

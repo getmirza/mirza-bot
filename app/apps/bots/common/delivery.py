@@ -328,13 +328,17 @@ async def _deliver_chat_chunks(
     renderer: BotRenderer, *, chat_id: int | str, message_id: int | str,
     result: str, content_type: str, include_actions: bool,
     processing_message_id: int | str | None, locale: str, audio_button: bool,
+    free_fallback: bool = False,
 ) -> DeliveryOutcome:
     """Keep every Telegram result readable in chat, including rich fallback."""
     from apps.ai.delivery_ledger import note_receipt
 
     chunks = chat_chunks(result)
     ids: list[int | str] = []
-    keyboard = kb.md_result_keyboard(content_type, audio_button=audio_button) if include_actions else None
+    keyboard = _result_keyboard(
+        kb.md_result_keyboard(content_type, audio_button=audio_button) if include_actions else None,
+        free_fallback, locale,
+    )
     for index, chunk in enumerate(chunks):
         # Renderers use HTML; escape plain text so source markup is never executed.
         body = escape(chunk)
@@ -399,9 +403,10 @@ async def deliver_result(
     if getattr(renderer, "platform", None) == "telegram" and not force_docx:
         outcome = await _deliver_chat_chunks(
             renderer, chat_id=chat_id, message_id=message_id,
-            result=result + (_free_fallback_suffix(locale) if free_fallback else ""),
+            result=result + ("\n\n" + text("messages.free_fallback_notice", locale=locale) if free_fallback else ""),
             content_type=content_type, include_actions=include_actions,
             processing_message_id=processing_message_id, locale=locale, audio_button=audio_button,
+            free_fallback=free_fallback,
         )
         outcome.base_name = _result_name(content_type, user_id or "", file_name_hint, content=result)
         return outcome

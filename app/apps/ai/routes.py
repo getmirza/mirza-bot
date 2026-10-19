@@ -741,7 +741,16 @@ async def _deliver_result_inner(
         return
 
     artifact_content = result
-    prepared = await _transform_completed_result(
+    from apps.ai import delivery_ledger
+    from apps.bots.common.models import Artifact
+
+    durable = await delivery_ledger.get(payload.uid)
+    prepared_artifact = None
+    if durable and durable.get("prepared_artifact_id"):
+        prepared_artifact = await Artifact.get(durable["prepared_artifact_id"])
+        if not prepared_artifact or prepared_artifact.user_id != str(user_id):
+            raise RuntimeError("Prepared output is missing or belongs to another owner")
+    prepared = (prepared_artifact.content, artifact_content) if prepared_artifact else await _transform_completed_result(
         payload=payload,
         content_type=content_type,
         meta=meta,
@@ -755,6 +764,12 @@ async def _deliver_result_inner(
     if prepared is None:
         return
     result, artifact_content = prepared
+    if durable and not prepared_artifact and user_id:
+        saved = Artifact(user_id=str(user_id), workspace_id=str(meta.get("workspace_id") or user_id),
+                         source_type="delivery_prepared", content=result)
+        await saved.save()
+        await delivery_ledger.collection().update_one({"task_uid": payload.uid},
+            {"$set": {"prepared_artifact_id": str(saved.id)}})
 
     await _deliver_completed_content(
         payload=payload,

@@ -69,6 +69,18 @@ async def db(mongo_client: object) -> AsyncGenerator[None]:
     logging.info("Cleaning up database")
 
 
+@pytest_asyncio.fixture(autouse=True)
+async def isolated_delivery_state(db: None) -> AsyncGenerator[None]:
+    """Keep durable delivery/action/support records isolated between scenarios."""
+    from apps.bots.common.models import ActionRequest, FeedbackCase, TaskDelivery
+
+    for model in (ActionRequest, FeedbackCase, TaskDelivery):
+        await model.delete_all()
+    yield
+    for model in (ActionRequest, FeedbackCase, TaskDelivery):
+        await model.delete_all()
+
+
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     for item in items:
         for fixture_name in ("setup_debugpy", "db"):

@@ -141,14 +141,21 @@ async def touch(task_uid: str) -> None:
 
 async def mark_progress_notified(task_uid: str, at: float) -> None:
     """Record when the last "still processing" update was sent for a task."""
-    redis = require_redis()
-    await redis.hset(
-        _key(task_uid), key="last_progress_notified_at", value=str(at)
-    )
+    from apps.ai import delivery_ledger
+
+    await delivery_ledger.collection().update_one({"task_uid": task_uid},
+        {"$set": {"last_progress_notified_at": at}})
+    redis = get_redis()
+    if redis is not None:
+        await redis.hset(_key(task_uid), key="last_progress_notified_at", value=str(at))
 
 
 async def mark_real_progress(task_uid: str, at: float) -> None:
     """Record a provider progress report, so a moving task never counts as late."""
+    from apps.ai import delivery_ledger
+
+    await delivery_ledger.collection().update_one({"task_uid": task_uid},
+        {"$set": {"last_real_progress_at": at}})
     redis: Redis | None = get_redis()
     if redis is None:
         # Best effort: without it a task is judged from submission time.

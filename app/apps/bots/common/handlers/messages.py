@@ -333,7 +333,7 @@ async def _handle_slash_commands(
 
 async def _processing_text(event: MessageEvent, locale: str) -> str:
     """Acknowledge text, with duration, coin estimate and time estimate when known."""
-    lines = [text("messages.processing", locale=locale)]
+    lines = ["درخواست دریافت شد؛ در حال دریافت فایل هستم." if locale == "fa" else "Request received; receiving the file."]
     estimate = processing_estimate_line(event.file, locale)
     if estimate:
         lines.append(estimate)
@@ -671,6 +671,7 @@ async def _handle_chat_text(
 
     if is_feedback_text(cleaned):
         await _acknowledge_feedback(event, ctx, cleaned, locale, user_id=usso_uid)
+        return
 
     if _is_long_paste_for_actions(cleaned):
         delivery = await deliver_md_result(

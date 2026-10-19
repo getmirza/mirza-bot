@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from contextlib import suppress
 from collections.abc import Awaitable, Callable
-from typing import Any
 from uuid import uuid4
 
 from pymongo import ReturnDocument
+from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.errors import DuplicateKeyError
 
 from apps.bots.common.models import FeedbackCase
+from apps.bots.common.events import CallbackEvent
+from apps.bots.common.handler_context import BotRuntimeContext, EventRenderer
 
 logger = logging.getLogger(__name__)
 LABELS = {
@@ -20,7 +23,7 @@ LABELS = {
 }
 
 
-def collection() -> Any:
+def collection() -> AsyncCollection:
     """Return the private support collection."""
     return FeedbackCase.get_pymongo_collection()
 
@@ -35,14 +38,12 @@ async def register(*, platform: str, bot_name: str, chat_id: str, message_id: st
                    kind: str = "unclassified") -> dict:
     """Persist one case per source message; never copy private content."""
     key = hashlib.sha256(f"{platform}:{bot_name}:{chat_id}:{message_id}:{task_uid or ''}".encode()).hexdigest()
-    try:
+    with suppress(DuplicateKeyError):
         await FeedbackCase(
             case_id=uuid4().hex[:20], source_key=key, platform=platform,
             bot_name=bot_name, chat_id=chat_id, message_id=message_id,
             user_id=user_id, platform_user_id=platform_user_id, task_uid=task_uid, kind=kind,
         ).insert()
-    except DuplicateKeyError:
-        pass
     return await collection().find_one({"source_key": key})
 
 
@@ -139,7 +140,7 @@ async def resolve_ready_once() -> None:
         if not renderer:
             continue
 
-        async def notify(row: dict = case, target: Any = renderer) -> object:
+        async def notify(row: dict = case, target: EventRenderer = renderer) -> object:
             sent = await target.send_text(row["chat_id"],
                 f"گزارش {row['case_id']} بررسی شد. بازآزمایی همان مشکل روی نسخهٔ جدید موفق بود.",
                 reply_to=row["message_id"])
@@ -148,7 +149,7 @@ async def resolve_ready_once() -> None:
         await resolve(case["case_id"], case["evidence"], notify)
 
 
-async def handle_status_callback(event: Any, ctx: Any) -> bool:
+async def handle_status_callback(event: CallbackEvent, ctx: BotRuntimeContext) -> bool:
     """Show a report only to its original reporter; no public mutation API."""
     if not event.data.startswith("feedback:"):
         return False
