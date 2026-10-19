@@ -209,8 +209,11 @@ async def _try_delete(
         logger.debug("Failed to delete message %s in chat %s", msg_id, chat_id)
 
 
-def rich_eligible(renderer: object, result: str, *, free_fallback: bool = False) -> bool:
-    """True when this result may go out as a Telegram rich message.
+def rich_eligible(
+    renderer: object, result: str, *, free_fallback: bool = False
+) -> bool:
+    """
+    True when this result may go out as a Telegram rich message.
 
     The API limit is in UTF-8 bytes; Persian text is about two bytes per character,
     so length is measured in bytes. The free-fallback notice is HTML, so those
@@ -302,7 +305,9 @@ async def _deliver_rich(
         media_file_id=media_file_id,
         current_format="md",
         toolkit_artifact_id=artifact_id,
-        base_name=_result_name(content_type, user_id or "", file_name_hint, content=result),
+        base_name=_result_name(
+            content_type, user_id or "", file_name_hint, content=result
+        ),
         message_ids=[sent_id],
     )
 
@@ -325,9 +330,16 @@ def chat_chunks(value: str, limit: int = 3500) -> list[str]:
 
 
 async def _deliver_chat_chunks(
-    renderer: BotRenderer, *, chat_id: int | str, message_id: int | str,
-    result: str, content_type: str, include_actions: bool,
-    processing_message_id: int | str | None, locale: str, audio_button: bool,
+    renderer: BotRenderer,
+    *,
+    chat_id: int | str,
+    message_id: int | str,
+    result: str,
+    content_type: str,
+    include_actions: bool,
+    processing_message_id: int | str | None,
+    locale: str,
+    audio_button: bool,
     free_fallback: bool = False,
 ) -> DeliveryOutcome:
     """Keep every Telegram result readable in chat, including rich fallback."""
@@ -336,14 +348,19 @@ async def _deliver_chat_chunks(
     chunks = chat_chunks(result)
     ids: list[int | str] = []
     keyboard = _result_keyboard(
-        kb.md_result_keyboard(content_type, audio_button=audio_button) if include_actions else None,
-        free_fallback, locale,
+        kb.md_result_keyboard(content_type, audio_button=audio_button)
+        if include_actions
+        else None,
+        free_fallback,
+        locale,
     )
     for index, chunk in enumerate(chunks):
         # Renderers use HTML; escape plain text so source markup is never executed.
         body = escape(chunk)
         if index == len(chunks) - 1 and keyboard:
-            sent = await renderer.send_inline_text(chat_id, body, keyboard, reply_to=message_id)
+            sent = await renderer.send_inline_text(
+                chat_id, body, keyboard, reply_to=message_id
+            )
         else:
             sent = await renderer.send_text(chat_id, body, reply_to=message_id)
         sent_id = getattr(sent, "id", None) or getattr(sent, "message_id", None)
@@ -352,7 +369,9 @@ async def _deliver_chat_chunks(
         await note_receipt(sent_id)
         ids.append(sent_id)
     await _try_delete(renderer, chat_id, processing_message_id)
-    return DeliveryOutcome(message_id=ids[-1] if ids else None, message_ids=ids, current_format="text")
+    return DeliveryOutcome(
+        message_id=ids[-1] if ids else None, message_ids=ids, current_format="text"
+    )
 
 
 async def deliver_result(
@@ -402,13 +421,25 @@ async def deliver_result(
             return rich_outcome
     if getattr(renderer, "platform", None) == "telegram" and not force_docx:
         outcome = await _deliver_chat_chunks(
-            renderer, chat_id=chat_id, message_id=message_id,
-            result=result + ("\n\n" + text("messages.free_fallback_notice", locale=locale) if free_fallback else ""),
-            content_type=content_type, include_actions=include_actions,
-            processing_message_id=processing_message_id, locale=locale, audio_button=audio_button,
+            renderer,
+            chat_id=chat_id,
+            message_id=message_id,
+            result=result
+            + (
+                "\n\n" + text("messages.free_fallback_notice", locale=locale)
+                if free_fallback
+                else ""
+            ),
+            content_type=content_type,
+            include_actions=include_actions,
+            processing_message_id=processing_message_id,
+            locale=locale,
+            audio_button=audio_button,
             free_fallback=free_fallback,
         )
-        outcome.base_name = _result_name(content_type, user_id or "", file_name_hint, content=result)
+        outcome.base_name = _result_name(
+            content_type, user_id or "", file_name_hint, content=result
+        )
         return outcome
     render_markdown = getattr(type(renderer), "render_markdown", None)
     rendered_result = (

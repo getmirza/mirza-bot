@@ -4,22 +4,25 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from contextlib import suppress
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from uuid import uuid4
 
 from pymongo import ReturnDocument
 from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.errors import DuplicateKeyError
 
-from apps.bots.common.models import FeedbackCase
 from apps.bots.common.events import CallbackEvent
 from apps.bots.common.handler_context import BotRuntimeContext, EventRenderer
+from apps.bots.common.models import FeedbackCase
 
 logger = logging.getLogger(__name__)
 LABELS = {
-    "registered": "ثبت‌شده", "investigating": "در بررسی",
-    "needs_evidence": "نیازمند شواهد", "escalated": "ارجاع‌شده", "resolved": "حل‌شده",
+    "registered": "ثبت‌شده",
+    "investigating": "در بررسی",
+    "needs_evidence": "نیازمند شواهد",
+    "escalated": "ارجاع‌شده",
+    "resolved": "حل‌شده",
 }
 
 
@@ -33,39 +36,66 @@ async def get(case_id: str) -> dict | None:
     return await collection().find_one({"case_id": case_id})
 
 
-async def register(*, platform: str, bot_name: str, chat_id: str, message_id: str,
-                   user_id: str, platform_user_id: str, task_uid: str | None = None,
-                   kind: str = "unclassified") -> dict:
+async def register(
+    *,
+    platform: str,
+    bot_name: str,
+    chat_id: str,
+    message_id: str,
+    user_id: str,
+    platform_user_id: str,
+    task_uid: str | None = None,
+    kind: str = "unclassified",
+) -> dict:
     """Persist one case per source message; never copy private content."""
-    key = hashlib.sha256(f"{platform}:{bot_name}:{chat_id}:{message_id}:{task_uid or ''}".encode()).hexdigest()
+    key = hashlib.sha256(
+        f"{platform}:{bot_name}:{chat_id}:{message_id}:{task_uid or ''}".encode()
+    ).hexdigest()
     with suppress(DuplicateKeyError):
         await FeedbackCase(
-            case_id=uuid4().hex[:20], source_key=key, platform=platform,
-            bot_name=bot_name, chat_id=chat_id, message_id=message_id,
-            user_id=user_id, platform_user_id=platform_user_id, task_uid=task_uid, kind=kind,
+            case_id=uuid4().hex[:20],
+            source_key=key,
+            platform=platform,
+            bot_name=bot_name,
+            chat_id=chat_id,
+            message_id=message_id,
+            user_id=user_id,
+            platform_user_id=platform_user_id,
+            task_uid=task_uid,
+            kind=kind,
         ).insert()
     return await collection().find_one({"source_key": key})
 
 
-async def owned(case_id: str, platform: str, platform_user_id: str, chat_id: str) -> dict | None:
+async def owned(
+    case_id: str, platform: str, platform_user_id: str, chat_id: str
+) -> dict | None:
     """Authorize the original reporter and chat before showing case state."""
-    return await collection().find_one({"case_id": case_id, "platform": platform,
-                                      "platform_user_id": platform_user_id, "chat_id": chat_id})
+    return await collection().find_one({
+        "case_id": case_id,
+        "platform": platform,
+        "platform_user_id": platform_user_id,
+        "chat_id": chat_id,
+    })
 
 
 async def for_task(row: dict, *, kind: str = "technical") -> dict:
     """Turn an operational failure into a traceable, deduplicated case."""
     meta = row.get("meta_data") or {}
     case = await register(
-        platform=str(meta.get("platform") or "telegram"), bot_name=str(meta.get("bot_name") or ""),
+        platform=str(meta.get("platform") or "telegram"),
+        bot_name=str(meta.get("bot_name") or ""),
         chat_id=str(meta.get("chat_id") or ""),
         message_id=str(meta.get("reply_to_message_id") or meta.get("message_id") or ""),
         user_id=str(row.get("user_id") or meta.get("user_id") or ""),
         platform_user_id=str(meta.get("platform_user_id") or ""),
-        task_uid=row["task_uid"], kind=kind,
+        task_uid=row["task_uid"],
+        kind=kind,
     )
-    await collection().update_one({"case_id": case["case_id"], "status": "registered"},
-                                  {"$set": {"status": "escalated"}})
+    await collection().update_one(
+        {"case_id": case["case_id"], "status": "registered"},
+        {"$set": {"status": "escalated"}},
+    )
     if not case.get("admin_notified"):
         from apps.ai.routes import _admin_chat_id_for_platform
         from apps.bots.common.admin_notify import notify_admin_with_user_message
@@ -75,12 +105,20 @@ async def for_task(row: dict, *, kind: str = "technical") -> dict:
         admin_id = _admin_chat_id_for_platform(case["platform"])
         if renderer and admin_id:
             success = await notify_admin_with_user_message(
-                renderer, admin_id=admin_id, user_chat_id=case["chat_id"],
-                user_message_id=case["message_id"], platform=case["platform"],
-                context_text=f"گزارش نیازمند پیگیری\nreport: {case['case_id']}\ntask: {row['task_uid']}\nkind: {kind}",
+                renderer,
+                admin_id=admin_id,
+                user_chat_id=case["chat_id"],
+                user_message_id=case["message_id"],
+                platform=case["platform"],
+                context_text=(
+                    f"گزارش نیازمند پیگیری\nreport: {case['case_id']}"
+                    f"\ntask: {row['task_uid']}\nkind: {kind}"
+                ),
             )
-            await collection().update_one({"case_id": case["case_id"]},
-                                          {"$set": {"admin_notified": bool(success)}})
+            await collection().update_one(
+                {"case_id": case["case_id"]},
+                {"$set": {"admin_notified": bool(success)}},
+            )
     return case
 
 
@@ -88,16 +126,22 @@ def valid_evidence(case: dict, evidence: dict) -> bool:
     """Require a failed-before/passed-after replay of the exact same scenario."""
     return bool(
         case.get("kind") == "technical"
-        and evidence.get("before_failed") is True and evidence.get("after_passed") is True
-        and evidence.get("deployed") is True and evidence.get("release")
-        and evidence.get("before_ref") and evidence.get("after_ref")
+        and evidence.get("before_failed") is True
+        and evidence.get("after_passed") is True
+        and evidence.get("deployed") is True
+        and evidence.get("release")
+        and evidence.get("before_ref")
+        and evidence.get("after_ref")
         and evidence.get("before_scenario")
         and evidence.get("before_scenario") == evidence.get("after_scenario")
     )
 
 
-async def resolve(case_id: str, evidence: dict, notify: Callable[[], Awaitable[object]]) -> bool:
-    """Resolve a verified technical case only after its user notice is accepted.
+async def resolve(
+    case_id: str, evidence: dict, notify: Callable[[], Awaitable[object]]
+) -> bool:
+    """
+    Resolve a verified technical case only after its user notice is accepted.
 
     Trusted replay tooling supplies evidence, never user callbacks. The worker
     additionally matches the release against the running service.
@@ -106,8 +150,18 @@ async def resolve(case_id: str, evidence: dict, notify: Callable[[], Awaitable[o
     if not case or not valid_evidence(case, evidence):
         return False
     claimed = await collection().find_one_and_update(
-        {"case_id": case_id, "status": {"$ne": "resolved"}, "resolution_claimed": False},
-        {"$set": {"resolution_claimed": True, "status": "investigating", "evidence": evidence}},
+        {
+            "case_id": case_id,
+            "status": {"$ne": "resolved"},
+            "resolution_claimed": False,
+        },
+        {
+            "$set": {
+                "resolution_claimed": True,
+                "status": "investigating",
+                "evidence": evidence,
+            }
+        },
         return_document=ReturnDocument.AFTER,
     )
     if not claimed:
@@ -116,15 +170,23 @@ async def resolve(case_id: str, evidence: dict, notify: Callable[[], Awaitable[o
         message_id = await notify()
     except Exception:
         # Could have reached the messenger: do not send a duplicate on retry.
-        await collection().update_one({"case_id": case_id}, {"$set": {"status": "escalated"}})
+        await collection().update_one(
+            {"case_id": case_id}, {"$set": {"status": "escalated"}}
+        )
         logger.exception("feedback_resolution_notice_uncertain case=%s", case_id)
         return False
     if message_id is None:
-        await collection().update_one({"case_id": case_id}, {"$set": {"resolution_claimed": False, "status": "needs_evidence"}})
+        await collection().update_one(
+            {"case_id": case_id},
+            {"$set": {"resolution_claimed": False, "status": "needs_evidence"}},
+        )
         return False
-    await collection().update_one({"case_id": case_id}, {
-        "$set": {"status": "resolved", "notice_message_id": str(message_id)},
-    })
+    await collection().update_one(
+        {"case_id": case_id},
+        {
+            "$set": {"status": "resolved", "notice_message_id": str(message_id)},
+        },
+    )
     return True
 
 
@@ -133,17 +195,27 @@ async def resolve_ready_once() -> None:
     from apps.bots.common.renderer_registry import get_renderer
     from utils.version import app_version
 
-    rows = await collection().find({"status": {"$ne": "resolved"}, "evidence.release": app_version(),
-                                    "resolution_claimed": False}).to_list(length=100)
+    rows = (
+        await collection()
+        .find({
+            "status": {"$ne": "resolved"},
+            "evidence.release": app_version(),
+            "resolution_claimed": False,
+        })
+        .to_list(length=100)
+    )
     for case in rows:
         renderer = get_renderer(case["bot_name"])
         if not renderer:
             continue
 
         async def notify(row: dict = case, target: EventRenderer = renderer) -> object:
-            sent = await target.send_text(row["chat_id"],
-                f"گزارش {row['case_id']} بررسی شد. بازآزمایی همان مشکل روی نسخهٔ جدید موفق بود.",
-                reply_to=row["message_id"])
+            sent = await target.send_text(
+                row["chat_id"],
+                f"گزارش {row['case_id']} بررسی شد. "
+                "بازآزمایی همان مشکل روی نسخهٔ جدید موفق بود.",
+                reply_to=row["message_id"],
+            )
             return getattr(sent, "id", None) or getattr(sent, "message_id", None)
 
         await resolve(case["case_id"], case["evidence"], notify)
@@ -154,8 +226,13 @@ async def handle_status_callback(event: CallbackEvent, ctx: BotRuntimeContext) -
     if not event.data.startswith("feedback:"):
         return False
     sender = str(event.sender.id) if event.sender else ""
-    case = await owned(event.data.split(":", 1)[1], event.platform, sender, str(event.chat_id))
-    body = (f"وضعیت گزارش {case['case_id']}: {LABELS[case['status']]}" if case
-            else "گزارش در دسترس نیست یا متعلق به این حساب نیست.")
+    case = await owned(
+        event.data.split(":", 1)[1], event.platform, sender, str(event.chat_id)
+    )
+    body = (
+        f"وضعیت گزارش {case['case_id']}: {LABELS[case['status']]}"
+        if case
+        else "گزارش در دسترس نیست یا متعلق به این حساب نیست."
+    )
     await ctx.renderer.send_text(event.chat_id, body, reply_to=event.message_id)
     return True

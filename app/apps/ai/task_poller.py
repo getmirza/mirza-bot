@@ -157,9 +157,9 @@ async def _notify_progress(task: dict, now: float) -> None:
 
 
 async def _notify_timeout(task: dict) -> None:
-    from apps.bots.common.renderer_registry import get_renderer
     from apps.ai import delivery_ledger
     from apps.bots.common import feedback_cases
+    from apps.bots.common.renderer_registry import get_renderer
 
     meta = task.get("meta_data") or {}
     task_uid = task["task_uid"]
@@ -184,9 +184,12 @@ async def _notify_timeout(task: dict) -> None:
         else:
             logger.error("Poller: no renderer for bot %s (timeout)", bot_name)
 
-    await delivery_ledger.collection().update_one({"task_uid": task_uid}, {
-        "$set": {"delivery_state": "escalated", "processing_state": "timeout"},
-    })
+    await delivery_ledger.collection().update_one(
+        {"task_uid": task_uid},
+        {
+            "$set": {"delivery_state": "escalated", "processing_state": "timeout"},
+        },
+    )
     await feedback_cases.for_task(task)
     await pending_tasks.remove(task_uid)
     await task_lifecycle.record_timeout(task)
@@ -301,10 +304,13 @@ async def _poll_task(task: dict, now: float) -> None:
         if status not in ("completed", "error"):
             from apps.ai import delivery_ledger
 
-            state = "queued" if status in {"init", "queued", "pending"} else "processing"
+            state = (
+                "queued" if status in {"init", "queued", "pending"} else "processing"
+            )
             task["processing_state"] = state
-            await delivery_ledger.collection().update_one({"task_uid": task["task_uid"]},
-                {"$set": {"processing_state": state}})
+            await delivery_ledger.collection().update_one(
+                {"task_uid": task["task_uid"]}, {"$set": {"processing_state": state}}
+            )
             await _handle_still_processing(task, submitted_at, now)
             return
 
@@ -326,8 +332,7 @@ async def _poll_once() -> None:
             "ConnectionError",
             "ConnectionResetError",
         } or (
-            "redis" in module
-            and name.endswith(("Error", "Timeout", "TimeoutError"))
+            "redis" in module and name.endswith(("Error", "Timeout", "TimeoutError"))
         ):
             logger.warning(
                 "Poller: transient redis failure fetching pending tasks: %s: %s",

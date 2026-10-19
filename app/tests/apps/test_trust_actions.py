@@ -8,7 +8,9 @@ from apps.bots.common.conversation import thread_kwargs, topic_scope
 
 async def test_simultaneous_callbacks_only_admit_one_billable_action():
     key = action_requests.key("telegram", 12, 7, "owner", "workspace", "summarize")
-    admitted = await asyncio.gather(action_requests.claim(key), action_requests.claim(key))
+    admitted = await asyncio.gather(
+        action_requests.claim(key), action_requests.claim(key)
+    )
     assert sum(admitted) == 1
     await action_requests.submitted(key, "task-1")
     assert not await action_requests.claim(key)
@@ -28,5 +30,6 @@ async def test_topic_context_does_not_leak_between_concurrent_requests_or_admin(
             await asyncio.sleep(0)
             assert thread_kwargs(12) == {"message_thread_id": topic}
             assert thread_kwargs(999) == {}
+
     await asyncio.gather(check(10), check(20))
     assert thread_kwargs(12) == {}

@@ -1,6 +1,5 @@
 """Inbound text / file / URL message orchestration."""
 
-
 from __future__ import annotations
 
 import logging
@@ -45,7 +44,7 @@ from apps.bots.common.onboarding import (
     is_typed_phone_rejection,
     typed_phone_rejection_message,
 )
-from apps.bots.common.pricing import processing_eta_line, processing_estimate_line
+from apps.bots.common.pricing import processing_estimate_line, processing_eta_line
 from apps.bots.common.typing_keepalive import keep_typing
 from apps.bots.common.urls import handle_urls_message
 from server.config import Settings
@@ -164,9 +163,7 @@ async def _handle_start_command(
                 event.platform, messenger_id, referral_code
             )
         if gift_code and messenger_id:
-            await referrals.stash_pending_gift(
-                event.platform, messenger_id, gift_code
-            )
+            await referrals.stash_pending_gift(event.platform, messenger_id, gift_code)
         await prompt_contact(ctx, event, locale)
         return
     if status == VerifiedUserStatus.no_platform_user:
@@ -333,7 +330,11 @@ async def _handle_slash_commands(
 
 async def _processing_text(event: MessageEvent, locale: str) -> str:
     """Acknowledge text, with duration, coin estimate and time estimate when known."""
-    lines = ["درخواست دریافت شد؛ در حال دریافت فایل هستم." if locale == "fa" else "Request received; receiving the file."]
+    lines = [
+        "درخواست دریافت شد؛ در حال دریافت فایل هستم."
+        if locale == "fa"
+        else "Request received; receiving the file."
+    ]
     estimate = processing_estimate_line(event.file, locale)
     if estimate:
         lines.append(estimate)
@@ -446,6 +447,7 @@ async def _handle_inbound_file(
     except Exception as exc:
         logger.exception("File processing failed")
         from apps.ai.insights import emit_job_event
+
         if usso_uid:
             await emit_job_event(
                 "job_failed",
@@ -705,7 +707,9 @@ async def _handle_chat_text(
                 )
             except Exception:
                 logger.debug(
-                    "long-text actions hint failed chat=%s", event.chat_id, exc_info=True
+                    "long-text actions hint failed chat=%s",
+                    event.chat_id,
+                    exc_info=True,
                 )
         return
 
@@ -789,8 +793,12 @@ async def _handle_chat_text(
 
 
 async def _acknowledge_feedback(
-    event: MessageEvent, ctx: BotRuntimeContext, cleaned: str, locale: str,
-    *, user_id: str = "",
+    event: MessageEvent,
+    ctx: BotRuntimeContext,
+    cleaned: str,
+    locale: str,
+    *,
+    user_id: str = "",
 ) -> None:
     """Acknowledge durable registration, separately track admin delivery."""
     from apps.bots.common import feedback_cases
@@ -799,24 +807,41 @@ async def _acknowledge_feedback(
     linked = None
     if event.reply_to:
         linked = await context.get_artifact_by_platform_message(
-            event.platform, str(event.chat_id), str(event.reply_to.message_id),
-            user_id=user_id, workspace_id=None,
+            event.platform,
+            str(event.chat_id),
+            str(event.reply_to.message_id),
+            user_id=user_id,
+            workspace_id=None,
         )
     case = await feedback_cases.register(
-        platform=event.platform, bot_name=ctx.bot_name, chat_id=str(event.chat_id),
-        message_id=str(event.message_id), user_id=user_id,
+        platform=event.platform,
+        bot_name=ctx.bot_name,
+        chat_id=str(event.chat_id),
+        message_id=str(event.message_id),
+        user_id=user_id,
         platform_user_id=str(event.sender.id) if event.sender else "",
         task_uid=(linked.meta_data or {}).get("task_uid") if linked else None,
-        kind="quality" if any(word in cleaned for word in ("کیفیت", "خلاصه", "لب مطلب")) else "unclassified",
+        kind="quality"
+        if any(word in cleaned for word in ("کیفیت", "خلاصه", "لب مطلب"))
+        else "unclassified",
     )
     notified = await notify_admin_of_feedback(ctx.renderer, event, cleaned)
-    await feedback_cases.collection().update_one({"case_id": case["case_id"]},
-        {"$set": {"admin_notified": bool(notified)}})
+    await feedback_cases.collection().update_one(
+        {"case_id": case["case_id"]}, {"$set": {"admin_notified": bool(notified)}}
+    )
     try:
         await ctx.renderer.send_inline_text(
             event.chat_id,
             f"گزارشت ثبت شد. شناسهٔ پیگیری: {case['case_id']}",
-            InlineKeyboard(rows=[[InlineButton("وضعیت گزارش", callback_data=f"feedback:{case['case_id']}")]]),
+            InlineKeyboard(
+                rows=[
+                    [
+                        InlineButton(
+                            "وضعیت گزارش", callback_data=f"feedback:{case['case_id']}"
+                        )
+                    ]
+                ]
+            ),
             reply_to=event.message_id,
         )
     except Exception:
@@ -882,9 +907,7 @@ async def _handle_message_event(
     if not text_value and not event.file:
         return
 
-    async with keep_typing(
-        ctx.renderer, event.chat_id, bot_name=ctx.bot_name
-    ):
+    async with keep_typing(ctx.renderer, event.chat_id, bot_name=ctx.bot_name):
         if await _handle_slash_commands(event, ctx, text_value, locale):
             return
 

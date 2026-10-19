@@ -196,7 +196,8 @@ async def handle_urls_message(
         await ctx.renderer.send_text(
             event.chat_id,
             "این نوع پیوند پشتیبانی نمی‌شود. پیوند عمومیِ یک پست یا خود فایل را بفرست."
-            if locale == "fa" else "This link type is not supported. Send a public post URL or the file itself.",
+            if locale == "fa"
+            else "This link type is not supported. Send a public post URL or the file itself.",
             reply_to=event.message_id,
         )
         classified = [(url, kind) for url, kind in classified if kind != "unsupported"]

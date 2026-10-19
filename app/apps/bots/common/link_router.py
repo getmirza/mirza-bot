@@ -87,8 +87,13 @@ def classify_url(url: str) -> LinkKind:
     parsed = urlparse(target_url)
     host = parsed.netloc.lower().removeprefix("www.")
     if host in {
-        "t.me", "telegram.me", "telegram.dog", "instagram.com",
-        "x.com", "twitter.com", "linkedin.com",
+        "t.me",
+        "telegram.me",
+        "telegram.dog",
+        "instagram.com",
+        "x.com",
+        "twitter.com",
+        "linkedin.com",
     }:
         return LinkKind.unsupported
     return LinkKind.webpage

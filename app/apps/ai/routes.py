@@ -59,7 +59,9 @@ def _blog_publish_error_message(error: Exception) -> str:
         return "انتشار مقاله متوقف شد چون تصویر مقاله آماده نشد؛ پیشنهاد شما حفظ شد."
     if "quality" in str(error).lower() or "گیت کیفیت" in str(error):
         return "پیش‌نویس مقاله از گیت کیفیت عبور نکرد؛ پیشنهاد شما حفظ شد تا اصلاح شود."
-    return "تکمیل انتشار مقاله با خطا روبه‌رو شد؛ پیشنهاد شما حفظ شد و دوباره قابل‌تلاش است."
+    return (
+        "تکمیل انتشار مقاله با خطا روبه‌رو شد؛ پیشنهاد شما حفظ شد و دوباره قابل‌تلاش است."
+    )
 
 
 def _as_chat_id(value: object) -> int | str | None:
@@ -390,9 +392,14 @@ async def _store_completed_delivery(
         if str(chunk_id) == str(delivered_message_id):
             continue
         await store_message(
-            platform=str(meta.get("platform") or "telegram"), platform_chat_id=str(chat_id),
-            platform_message_id=str(chunk_id), role="assistant", content="",
-            user_id=str(user_id), workspace_id=workspace_id, content_type=content_type,
+            platform=str(meta.get("platform") or "telegram"),
+            platform_chat_id=str(chat_id),
+            platform_message_id=str(chunk_id),
+            role="assistant",
+            content="",
+            user_id=str(user_id),
+            workspace_id=workspace_id,
+            content_type=content_type,
             artifact_id=str(stored_artifact.id),
             reply_to_platform_message_id=stored_message.reply_to_platform_message_id,
         )
@@ -490,7 +497,12 @@ async def _deliver_completed_content(
     # When it's available, hand that back as the primary result instead of
     # Markdown -- re-deriving DOCX from the flattened Markdown later would
     # be strictly lower fidelity than the original.
-    if meta.get("output_format") == "docx" and content_type == "document" and ocr_docx_url and ocr_is_long_document:
+    if (
+        meta.get("output_format") == "docx"
+        and content_type == "document"
+        and ocr_docx_url
+        and ocr_is_long_document
+    ):
         source_message_id = _as_message_id(meta.get("reply_to_message_id")) or target_id
         delivery = await deliver_docx_first_result(
             renderer,
@@ -636,8 +648,10 @@ async def _deliver_result(
             logger.error("Delivery rejected: missing trusted task %s", payload.uid)
             return
         await delivery_ledger.register(
-            payload.uid, record.get("task_type", content_type),
-            str(record.get("user_id") or ""), record.get("meta_data") or {},
+            payload.uid,
+            record.get("task_type", content_type),
+            str(record.get("user_id") or ""),
+            record.get("meta_data") or {},
         )
         token = await delivery_ledger.claim(payload.uid)
         if not token:
@@ -646,25 +660,29 @@ async def _deliver_result(
         from apps.bots.common.conversation import topic_scope
 
         meta = record.get("meta_data") or {}
-        with delivery_ledger.sending(payload.uid, token), topic_scope(meta.get("chat_id"), meta.get("message_thread_id")):
+        with (
+            delivery_ledger.sending(payload.uid, token),
+            topic_scope(meta.get("chat_id"), meta.get("message_thread_id")),
+        ):
             try:
                 await delivery_ledger.collection().update_one(
-                    {"task_uid": payload.uid}, {"$set": {"processing_state": payload.task_status}},
+                    {"task_uid": payload.uid},
+                    {"$set": {"processing_state": payload.task_status}},
                 )
                 await _deliver_result_inner(payload, content_type)
                 current = await delivery_ledger.get(payload.uid)
                 if current and current.get("message_ids"):
                     await delivery_ledger.finish(payload.uid, token)
                 else:
-                    await delivery_ledger.failed(payload.uid, token, RuntimeError("No confirmed final output"))
+                    await delivery_ledger.failed(
+                        payload.uid, token, RuntimeError("No confirmed final output")
+                    )
             except Exception as exc:
                 await delivery_ledger.failed(payload.uid, token, exc)
                 logger.exception("Delivery attempt failed for %s", payload.uid)
 
 
-async def _deliver_result_inner(
-    payload: TaskWebhookPayload, content_type: str
-) -> None:
+async def _deliver_result_inner(payload: TaskWebhookPayload, content_type: str) -> None:
     from apps.ai import pending_tasks
 
     if payload.task_status == "error":
@@ -732,11 +750,15 @@ async def _deliver_result_inner(
                     renderer=renderer,
                     chat_id=chat_id,
                     message_id=response_message_id,
-                    title=str(meta.get("blog_title") or meta.get("blog_topic") or "مقاله"),
+                    title=str(
+                        meta.get("blog_title") or meta.get("blog_topic") or "مقاله"
+                    ),
                     token=str(meta.get("blog_token") or ""),
                 )
             except Exception:
-                logger.exception("Failed to notify blog publish error for %s", payload.uid)
+                logger.exception(
+                    "Failed to notify blog publish error for %s", payload.uid
+                )
         await pending_tasks.remove(payload.uid)
         return
 
@@ -750,26 +772,35 @@ async def _deliver_result_inner(
         prepared_artifact = await Artifact.get(durable["prepared_artifact_id"])
         if not prepared_artifact or prepared_artifact.user_id != str(user_id):
             raise RuntimeError("Prepared output is missing or belongs to another owner")
-    prepared = (prepared_artifact.content, artifact_content) if prepared_artifact else await _transform_completed_result(
-        payload=payload,
-        content_type=content_type,
-        meta=meta,
-        result=result,
-        user_prompt=user_prompt,
-        locale=str(locale),
-        renderer=renderer,
-        chat_id=chat_id,
-        user_id=str(user_id) if user_id else None,
+    prepared = (
+        (prepared_artifact.content, artifact_content)
+        if prepared_artifact
+        else await _transform_completed_result(
+            payload=payload,
+            content_type=content_type,
+            meta=meta,
+            result=result,
+            user_prompt=user_prompt,
+            locale=str(locale),
+            renderer=renderer,
+            chat_id=chat_id,
+            user_id=str(user_id) if user_id else None,
+        )
     )
     if prepared is None:
         return
     result, artifact_content = prepared
     if durable and not prepared_artifact and user_id:
-        saved = Artifact(user_id=str(user_id), workspace_id=str(meta.get("workspace_id") or user_id),
-                         source_type="delivery_prepared", content=result)
+        saved = Artifact(
+            user_id=str(user_id),
+            workspace_id=str(meta.get("workspace_id") or user_id),
+            source_type="delivery_prepared",
+            content=result,
+        )
         await saved.save()
-        await delivery_ledger.collection().update_one({"task_uid": payload.uid},
-            {"$set": {"prepared_artifact_id": str(saved.id)}})
+        await delivery_ledger.collection().update_one(
+            {"task_uid": payload.uid}, {"$set": {"prepared_artifact_id": str(saved.id)}}
+        )
 
     await _deliver_completed_content(
         payload=payload,
@@ -1032,7 +1063,6 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
     # Most processing failures are transient: retry once before the user
     # sees anything. A failed retry apologises and promises the result,
     # which the admin delivers with the replay button.
-    from apps.ai import recovery
 
     # Delivery retries must not create another billable provider task.
     recovery_text = error_text
@@ -1207,5 +1237,6 @@ async def promptic_webhook(
 @router.post("/blog/trigger-proposal/")
 async def trigger_blog_proposal() -> dict:
     from apps.bots.blog_automation import trigger_daily_proposal
+
     success = await trigger_daily_proposal()
     return {"status": "ok" if success else "failed"}

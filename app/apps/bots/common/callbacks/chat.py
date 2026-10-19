@@ -66,9 +66,7 @@ async def handle_action_callback(
         return True
     usso_uid, bot_user = verified
     action_name = data.split(":", 1)[1]
-    ui_locale = (
-        (bot_user.preferred_language if bot_user else None) or locale or "fa"
-    )
+    ui_locale = (bot_user.preferred_language if bot_user else None) or locale or "fa"
 
     # Raw Transcript action: delivers the full raw text directly without LLM summarization
     if action_name == "raw_transcript" and user_id:
@@ -108,12 +106,18 @@ async def handle_action_callback(
         from apps.bots.common import action_requests
 
         action_key = action_requests.key(
-            event.platform, ctx.bot_name, event.chat_id, event.message_id,
-            usso_uid, bot_user.telegram_workspace_id if bot_user else None, action_name,
+            event.platform,
+            ctx.bot_name,
+            event.chat_id,
+            event.message_id,
+            usso_uid,
+            bot_user.telegram_workspace_id if bot_user else None,
+            action_name,
         )
         if not await action_requests.claim(action_key):
             await ctx.renderer.send_text(
-                event.chat_id, "این اقدام قبلاً ثبت شده و هنوز در حال پیگیری است.",
+                event.chat_id,
+                "این اقدام قبلاً ثبت شده و هنوز در حال پیگیری است.",
                 reply_to=event.message_id,
             )
             return True
@@ -140,8 +144,7 @@ async def handle_action_callback(
             )
             if isinstance(caption_metadata, str) and caption_metadata.strip():
                 content = (
-                    f"[متادیتای فایل]\n{caption_metadata.strip()}\n\n"
-                    f"[محتوا]\n{content}"
+                    f"[متادیتای فایل]\n{caption_metadata.strip()}\n\n[محتوا]\n{content}"
                 )
                 if action_name == "translate":
                     target_lang = actions.resolve_translate_target_language(
@@ -161,9 +164,7 @@ async def handle_action_callback(
             "bot_name": ctx.bot_name,
             "platform": event.platform,
             "user_id": usso_uid,
-            "workspace_id": (
-                bot_user.telegram_workspace_id if bot_user else None
-            ),
+            "workspace_id": (bot_user.telegram_workspace_id if bot_user else None),
             "locale": ui_locale,
             "action_name": action_name,
             "file_name_hint": output_name,
@@ -176,9 +177,7 @@ async def handle_action_callback(
                 user_id=usso_uid,
                 target_language=target_lang,
                 meta_data=meta,
-                workspace_id=(
-                    bot_user.telegram_workspace_id if bot_user else None
-                ),
+                workspace_id=(bot_user.telegram_workspace_id if bot_user else None),
             )
             task_uid = str(result.get("uid") or result.get("id") or "")
             if task_uid:
@@ -189,10 +188,19 @@ async def handle_action_callback(
         if not task_uid:
             from apps.bots.common import feedback_cases
 
-            case = await feedback_cases.for_task({
-                "task_uid": f"action-{action_key}", "user_id": usso_uid,
-                "meta_data": {**meta, "platform_user_id": str(event.sender.id) if event.sender else ""},
-            }, kind="delivery_uncertain")
+            case = await feedback_cases.for_task(
+                {
+                    "task_uid": f"action-{action_key}",
+                    "user_id": usso_uid,
+                    "meta_data": {
+                        **meta,
+                        "platform_user_id": str(event.sender.id)
+                        if event.sender
+                        else "",
+                    },
+                },
+                kind="delivery_uncertain",
+            )
             await ctx.renderer.edit_message(
                 event.chat_id,
                 processing_msg_id,

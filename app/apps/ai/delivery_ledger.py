@@ -5,9 +5,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Generator
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
-from collections.abc import Iterator
 from uuid import uuid4
 
 import httpx
@@ -16,16 +16,28 @@ from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.errors import DuplicateKeyError
 
 from apps.bots.common.models import ActionRequest, MessageLog, TaskDelivery
-from utils.prom import Gauge, REGISTRY
+from utils.prom import REGISTRY, Gauge
 
 logger = logging.getLogger(__name__)
 RETRY_DELAYS = (5, 30, 120)
 LEASE_SECONDS = 300
-_active: ContextVar[tuple[str, str] | None] = ContextVar("delivery_receipt", default=None)
+_active: ContextVar[tuple[str, str] | None] = ContextVar(
+    "delivery_receipt", default=None
+)
 DELIVERY_STATES = ("pending", "sending", "retry", "uncertain", "escalated", "delivered")
-BACKLOG = REGISTRY.register(Gauge("mirza_bot_delivery_backlog", "Durable task delivery states.", {"state": DELIVERY_STATES}))
-OPEN_CASES = REGISTRY.register(Gauge("mirza_bot_feedback_open_cases", "Support cases awaiting resolution.", {}))
-OVERDUE = REGISTRY.register(Gauge("mirza_bot_delivery_overdue", "Tasks beyond their absolute deadline.", {}))
+BACKLOG = REGISTRY.register(
+    Gauge(
+        "mirza_bot_delivery_backlog",
+        "Durable task delivery states.",
+        {"state": DELIVERY_STATES},
+    )
+)
+OPEN_CASES = REGISTRY.register(
+    Gauge("mirza_bot_feedback_open_cases", "Support cases awaiting resolution.", {})
+)
+OVERDUE = REGISTRY.register(
+    Gauge("mirza_bot_delivery_overdue", "Tasks beyond their absolute deadline.", {})
+)
 
 
 def collection() -> AsyncCollection:
@@ -42,8 +54,11 @@ async def register(task_uid: str, task_type: str, user_id: str, meta: dict) -> N
     """Insert trusted routing once; never overwrite it on callback or retry."""
     with suppress(DuplicateKeyError):
         await TaskDelivery(
-            task_uid=task_uid, task_type=task_type, user_id=user_id,
-            meta_data=dict(meta), submitted_at=time.time(),
+            task_uid=task_uid,
+            task_type=task_type,
+            user_id=user_id,
+            meta_data=dict(meta),
+            submitted_at=time.time(),
         ).insert()
 
 
@@ -51,22 +66,35 @@ async def claim(task_uid: str, *, now: float | None = None) -> str | None:
     """Claim one send attempt. An expired send requires reconciliation first."""
     now = time.time() if now is None else now
     await collection().update_one(
-        {"task_uid": task_uid, "delivery_state": "sending", "lease_until": {"$lte": now}},
+        {
+            "task_uid": task_uid,
+            "delivery_state": "sending",
+            "lease_until": {"$lte": now},
+        },
         {"$set": {"delivery_state": "uncertain", "failure_type": "worker_interrupted"}},
     )
     token = uuid4().hex
     row = await collection().find_one_and_update(
-        {"task_uid": task_uid, "delivery_state": {"$in": ["pending", "retry"]},
-         "retry_at": {"$lte": now}},
-        {"$set": {"delivery_state": "sending", "lease": token,
-                  "lease_until": now + LEASE_SECONDS}, "$inc": {"attempts": 1}},
+        {
+            "task_uid": task_uid,
+            "delivery_state": {"$in": ["pending", "retry"]},
+            "retry_at": {"$lte": now},
+        },
+        {
+            "$set": {
+                "delivery_state": "sending",
+                "lease": token,
+                "lease_until": now + LEASE_SECONDS,
+            },
+            "$inc": {"attempts": 1},
+        },
         return_document=ReturnDocument.AFTER,
     )
     return token if row else None
 
 
 @contextmanager
-def sending(task_uid: str, token: str) -> Iterator[None]:
+def sending(task_uid: str, token: str) -> Generator[None]:
     """Bind receipts to this attempt, isolated across concurrent callbacks."""
     context_token = _active.set((task_uid, token))
     try:
@@ -102,8 +130,12 @@ async def note_receipt(message_id: object) -> None:
 async def finish(task_uid: str, token: str) -> None:
     """Mark successful delivery only when at least one real receipt exists."""
     result = await collection().update_one(
-        {"task_uid": task_uid, "lease": token, "delivery_state": "sending",
-         "message_ids.0": {"$exists": True}},
+        {
+            "task_uid": task_uid,
+            "lease": token,
+            "delivery_state": "sending",
+            "message_ids.0": {"$exists": True},
+        },
         {"$set": {"delivery_state": "delivered"}},
     )
     if not result.matched_count:
@@ -112,7 +144,13 @@ async def finish(task_uid: str, token: str) -> None:
     key = (row or {}).get("meta_data", {}).get("action_key")
     if key:
         await ActionRequest.get_pymongo_collection().update_one(
-            {"action_key": key, "$or": [{"task_uid": task_uid}, {"state": "submitting", "task_uid": None}]},
+            {
+                "action_key": key,
+                "$or": [
+                    {"task_uid": task_uid},
+                    {"state": "submitting", "task_uid": None},
+                ],
+            },
             {"$set": {"state": "done", "task_uid": task_uid}},
         )
 
@@ -126,11 +164,22 @@ def definitely_unsent(exc: BaseException) -> bool:
 
 def ambiguous(exc: BaseException) -> bool:
     """Detect sends whose acceptance cannot safely be inferred."""
-    return isinstance(exc, (TimeoutError, httpx.ReadTimeout, httpx.WriteTimeout,
-                            httpx.ReadError, httpx.WriteError, ConnectionError))
+    return isinstance(
+        exc,
+        (
+            TimeoutError,
+            httpx.ReadTimeout,
+            httpx.WriteTimeout,
+            httpx.ReadError,
+            httpx.WriteError,
+            ConnectionError,
+        ),
+    )
 
 
-async def failed(task_uid: str, token: str, exc: BaseException, *, now: float | None = None) -> None:
+async def failed(
+    task_uid: str, token: str, exc: BaseException, *, now: float | None = None
+) -> None:
     """Schedule bounded retries only when no send could have been accepted."""
     now = time.time() if now is None else now
     row = await get(task_uid)
@@ -147,8 +196,13 @@ async def failed(task_uid: str, token: str, exc: BaseException, *, now: float | 
             retry_at = max(retry_at, now + wait)
     await collection().update_one(
         {"task_uid": task_uid, "lease": token, "delivery_state": "sending"},
-        {"$set": {"delivery_state": state, "retry_at": retry_at,
-                  "failure_type": type(exc).__name__}},
+        {
+            "$set": {
+                "delivery_state": state,
+                "retry_at": retry_at,
+                "failure_type": type(exc).__name__,
+            }
+        },
     )
 
 
@@ -164,14 +218,19 @@ async def reconcile(task_uid: str) -> bool:
         return False
     meta = row["meta_data"]
     audit = await MessageLog.find_one({
-        "task_uid": task_uid, "direction": "outbound",
-        "chat_id": str(meta.get("chat_id")), "platform": meta.get("platform", "telegram"),
+        "task_uid": task_uid,
+        "direction": "outbound",
+        "chat_id": str(meta.get("chat_id")),
+        "platform": meta.get("platform", "telegram"),
     })
     # A receipt proves at least one send, not that all chunks were delivered.
     if audit and audit.message_id:
-        await collection().update_one({"task_uid": task_uid}, {
-            "$addToSet": {"message_ids": str(audit.message_id)},
-        })
+        await collection().update_one(
+            {"task_uid": task_uid},
+            {
+                "$addToSet": {"message_ids": str(audit.message_id)},
+            },
+        )
     return False  # incomplete/ambiguous delivery always needs inspection
 
 
@@ -185,22 +244,44 @@ async def recover_once() -> None:
         {"delivery_state": "sending", "lease_until": {"$lte": now}},
         {"$set": {"delivery_state": "uncertain", "failure_type": "worker_interrupted"}},
     )
-    rows = await collection().find({"delivery_state": {"$in": ["retry", "uncertain", "escalated"]}}).to_list(length=1000)
+    rows = (
+        await collection()
+        .find({"delivery_state": {"$in": ["retry", "uncertain", "escalated"]}})
+        .to_list(length=1000)
+    )
     for row in rows:
         if row["delivery_state"] == "retry" and now - row["submitted_at"] > 14400:
-            await collection().update_one({"task_uid": row["task_uid"]},
-                {"$set": {"delivery_state": "escalated", "failure_type": "delivery_deadline"}})
+            await collection().update_one(
+                {"task_uid": row["task_uid"]},
+                {
+                    "$set": {
+                        "delivery_state": "escalated",
+                        "failure_type": "delivery_deadline",
+                    }
+                },
+            )
             await feedback_cases.for_task(row)
             continue
         if row["delivery_state"] == "retry" and row["retry_at"] <= now:
             await _handle_completed_task(row)
         elif row["delivery_state"] in {"uncertain", "escalated"}:
             await reconcile(row["task_uid"])
-            await feedback_cases.for_task(row, kind="delivery_uncertain" if row["delivery_state"] == "uncertain" else "technical")
+            await feedback_cases.for_task(
+                row,
+                kind="delivery_uncertain"
+                if row["delivery_state"] == "uncertain"
+                else "technical",
+            )
     await feedback_cases.resolve_ready_once()
     for state in DELIVERY_STATES:
-        BACKLOG.set(await collection().count_documents({"delivery_state": state}), state=state)
-    OPEN_CASES.set(await feedback_cases.collection().count_documents({"status": {"$ne": "resolved"}}))
+        BACKLOG.set(
+            await collection().count_documents({"delivery_state": state}), state=state
+        )
+    OPEN_CASES.set(
+        await feedback_cases.collection().count_documents({
+            "status": {"$ne": "resolved"}
+        })
+    )
     OVERDUE.set(await collection().count_documents({"processing_state": "timeout"}))
 
 
