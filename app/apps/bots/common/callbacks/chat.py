@@ -165,7 +165,9 @@ async def _submit_promptic_action(
             "caption_metadata"
         )
         if isinstance(caption_metadata, str) and caption_metadata.strip():
-            content = f"[متادیتای فایل]\n{caption_metadata.strip()}\n\n[محتوا]\n{content}"
+            content = (
+                f"[متادیتای فایل]\n{caption_metadata.strip()}\n\n[محتوا]\n{content}"
+            )
             if action_name == "translate":
                 target_lang = actions.resolve_translate_target_language(
                     content, ui_locale

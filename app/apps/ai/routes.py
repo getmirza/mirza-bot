@@ -60,9 +60,7 @@ def _blog_publish_error_message(error: Exception) -> str:
             "پیشنهاد شما حفظ شد."
         )
     if status_code and status_code >= 500:
-        return (
-            "سرویس Blog موقتاً پاسخ نداد؛ مقاله منتشر نشد و پیشنهاد شما حفظ شد."
-        )
+        return "سرویس Blog موقتاً پاسخ نداد؛ مقاله منتشر نشد و پیشنهاد شما حفظ شد."
     if "image" in str(error).lower() or "تصویر" in str(error):
         return "انتشار مقاله متوقف شد چون تصویر مقاله آماده نشد؛ پیشنهاد شما حفظ شد."
     if "quality" in str(error).lower() or "گیت کیفیت" in str(error):
@@ -691,6 +689,17 @@ async def _handle_non_completed_status(payload: TaskWebhookPayload) -> None:
     logger.warning("Task %s status=%s ignored", payload.uid, payload.task_status)
 
 
+async def _handle_delivery_status(payload: TaskWebhookPayload) -> bool:
+    """Handle error and in-progress callbacks before completed-result delivery."""
+    if payload.task_status == "error":
+        await _notify_task_error(payload)
+        return True
+    if payload.task_status != "completed":
+        await _handle_non_completed_status(payload)
+        return True
+    return False
+
+
 async def _deliver_result(
     payload: TaskWebhookPayload, content_type: str, source: str = "webhook"
 ) -> None:
@@ -749,12 +758,7 @@ async def _deliver_result(
 async def _deliver_result_inner(payload: TaskWebhookPayload, content_type: str) -> None:
     from apps.ai import pending_tasks
 
-    if payload.task_status == "error":
-        await _notify_task_error(payload)
-        return
-
-    if payload.task_status != "completed":
-        await _handle_non_completed_status(payload)
+    if await _handle_delivery_status(payload):
         return
 
     meta = await _resolve_delivery_meta(payload)

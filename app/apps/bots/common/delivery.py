@@ -212,7 +212,8 @@ async def _try_delete(
 def rich_eligible(
     renderer: object, result: str, *, free_fallback: bool = False
 ) -> bool:
-    """Decide whether this result may go out as a Telegram rich message.
+    """
+    Decide whether this result may go out as a Telegram rich message.
 
     The API limit is in UTF-8 bytes; Persian text is about two bytes per character,
     so length is measured in bytes. The free-fallback notice is HTML, so those
