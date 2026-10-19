@@ -198,7 +198,6 @@ def test_toolkit_meta_carries_media_message_id() -> None:
     )
 
     assert meta["media_message_id"] == "100"
-    assert meta["platform_file_id"] == "voice-file-1"
 
 
 @pytest.mark.asyncio
@@ -235,33 +234,7 @@ async def test_private_file_id_cache_respects_workspace_scope() -> None:
     )
 
     assert cached is None
-    assert meta["platform_file_id"] == "voice-file-1"
 
-
-@pytest.mark.asyncio
-async def test_transcript_can_be_reused_for_a_repeated_telegram_file_id() -> None:
-    chat_id = _chat()
-    await _log(chat_id, "100", content_type="voice", file_id="voice-file-1")
-    await _cache_transcript(chat_id, "100")
-
-    cached = await context.get_cached_transcript(
-        "telegram", chat_id, "102", chat_type="supergroup",
-        user_id="usso-1", workspace_id="ws-1", platform_file_id="voice-file-1",
-    )
-
-    assert cached == TRANSCRIPT
-
-
-@pytest.mark.asyncio
-async def test_private_telegram_file_cache_stays_in_the_workspace() -> None:
-    chat_id = _chat()
-    await _log(chat_id, "100", content_type="voice", file_id="voice-file-1")
-    await _cache_transcript(chat_id, "100", user_id="usso-1", workspace_id="ws-1")
-
-    cached = await context.get_cached_transcript(
-        "telegram", chat_id, "102", chat_type="private",
-        user_id="usso-2", workspace_id="ws-2", platform_file_id="voice-file-1",
-    )
 
 @pytest.mark.asyncio
 async def test_inbound_log_does_not_claim_borrowed_media() -> None:

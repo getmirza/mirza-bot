@@ -493,7 +493,7 @@ async def _answer_from_cached_transcript(
     workspace_id: str | None = None,
 ) -> bool:
     """
-    Reuse an existing transcript for a replied-to voice (spec Case A).
+    Reuse extracted content for a repeated attachment or replied-to file.
 
     Returns False when the voice was never transcribed, so the caller
     transcribes it (Case B/C). Reuse avoids a second paid transcription.

@@ -344,12 +344,11 @@ async def get_cached_transcript(
     platform_file_id: str | None = None,
 ) -> str | None:
     """
-    Return the stored transcript of a voice/audio message, if any.
+    Return previously extracted content for a repeated file, if any.
 
     Deliveries record ``meta_data.media_message_id`` (see media_flow and the
-    AI webhook). In groups the transcript is reusable by every member: the
-    audio is playable by all of them and the result was posted to the same
-    chat. Private chats keep the normal workspace scope.
+    AI webhook). In groups the result is reusable by every member: the file
+    was posted to the same chat. Private chats keep the normal workspace scope.
     """
     criteria: dict[str, object] = {
         "platform": platform,
