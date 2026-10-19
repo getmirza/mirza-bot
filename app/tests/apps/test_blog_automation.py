@@ -36,6 +36,20 @@ def test_editorial_calendar_covers_the_twelve_requested_content_paths() -> None:
     assert all(plan["title"] and plan["deliverable"] and plan["audience"] for plan in plans)
 
 
+def test_new_editorial_calendar_covers_the_next_thirty_daily_proposals() -> None:
+    from datetime import date, timedelta
+
+    start = date(2026, 10, 19)
+    dates = [(start + timedelta(days=offset)).isoformat() for offset in range(30)]
+
+    assert all(day in blog_automation.EDITORIAL_CALENDAR for day in dates)
+    assert all(
+        blog_automation.EDITORIAL_CALENDAR[day].get(field)
+        for day in dates
+        for field in ("title", "deliverable", "audience")
+    )
+
+
 @pytest.mark.asyncio
 async def test_daily_hook_generates_article_proposal_without_user_topic() -> None:
     renderer = AsyncMock()
@@ -72,7 +86,8 @@ async def test_daily_hook_generates_article_proposal_without_user_topic() -> Non
     draft.assert_awaited_once_with(ANY, full=False)
     renderer.send_inline_text.assert_awaited_once()
     message = renderer.send_inline_text.await_args.args[1]
-    calendar_title = blog_automation.EDITORIAL_CALENDAR["2026-10-05"]["title"]
+    today = blog_automation.datetime.now(blog_automation.TEHRAN).date().isoformat()
+    calendar_title = blog_automation.EDITORIAL_CALENDAR[today]["title"]
     assert calendar_title in message
     assert unrelated_model_title != calendar_title
     assert "یک ایده بفرستید" not in message
