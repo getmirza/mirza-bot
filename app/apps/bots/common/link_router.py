@@ -82,12 +82,15 @@ def classify_url(url: str) -> LinkKind:
         return LinkKind.social_post
     if GDRIVE_PATTERN.search(target_url):
         return LinkKind.gdrive
-    parsed = urlparse(target_url)
-    host = parsed.netloc.lower().removeprefix("www.")
-    if host in {"t.me", "telegram.me", "telegram.dog", "instagram.com", "x.com", "twitter.com", "linkedin.com"}:
-        return LinkKind.unsupported
     if FILE_EXT_PATTERN.search(target_url):
         return LinkKind.file
+    parsed = urlparse(target_url)
+    host = parsed.netloc.lower().removeprefix("www.")
+    if host in {
+        "t.me", "telegram.me", "telegram.dog", "instagram.com",
+        "x.com", "twitter.com", "linkedin.com",
+    }:
+        return LinkKind.unsupported
     return LinkKind.webpage
 
 
