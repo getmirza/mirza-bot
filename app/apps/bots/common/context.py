@@ -307,7 +307,11 @@ def _link_identity(url: str) -> tuple[str, str]:
         "x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com"
     } and status:
         post_id = status[1]
-        return f"x:{post_id}", rf"(?:x|twitter)\.com/[^\s/]*/status/{post_id}(?:/|\?|#|\s|$)"
+        pattern = (
+            rf"(?:x|twitter)\.com/[^\s/]*/status/"
+            rf"{post_id}(?:/|\?|#|\s|$)"
+        )
+        return f"x:{post_id}", pattern
     return url, re.escape(url)
 
 
