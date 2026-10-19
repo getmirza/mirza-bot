@@ -258,13 +258,14 @@ async def handle_urls_message(
         else:
             remaining_urls.append(url)
 
-    await _submit_async_urls(
-        event,
-        ctx,
-        remaining_urls,
-        user_prompt,
-        caption_metadata,
-        user_id,
-        locale,
-        workspace_id,
-    )
+    if remaining_urls:
+        await _submit_async_urls(
+            event,
+            ctx,
+            remaining_urls,
+            user_prompt,
+            caption_metadata,
+            user_id,
+            locale,
+            workspace_id,
+        )
