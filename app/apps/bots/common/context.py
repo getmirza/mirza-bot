@@ -424,7 +424,6 @@ async def get_cached_transcript(
             "chat_id": str(platform_chat_id),
             "direction": "inbound",
             "file_id": platform_file_id,
-            "content_type": {"$in": list(TRANSCRIBABLE_CONTENT_TYPES)},
         }).sort("-created_at").limit(20).to_list()
         media_ids.extend(str(row.message_id) for row in incoming if row.message_id)
         alternatives[0]["meta_data.media_message_id"] = {"$in": media_ids}

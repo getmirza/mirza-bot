@@ -230,6 +230,30 @@ async def test_old_x_result_is_recovered_from_chat_history() -> None:
 
 
 @pytest.mark.asyncio
+async def test_old_document_result_is_recovered_by_telegram_file_id() -> None:
+    chat_id = _chat()
+    await _log(chat_id, "100", content_type="document", file_id="document-file-1")
+    await _cache_transcript(
+        chat_id,
+        "100",
+        content="Previously extracted document",
+        content_type="document",
+    )
+
+    cached = await context.get_cached_transcript(
+        "telegram",
+        chat_id,
+        "102",
+        chat_type="private",
+        user_id="usso-1",
+        workspace_id="ws-1",
+        platform_file_id="document-file-1",
+    )
+
+    assert cached == "Previously extracted document"
+
+
+@pytest.mark.asyncio
 async def test_cached_old_x_link_skips_new_toolkit_submission() -> None:
     from apps.bots.common.urls import handle_urls_message
 
