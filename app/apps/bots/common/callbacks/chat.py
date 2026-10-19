@@ -186,27 +186,46 @@ async def handle_action_callback(
             logger.exception("Promptic action %s submission failed", action_name)
             task_uid = ""
         if not task_uid:
-            from apps.bots.common import feedback_cases
-
-            case = await feedback_cases.for_task(
-                {
-                    "task_uid": f"action-{action_key}",
-                    "user_id": usso_uid,
-                    "meta_data": {
-                        **meta,
-                        "platform_user_id": str(event.sender.id)
-                        if event.sender
-                        else "",
-                    },
-                },
-                kind="delivery_uncertain",
-            )
-            await ctx.renderer.edit_message(
-                event.chat_id,
-                processing_msg_id,
-                f"ثبت درخواست تأیید نشد؛ برای جلوگیری از هزینهٔ تکراری در حال پیگیری است. گزارش: {case['case_id']}",
+            await _report_unconfirmed_action(
+                event=event,
+                ctx=ctx,
+                processing_msg_id=processing_msg_id,
+                action_key=action_key,
+                meta=meta,
+                user_id=usso_uid,
             )
     return True
+
+
+async def _report_unconfirmed_action(
+    *,
+    event: CallbackEvent,
+    ctx: BotRuntimeContext,
+    processing_msg_id: int | str,
+    action_key: str,
+    meta: dict,
+    user_id: str,
+) -> None:
+    """Create a support case when task submission was not confirmed."""
+    from apps.bots.common import feedback_cases
+
+    case = await feedback_cases.for_task(
+        {
+            "task_uid": f"action-{action_key}",
+            "user_id": user_id,
+            "meta_data": {
+                **meta,
+                "platform_user_id": str(event.sender.id) if event.sender else "",
+            },
+        },
+        kind="delivery_uncertain",
+    )
+    await ctx.renderer.edit_message(
+        event.chat_id,
+        processing_msg_id,
+        f"ثبت درخواست تأیید نشد؛ برای جلوگیری از هزینهٔ تکراری در حال پیگیری است. "
+        f"گزارش: {case['case_id']}",
+    )
 
 
 async def _handle_voice_chat(

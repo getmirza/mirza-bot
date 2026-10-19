@@ -213,6 +213,62 @@ async def _transform_completed_result(
     return structured, structured
 
 
+async def _prepare_completed_result_for_delivery(
+    *,
+    payload: TaskWebhookPayload,
+    content_type: str,
+    meta: dict,
+    result: str,
+    user_prompt: str,
+    locale: str,
+    renderer: BotRenderer,
+    chat_id: int | str,
+    user_id: str | None,
+) -> tuple[str, str] | None:
+    """Reuse a durable prepared output or transform and persist it once."""
+    from apps.ai import delivery_ledger
+    from apps.bots.common.models import Artifact
+
+    durable = await delivery_ledger.get(payload.uid)
+    artifact_content = result
+    prepared_artifact = None
+    if durable and durable.get("prepared_artifact_id"):
+        prepared_artifact = await Artifact.get(durable["prepared_artifact_id"])
+        if not prepared_artifact or prepared_artifact.user_id != str(user_id):
+            raise RuntimeError("Prepared output is missing or belongs to another owner")
+    if prepared_artifact:
+        prepared = (prepared_artifact.content, artifact_content)
+    else:
+        prepared = await _transform_completed_result(
+            payload=payload,
+            content_type=content_type,
+            meta=meta,
+            result=result,
+            user_prompt=user_prompt,
+            locale=locale,
+            renderer=renderer,
+            chat_id=chat_id,
+            user_id=user_id,
+        )
+    if prepared is None:
+        return None
+
+    prepared_result, artifact_content = prepared
+    if durable and not prepared_artifact and user_id:
+        saved = Artifact(
+            user_id=user_id,
+            workspace_id=str(meta.get("workspace_id") or user_id),
+            source_type="delivery_prepared",
+            content=prepared_result,
+        )
+        await saved.save()
+        await delivery_ledger.collection().update_one(
+            {"task_uid": payload.uid},
+            {"$set": {"prepared_artifact_id": str(saved.id)}},
+        )
+    return prepared_result, artifact_content
+
+
 async def _maybe_deliver_auto_structure(
     *,
     payload: TaskWebhookPayload,
@@ -762,45 +818,20 @@ async def _deliver_result_inner(payload: TaskWebhookPayload, content_type: str) 
         await pending_tasks.remove(payload.uid)
         return
 
-    artifact_content = result
-    from apps.ai import delivery_ledger
-    from apps.bots.common.models import Artifact
-
-    durable = await delivery_ledger.get(payload.uid)
-    prepared_artifact = None
-    if durable and durable.get("prepared_artifact_id"):
-        prepared_artifact = await Artifact.get(durable["prepared_artifact_id"])
-        if not prepared_artifact or prepared_artifact.user_id != str(user_id):
-            raise RuntimeError("Prepared output is missing or belongs to another owner")
-    prepared = (
-        (prepared_artifact.content, artifact_content)
-        if prepared_artifact
-        else await _transform_completed_result(
-            payload=payload,
-            content_type=content_type,
-            meta=meta,
-            result=result,
-            user_prompt=user_prompt,
-            locale=str(locale),
-            renderer=renderer,
-            chat_id=chat_id,
-            user_id=str(user_id) if user_id else None,
-        )
+    prepared = await _prepare_completed_result_for_delivery(
+        payload=payload,
+        content_type=content_type,
+        meta=meta,
+        result=result,
+        user_prompt=user_prompt,
+        locale=str(locale),
+        renderer=renderer,
+        chat_id=chat_id,
+        user_id=str(user_id) if user_id else None,
     )
     if prepared is None:
         return
     result, artifact_content = prepared
-    if durable and not prepared_artifact and user_id:
-        saved = Artifact(
-            user_id=str(user_id),
-            workspace_id=str(meta.get("workspace_id") or user_id),
-            source_type="delivery_prepared",
-            content=result,
-        )
-        await saved.save()
-        await delivery_ledger.collection().update_one(
-            {"task_uid": payload.uid}, {"$set": {"prepared_artifact_id": str(saved.id)}}
-        )
 
     await _deliver_completed_content(
         payload=payload,
