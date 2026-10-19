@@ -68,133 +68,182 @@ async def handle_action_callback(
     action_name = data.split(":", 1)[1]
     ui_locale = (bot_user.preferred_language if bot_user else None) or locale or "fa"
 
-    # Raw Transcript action: delivers the full raw text directly without LLM summarization
     if action_name == "raw_transcript" and user_id:
-        content = await get_content(event, ctx, user_id=user_id)
-        if not content:
-            await ctx.renderer.send_text(
-                event.chat_id,
-                text("messages.no_content", locale=ui_locale),
-                reply_to=event.message_id,
-            )
-            return True
-        await ctx.renderer.send_text(
-            event.chat_id,
-            content,
-            reply_to=event.message_id,
-        )
+        await _send_raw_transcript(event, ctx, user_id, ui_locale)
         return True
 
     prompt = actions.map_callback_action(action_name)
     if prompt and user_id:
-        ui_locale = (
-            (bot_user.preferred_language if bot_user else None) or locale or "fa"
+        await _submit_promptic_action(
+            event=event,
+            ctx=ctx,
+            action_name=action_name,
+            prompt=prompt,
+            ui_locale=ui_locale,
+            user_id=usso_uid,
+            bot_user=bot_user,
         )
-        content = await get_content(event, ctx, user_id=user_id)
-        if not content:
-            await ctx.renderer.send_text(
-                event.chat_id,
-                text("messages.no_content", locale=ui_locale),
-                reply_to=event.message_id,
-            )
-            return True
-        target_lang = (
-            actions.resolve_translate_target_language(content, ui_locale)
-            if action_name == "translate"
-            else "auto"
-        )
-        from apps.bots.common import action_requests
+    return True
 
-        action_key = action_requests.key(
-            event.platform,
-            ctx.bot_name,
+
+async def _send_raw_transcript(
+    event: CallbackEvent,
+    ctx: BotRuntimeContext,
+    user_id: str,
+    locale: str,
+) -> None:
+    """Deliver the stored transcript without invoking a model."""
+    content = await get_content(event, ctx, user_id=user_id)
+    await ctx.renderer.send_text(
+        event.chat_id,
+        content or text("messages.no_content", locale=locale),
+        reply_to=event.message_id,
+    )
+
+
+async def _submit_promptic_action(
+    *,
+    event: CallbackEvent,
+    ctx: BotRuntimeContext,
+    action_name: str,
+    prompt: str,
+    ui_locale: str,
+    user_id: str,
+    bot_user: object | None,
+) -> None:
+    """Submit one deduplicated prompt action against its stored source."""
+    from apps.bots.common import action_requests
+    from apps.bots.common.context import get_artifact_by_platform_message
+
+    workspace_id = getattr(bot_user, "telegram_workspace_id", None)
+    content = await get_content(event, ctx, user_id=user_id)
+    if not content:
+        await ctx.renderer.send_text(
             event.chat_id,
-            event.message_id,
-            usso_uid,
-            bot_user.telegram_workspace_id if bot_user else None,
-            action_name,
-        )
-        if not await action_requests.claim(action_key):
-            await ctx.renderer.send_text(
-                event.chat_id,
-                "این اقدام قبلاً ثبت شده و هنوز در حال پیگیری است.",
-                reply_to=event.message_id,
-            )
-            return True
-        processing_msg = await ctx.renderer.send_text(
-            event.chat_id,
-            actions.processing_status_text(action_name, locale=ui_locale),
+            text("messages.no_content", locale=ui_locale),
             reply_to=event.message_id,
         )
-        processing_msg_id = sent_message_id(processing_msg, event.message_id)
-        from apps.bots.common.context import get_artifact_by_platform_message
-
-        artifact = await get_artifact_by_platform_message(
-            event.platform,
-            str(event.chat_id),
-            str(event.message_id),
-            user_id=usso_uid,
-            workspace_id=(bot_user.telegram_workspace_id if bot_user else None),
+        return
+    target_lang = (
+        actions.resolve_translate_target_language(content, ui_locale)
+        if action_name == "translate"
+        else "auto"
+    )
+    action_key = action_requests.key(
+        event.platform,
+        ctx.bot_name,
+        event.chat_id,
+        event.message_id,
+        user_id,
+        workspace_id,
+        action_name,
+    )
+    if not await action_requests.claim(action_key):
+        await ctx.renderer.send_text(
+            event.chat_id,
+            "این اقدام قبلاً ثبت شده و هنوز در حال پیگیری است.",
+            reply_to=event.message_id,
         )
-        source_name = None
-        if artifact:
-            source_name = artifact.base_name or artifact.original_name
-            caption_metadata = (getattr(artifact, "meta_data", None) or {}).get(
-                "caption_metadata"
-            )
-            if isinstance(caption_metadata, str) and caption_metadata.strip():
-                content = (
-                    f"[متادیتای فایل]\n{caption_metadata.strip()}\n\n[محتوا]\n{content}"
+        return
+    processing_msg = await ctx.renderer.send_text(
+        event.chat_id,
+        actions.processing_status_text(action_name, locale=ui_locale),
+        reply_to=event.message_id,
+    )
+    processing_msg_id = sent_message_id(processing_msg, event.message_id)
+    artifact = await get_artifact_by_platform_message(
+        event.platform,
+        str(event.chat_id),
+        str(event.message_id),
+        user_id=user_id,
+        workspace_id=workspace_id,
+    )
+    source_name = None
+    if artifact:
+        source_name = artifact.base_name or artifact.original_name
+        caption_metadata = (getattr(artifact, "meta_data", None) or {}).get(
+            "caption_metadata"
+        )
+        if isinstance(caption_metadata, str) and caption_metadata.strip():
+            content = f"[متادیتای فایل]\n{caption_metadata.strip()}\n\n[محتوا]\n{content}"
+            if action_name == "translate":
+                target_lang = actions.resolve_translate_target_language(
+                    content, ui_locale
                 )
-                if action_name == "translate":
-                    target_lang = actions.resolve_translate_target_language(
-                        content, ui_locale
-                    )
-        # Name the file from the translation target (EN→translation-, FA→ترجمه-).
-        name_locale = target_lang if action_name == "translate" else ui_locale
-        output_name = actions.action_file_name_hint(
+    name_locale = target_lang if action_name == "translate" else ui_locale
+    meta = {
+        **dict(event.metadata),
+        "action_key": action_key,
+        "chat_id": event.chat_id,
+        "message_id": processing_msg_id,
+        "reply_to_message_id": event.message_id,
+        "bot_name": ctx.bot_name,
+        "platform": event.platform,
+        "user_id": user_id,
+        "workspace_id": workspace_id,
+        "locale": ui_locale,
+        "action_name": action_name,
+        "file_name_hint": actions.action_file_name_hint(
             action_name, source_name, name_locale
+        ),
+        "target_language": target_lang,
+    }
+    await _run_promptic_action(
+        event=event,
+        ctx=ctx,
+        action_name=action_name,
+        prompt=prompt,
+        content=content,
+        target_lang=target_lang,
+        action_key=action_key,
+        processing_msg_id=processing_msg_id,
+        meta=meta,
+        user_id=user_id,
+        workspace_id=workspace_id,
+    )
+
+
+async def _run_promptic_action(
+    *,
+    event: CallbackEvent,
+    ctx: BotRuntimeContext,
+    action_name: str,
+    prompt: str,
+    content: str,
+    target_lang: str,
+    action_key: str,
+    processing_msg_id: int | str,
+    meta: dict,
+    user_id: str,
+    workspace_id: str | None,
+) -> None:
+    """Submit the prompt task and open a case if its acceptance is unclear."""
+    from apps.bots.common import action_requests
+
+    try:
+        result = await actions.run_promptic_action(
+            prompt_name=prompt,
+            content=content,
+            user_id=user_id,
+            target_language=target_lang,
+            meta_data=meta,
+            workspace_id=workspace_id,
         )
-        meta = {
-            **dict(event.metadata),
-            "action_key": action_key,
-            "chat_id": event.chat_id,
-            "message_id": processing_msg_id,
-            "reply_to_message_id": event.message_id,
-            "bot_name": ctx.bot_name,
-            "platform": event.platform,
-            "user_id": usso_uid,
-            "workspace_id": (bot_user.telegram_workspace_id if bot_user else None),
-            "locale": ui_locale,
-            "action_name": action_name,
-            "file_name_hint": output_name,
-            "target_language": target_lang,
-        }
-        try:
-            result = await actions.run_promptic_action(
-                prompt_name=prompt,
-                content=content,
-                user_id=usso_uid,
-                target_language=target_lang,
-                meta_data=meta,
-                workspace_id=(bot_user.telegram_workspace_id if bot_user else None),
-            )
-            task_uid = str(result.get("uid") or result.get("id") or "")
-            if task_uid:
-                await action_requests.submitted(action_key, task_uid)
-        except Exception:
-            logger.exception("Promptic action %s submission failed", action_name)
-            task_uid = ""
-        if not task_uid:
-            await _report_unconfirmed_action(
-                event=event,
-                ctx=ctx,
-                processing_msg_id=processing_msg_id,
-                action_key=action_key,
-                meta=meta,
-                user_id=usso_uid,
-            )
-    return True
+        task_uid = str(result.get("uid") or result.get("id") or "")
+        if task_uid:
+            await action_requests.submitted(action_key, task_uid)
+    except Exception:
+        logger.exception("Promptic action %s submission failed", action_name)
+        task_uid = ""
+    if not task_uid:
+        await _report_unconfirmed_action(
+            event=event,
+            ctx=ctx,
+            processing_msg_id=processing_msg_id,
+            action_key=action_key,
+            meta=meta,
+            user_id=user_id,
+        )
 
 
 async def _report_unconfirmed_action(

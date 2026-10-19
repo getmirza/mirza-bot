@@ -212,8 +212,7 @@ async def _try_delete(
 def rich_eligible(
     renderer: object, result: str, *, free_fallback: bool = False
 ) -> bool:
-    """
-    True when this result may go out as a Telegram rich message.
+    """Decide whether this result may go out as a Telegram rich message.
 
     The API limit is in UTF-8 bytes; Persian text is about two bytes per character,
     so length is measured in bytes. The free-fallback notice is HTML, so those
@@ -229,7 +228,7 @@ def rich_eligible(
 
 
 def is_mostly_rtl(value: str) -> bool:
-    """True when most letters are Arabic-script (Persian/Arabic) text."""
+    """Check whether most letters are Arabic-script text."""
     letters = [c for c in value if c.isalpha()]
     if not letters:
         return False
@@ -309,6 +308,39 @@ async def _deliver_rich(
             content_type, user_id or "", file_name_hint, content=result
         ),
         message_ids=[sent_id],
+    )
+
+
+async def _deliver_rich_if_eligible(
+    renderer: BotRenderer,
+    *,
+    chat_id: int | str,
+    message_id: int | str,
+    result: str,
+    content_type: str,
+    user_id: str | None,
+    workspace_id: str | None,
+    file_name_hint: str | None,
+    include_actions: bool,
+    processing_message_id: int | str | None,
+    artifact_id: str | None,
+    free_fallback: bool,
+) -> DeliveryOutcome | None:
+    """Try rich delivery only when this renderer and result support it."""
+    if not rich_eligible(renderer, result, free_fallback=free_fallback):
+        return None
+    return await _deliver_rich(
+        renderer,
+        chat_id=chat_id,
+        message_id=message_id,
+        result=result,
+        content_type=content_type,
+        user_id=user_id,
+        workspace_id=workspace_id,
+        file_name_hint=file_name_hint,
+        include_actions=include_actions,
+        processing_message_id=processing_message_id,
+        artifact_id=artifact_id,
     )
 
 
@@ -443,22 +475,22 @@ async def deliver_result(
     - processing_message_id is deleted after successful delivery.
     """
     result = strip_wrapping_separators(result)
-    if rich_eligible(renderer, result, free_fallback=free_fallback):
-        rich_outcome = await _deliver_rich(
-            renderer,
-            chat_id=chat_id,
-            message_id=message_id,
-            result=result,
-            content_type=content_type,
-            user_id=user_id,
-            workspace_id=workspace_id,
-            file_name_hint=file_name_hint,
-            include_actions=include_actions,
-            processing_message_id=processing_message_id,
-            artifact_id=artifact_id,
-        )
-        if rich_outcome is not None:
-            return rich_outcome
+    rich_outcome = await _deliver_rich_if_eligible(
+        renderer,
+        chat_id=chat_id,
+        message_id=message_id,
+        result=result,
+        content_type=content_type,
+        user_id=user_id,
+        workspace_id=workspace_id,
+        file_name_hint=file_name_hint,
+        include_actions=include_actions,
+        processing_message_id=processing_message_id,
+        artifact_id=artifact_id,
+        free_fallback=free_fallback,
+    )
+    if rich_outcome is not None:
+        return rich_outcome
     telegram_outcome = await _deliver_telegram_chat_if_applicable(
         renderer,
         chat_id=chat_id,

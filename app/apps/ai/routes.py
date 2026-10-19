@@ -50,11 +50,19 @@ def _blog_publish_error_message(error: Exception) -> str:
     response = getattr(error, "response", None)
     status_code = getattr(response, "status_code", None)
     if status_code == 402:
-        return "انتشار مقاله متوقف شد چون اعتبار سرویس لازم تمام شده است؛ مقاله منتشر نشد و پیشنهاد شما حفظ شد."
+        return (
+            "انتشار مقاله متوقف شد چون اعتبار سرویس لازم تمام شده است؛ "
+            "مقاله منتشر نشد و پیشنهاد شما حفظ شد."
+        )
     if status_code in {401, 403}:
-        return "انتشار مقاله متوقف شد چون دسترسی سرویس Blog معتبر نیست؛ پیشنهاد شما حفظ شد."
+        return (
+            "انتشار مقاله متوقف شد چون دسترسی سرویس Blog معتبر نیست؛ "
+            "پیشنهاد شما حفظ شد."
+        )
     if status_code and status_code >= 500:
-        return "سرویس Blog موقتاً پاسخ نداد؛ مقاله منتشر نشد و پیشنهاد شما حفظ شد."
+        return (
+            "سرویس Blog موقتاً پاسخ نداد؛ مقاله منتشر نشد و پیشنهاد شما حفظ شد."
+        )
     if "image" in str(error).lower() or "تصویر" in str(error):
         return "انتشار مقاله متوقف شد چون تصویر مقاله آماده نشد؛ پیشنهاد شما حفظ شد."
     if "quality" in str(error).lower() or "گیت کیفیت" in str(error):
