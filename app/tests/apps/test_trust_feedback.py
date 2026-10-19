@@ -36,7 +36,7 @@ async def test_status_cannot_be_read_by_another_user():
 
 @pytest.mark.parametrize("evidence", [
     {}, {"before_failed": True, "after_passed": True},
-    {"before_failed": True, "after_passed": True, "release": "0.2.48", "deployed": False},
+    {"before_failed": True, "after_passed": True, "release": "0.2.49", "deployed": False},
 ])
 async def test_incomplete_evidence_never_closes(evidence):
     case = await report()
@@ -48,7 +48,7 @@ async def test_incomplete_evidence_never_closes(evidence):
 async def test_resolution_requires_matching_scenario_and_delivered_notice():
     case = await report()
     evidence = {
-        "before_failed": True, "after_passed": True, "release": "0.2.48",
+        "before_failed": True, "after_passed": True, "release": "0.2.49",
         "deployed": True, "before_scenario": "case-7", "after_scenario": "case-7",
         "before_ref": "artifact:before", "after_ref": "artifact:after",
     }
