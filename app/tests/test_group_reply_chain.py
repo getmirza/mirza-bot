@@ -97,6 +97,7 @@ async def _cache_transcript(
     user_id: str = "usso-1",
     workspace_id: str = "ws-1",
     content: str = TRANSCRIPT,
+    platform_file_id: str | None = None,
 ) -> None:
     """Persist a transcript exactly the way the transcribe webhook does."""
     from apps.ai.routes import _store_completed_delivery
@@ -107,6 +108,7 @@ async def _cache_transcript(
             "workspace_id": workspace_id,
             "reply_to_message_id": "101",
             "media_message_id": media_message_id,
+            "platform_file_id": platform_file_id,
         },
         chat_id=chat_id,
         delivered_message_id=delivered_id,
@@ -196,7 +198,70 @@ def test_toolkit_meta_carries_media_message_id() -> None:
     )
 
     assert meta["media_message_id"] == "100"
+    assert meta["platform_file_id"] == "voice-file-1"
 
+
+@pytest.mark.asyncio
+async def test_transcript_is_reused_when_same_file_is_sent_again() -> None:
+    chat_id = _chat()
+    await _log(chat_id, "100", content_type="voice", file_id="voice-file-1")
+    await _cache_transcript(chat_id, "100")
+    event = _group_event(
+        chat_id, message_id="102", text=f"@{BOT}", reply_to=None,
+        file=_voice_ref("102", file_id="voice-file-1"),
+    )
+    deliver = AsyncMock(return_value=DeliveryOutcome(message_id=901))
+
+    with (
+        patch("apps.bots.common.handlers.messages.require_verified_user", _verified()),
+        patch("apps.bots.common.handlers.messages.deliver_md_result", deliver),
+        patch("apps.bots.common.handlers.messages.handle_file_event") as file_flow,
+    ):
+        await handle_message_event(event, _ctx(_renderer()))
+
+    file_flow.assert_not_called()
+    assert deliver.await_args.kwargs["result"] == TRANSCRIPT
+
+
+@pytest.mark.asyncio
+async def test_private_file_id_cache_respects_workspace_scope() -> None:
+    chat_id = _chat()
+    await _log(chat_id, "100", content_type="voice", file_id="voice-file-1")
+    await _cache_transcript(chat_id, "100", user_id="usso-1", workspace_id="ws-1")
+
+    cached = await context.get_cached_transcript(
+        "telegram", chat_id, "102", chat_type="private",
+        user_id="usso-2", workspace_id="ws-2", platform_file_id="voice-file-1",
+    )
+
+    assert cached is None
+    assert meta["platform_file_id"] == "voice-file-1"
+
+
+@pytest.mark.asyncio
+async def test_transcript_can_be_reused_for_a_repeated_telegram_file_id() -> None:
+    chat_id = _chat()
+    await _log(chat_id, "100", content_type="voice", file_id="voice-file-1")
+    await _cache_transcript(chat_id, "100")
+
+    cached = await context.get_cached_transcript(
+        "telegram", chat_id, "102", chat_type="supergroup",
+        user_id="usso-1", workspace_id="ws-1", platform_file_id="voice-file-1",
+    )
+
+    assert cached == TRANSCRIPT
+
+
+@pytest.mark.asyncio
+async def test_private_telegram_file_cache_stays_in_the_workspace() -> None:
+    chat_id = _chat()
+    await _log(chat_id, "100", content_type="voice", file_id="voice-file-1")
+    await _cache_transcript(chat_id, "100", user_id="usso-1", workspace_id="ws-1")
+
+    cached = await context.get_cached_transcript(
+        "telegram", chat_id, "102", chat_type="private",
+        user_id="usso-2", workspace_id="ws-2", platform_file_id="voice-file-1",
+    )
 
 @pytest.mark.asyncio
 async def test_inbound_log_does_not_claim_borrowed_media() -> None:

@@ -374,6 +374,7 @@ async def _store_completed_delivery(
             "task_uid": meta.get("task_uid"),
             "source_kind": meta.get("source_type"),
             "media_message_id": meta.get("media_message_id"),
+            "platform_file_id": meta.get("platform_file_id"),
             "caption_metadata": meta.get("caption_metadata"),
             "caption_kind": meta.get("caption_kind"),
             "user_prompt": meta.get("user_prompt"),

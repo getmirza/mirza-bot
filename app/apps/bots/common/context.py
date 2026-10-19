@@ -341,6 +341,7 @@ async def get_cached_transcript(
     chat_type: str,
     user_id: str | None = None,
     workspace_id: str | None = None,
+    platform_file_id: str | None = None,
 ) -> str | None:
     """
     Return the stored transcript of a voice/audio message, if any.
@@ -350,14 +351,34 @@ async def get_cached_transcript(
     audio is playable by all of them and the result was posted to the same
     chat. Private chats keep the normal workspace scope.
     """
+    criteria: dict[str, object] = {
+        "platform": platform,
+        "platform_chat_id": str(platform_chat_id),
+        "artifact_id": {"$ne": None},
+    }
+    media_ids = [str(media_message_id)]
+    if platform_file_id:
+        alternatives = [
+            {"meta_data.media_message_id": {"$in": media_ids}},
+            {"meta_data.platform_file_id": platform_file_id},
+        ]
+        # Earlier results recorded the message id but not file_id. Join the
+        # inbound file log to those results for a one-time backward lookup.
+        incoming = await models.MessageLog.find({
+            "platform": platform,
+            "chat_id": str(platform_chat_id),
+            "direction": "inbound",
+            "file_id": platform_file_id,
+            "content_type": {"$in": list(TRANSCRIBABLE_CONTENT_TYPES)},
+        }).sort("-created_at").limit(20).to_list()
+        media_ids.extend(str(row.message_id) for row in incoming if row.message_id)
+        alternatives[0]["meta_data.media_message_id"] = {"$in": media_ids}
+        criteria["$or"] = alternatives
+    else:
+        criteria["meta_data.media_message_id"] = str(media_message_id)
     candidates = (
         await models.Message
-        .find({
-            "platform": platform,
-            "platform_chat_id": str(platform_chat_id),
-            "meta_data.media_message_id": str(media_message_id),
-            "artifact_id": {"$ne": None},
-        })
+        .find(criteria)
         .sort("-created_at")
         .to_list()
     )
@@ -398,6 +419,7 @@ async def _media_node(
         chat_type=event.chat_type,
         user_id=user_id,
         workspace_id=workspace_id,
+        platform_file_id=file_id,
     )
     if transcript:
         return _ChainNode(role, content, reply_to, transcript=transcript)

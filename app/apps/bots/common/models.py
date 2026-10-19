@@ -143,6 +143,12 @@ class MessageLog(BaseEntity):
             IndexModel([("platform_user_id", ASCENDING), ("created_at", ASCENDING)]),
             IndexModel([("chat_id", ASCENDING), ("created_at", ASCENDING)]),
             IndexModel([("platform", ASCENDING), ("message_id", ASCENDING)]),
+            IndexModel([
+                ("platform", ASCENDING),
+                ("chat_id", ASCENDING),
+                ("file_id", ASCENDING),
+                ("created_at", -1),
+            ]),
         ]
 
 

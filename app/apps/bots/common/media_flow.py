@@ -183,6 +183,7 @@ def toolkit_task_meta(
         ),
         # Index for the transcript cache: the message that holds the media.
         "media_message_id": media_source_message_id(event),
+        "platform_file_id": event.file.file_id if event.file else None,
         "bot_name": bot_name,
         "content_type": content_type,
         "user_id": user_id,
