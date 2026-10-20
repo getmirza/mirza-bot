@@ -39,6 +39,14 @@ OVERDUE = REGISTRY.register(
     Gauge("mirza_bot_delivery_overdue", "Tasks beyond their absolute deadline.", {})
 )
 
+_PROGRESS_PHASE_RANK = {
+    "queued": 10,
+    "video_audio_extraction": 20,
+    "soniox_transcription": 30,
+    "structuring": 40,
+    "delivery": 50,
+}
+
 
 def collection() -> AsyncCollection:
     """Return the initialized durable ledger collection."""
@@ -48,6 +56,25 @@ def collection() -> AsyncCollection:
 async def get(task_uid: str) -> dict | None:
     """Read one task without trusting callback metadata."""
     return await collection().find_one({"task_uid": task_uid})
+
+
+async def advance_progress(task_uid: str, phase: str) -> bool:
+    """Persist one strictly-forward phase while final delivery is still pending."""
+    rank = _PROGRESS_PHASE_RANK.get(phase)
+    if rank is None:
+        return False
+    result = await collection().update_one(
+        {
+            "task_uid": task_uid,
+            "delivery_state": "sending" if phase == "delivery" else "pending",
+            "$or": [
+                {"processing_phase_rank": {"$lt": rank}},
+                {"processing_phase_rank": {"$exists": False}},
+            ],
+        },
+        {"$set": {"processing_phase": phase, "processing_phase_rank": rank}},
+    )
+    return result.modified_count == 1
 
 
 async def register(task_uid: str, task_type: str, user_id: str, meta: dict) -> None:

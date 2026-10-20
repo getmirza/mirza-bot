@@ -8,6 +8,7 @@ import os
 import time
 import tomllib
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import ClassVar, cast
@@ -175,6 +176,8 @@ class BotHandler(metaclass=singleton.Singleton):
     _MAX_QUICK_RETRIES: ClassVar[int] = 5
     _QUICK_RETRY_WINDOW_SECONDS: ClassVar[float] = 300.0
     _RETRY_BACKOFF_SECONDS: ClassVar[float] = 10.0
+    _SESSION_LOCK_RETRIES: ClassVar[int] = 3
+    _SESSION_LOCK_BACKOFF_SECONDS: ClassVar[float] = 5.0
 
     async def _supervise_telegram_gateway(self, bot_name: str, token: str) -> None:
         """
@@ -192,14 +195,44 @@ class BotHandler(metaclass=singleton.Singleton):
         something a simple reconnect won't fix (e.g. a corrupted session).
         """
         failure_times: list[float] = []
+        session_lock_failures = 0
         while True:
             gateway = self._build_telegram_gateway(bot_name, token)
             try:
                 await gateway.start()
+                session_lock_failures = 0
                 logging.error(
                     "Kurigram gateway for %s ended without an exception", bot_name
                 )
-            except Exception:
+            except Exception as exc:
+                error_text = str(exc).lower()
+                is_session_lock = (
+                    type(exc).__name__ == "OperationalError"
+                    and "database is locked" in error_text
+                )
+                if is_session_lock:
+                    session_lock_failures += 1
+                    logging.warning(
+                        "Telegram session database is locked for %s "
+                        "(attempt %d/%d); retrying the same session after %ds",
+                        bot_name,
+                        session_lock_failures,
+                        self._SESSION_LOCK_RETRIES,
+                        self._SESSION_LOCK_BACKOFF_SECONDS,
+                    )
+                    if session_lock_failures <= self._SESSION_LOCK_RETRIES:
+                        with suppress(Exception):
+                            await gateway.stop()
+                        await asyncio.sleep(self._SESSION_LOCK_BACKOFF_SECONDS)
+                        continue
+                    logging.exception(
+                        "Telegram session remained locked for %s after %d retries",
+                        bot_name,
+                        self._SESSION_LOCK_RETRIES,
+                    )
+                    session_lock_failures = 0
+                else:
+                    session_lock_failures = 0
                 logging.exception("Kurigram gateway for %s crashed", bot_name)
 
             now = time.monotonic()

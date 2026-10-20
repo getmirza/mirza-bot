@@ -95,6 +95,41 @@ def test_build_telegram_gateway_wires_handlers() -> None:
     fake_gateway.on_started.assert_called_once()
 
 
+async def test_supervise_telegram_gateway_retries_session_lock_without_escalating() -> None:
+    """A transient SQLite session lock receives bounded backoff retries."""
+    handler = BotHandler()
+    fake_gateway = MagicMock()
+    lock_error = type("OperationalError", (Exception,), {})("database is locked")
+    fake_gateway.start = AsyncMock(side_effect=[lock_error, None])
+    fake_gateway.stop = AsyncMock()
+
+    attempts = 0
+
+    async def stop_after_second_sleep(_delay: float) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 2:
+            raise asyncio.CancelledError
+
+    with (
+        patch.object(BotHandler, "_SESSION_LOCK_RETRIES", 3),
+        patch.object(BotHandler, "_SESSION_LOCK_BACKOFF_SECONDS", 0),
+        patch.object(
+            handler, "_build_telegram_gateway", return_value=fake_gateway
+        ) as build,
+        patch(
+            "apps.bots.runtime.handlers.asyncio.sleep",
+            side_effect=stop_after_second_sleep,
+        ),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await handler._supervise_telegram_gateway("tg_bot", "tg-token")
+
+    assert fake_gateway.start.await_count == 2
+    assert build.call_count == 2
+    fake_gateway.stop.assert_awaited_once()
+
+
 @pytest.mark.asyncio
 async def test_supervise_telegram_gateway_restarts_then_gives_up() -> None:
     """After enough rapid gateway failures, the supervisor exits the process."""

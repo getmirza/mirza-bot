@@ -683,7 +683,13 @@ async def _claim_terminal_delivery_or_skip(payload: TaskWebhookPayload) -> bool:
 
 async def _handle_non_completed_status(payload: TaskWebhookPayload) -> None:
     """Report progress for a still-running task; log and drop anything else."""
-    if payload.task_status == "processing" and payload.task_progress is not None:
+    # Transcription phase callbacks may be duplicated or delayed. The poller
+    # reads the task's current persisted phase, so webhooks never drive edits.
+    if (
+        payload.task_status == "processing"
+        and payload.task_progress is not None
+        and payload.processing_phase is None
+    ):
         await _notify_task_progress(payload)
         return
     logger.warning("Task %s status=%s ignored", payload.uid, payload.task_status)
@@ -738,6 +744,13 @@ async def _deliver_result(
             topic_scope(meta.get("chat_id"), meta.get("message_thread_id")),
         ):
             try:
+                await _notify_task_progress(
+                    TaskWebhookPayload(
+                        uid=payload.uid,
+                        task_status="processing",
+                        processing_phase="delivery",
+                    )
+                )
                 await delivery_ledger.collection().update_one(
                     {"task_uid": payload.uid},
                     {"$set": {"processing_state": payload.task_status}},
@@ -1020,7 +1033,6 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
     message_id = _as_message_id(meta.get("message_id"))
     bot_name = meta.get("bot_name")
     user_id = meta.get("user_id")
-    locale = meta.get("locale", "fa")
 
     # task_report/error come straight from the processing service as raw
     # codes (e.g. "insufficient_quota"), not user-facing text -- showing
@@ -1033,22 +1045,6 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
         raw_error = str(payload.result)
     upstream_credit = bool(raw_error) and is_upstream_credit_error(raw_error)
     insufficient = bool(raw_error) and is_insufficient_credit_error(raw_error)
-    error_text = (
-        await _insufficient_quota_message(
-            user_id,
-            locale,
-            workspace_id=meta.get("workspace_id"),
-            raw_error=raw_error,
-        )
-        if insufficient
-        else (
-            text("messages.openrouter_unavailable", locale=locale)
-            if upstream_credit
-            else text("messages.task_error", locale=locale)
-        )
-    )
-    # Quota and provider-credit failures have their own user path; every
-    # other failure is ours to fix, so the admin always hears about it.
     should_notify_admin = not insufficient and not upstream_credit
 
     if user_id:
@@ -1108,7 +1104,9 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
     # which the admin delivers with the replay button.
 
     # Delivery retries must not create another billable provider task.
-    recovery_text = error_text
+    from apps.ai import recovery
+
+    recovery_text = await recovery.recover_failed_task(payload.uid, meta)
     from apps.ai import delivery_ledger
     from apps.bots.common import feedback_cases
 
@@ -1190,6 +1188,23 @@ async def _notify_task_progress(payload: TaskWebhookPayload) -> None:
     from apps.ai import pending_tasks
 
     meta = await _resolve_delivery_meta(payload)
+    phase = payload.processing_phase
+    phase_keys = {
+        "queued": "messages.transcribe_queued",
+        "video_audio_extraction": "messages.transcribe_extracting_audio",
+        "soniox_transcription": "messages.transcribe_running",
+        "structuring": "messages.transcribe_structuring",
+        "delivery": "messages.transcribe_delivering",
+    }
+    if phase:
+        from apps.ai import delivery_ledger
+
+        try:
+            if not await delivery_ledger.advance_progress(payload.uid, phase):
+                return
+        except Exception:
+            logger.exception("Failed to persist phase for task %s", payload.uid)
+            return
     chat_id = _as_chat_id(meta.get("chat_id"))
     message_id = _as_message_id(meta.get("message_id"))
     bot_name = meta.get("bot_name")
@@ -1198,35 +1213,43 @@ async def _notify_task_progress(payload: TaskWebhookPayload) -> None:
     renderer = get_renderer(str(bot_name)) if bot_name else None
     if chat_id and bot_name and renderer and message_id is not None:
         match = _PAGE_PROGRESS_RE.match(payload.task_report or "")
-        progress_text = (
-            text(
-                "messages.processing_progress",
-                locale=locale,
-                completed=match.group(1),
-                total=match.group(2),
+        if phase in phase_keys:
+            progress_text = text(phase_keys[phase], locale=locale)
+        else:
+            progress_text = (
+                text(
+                    "messages.processing_progress",
+                    locale=locale,
+                    completed=match.group(1),
+                    total=match.group(2),
+                )
+                if match
+                else text(
+                    "messages.processing_progress_percent",
+                    locale=locale,
+                    progress=payload.task_progress,
+                )
             )
-            if match
-            else text(
-                "messages.processing_progress_percent",
-                locale=locale,
-                progress=payload.task_progress,
-            )
-        )
         try:
             from apps.bots.common.pricing import with_estimate
 
             await renderer.edit_message(
                 chat_id,
                 message_id,
-                with_estimate(progress_text, meta.get("estimate_line")),
+                with_estimate(
+                    progress_text, meta.get("estimate_line"), meta.get("eta_line")
+                ),
             )
         except Exception:
             logger.exception("Failed to notify task progress for %s", payload.uid)
     elif chat_id and bot_name:
         logger.error("No renderer registered for bot %s (task progress)", bot_name)
 
-    await pending_tasks.touch(payload.uid)
-    await pending_tasks.mark_real_progress(payload.uid, time.time())
+    try:
+        await pending_tasks.touch(payload.uid)
+        await pending_tasks.mark_real_progress(payload.uid, time.time())
+    except Exception:
+        logger.exception("Failed to record progress activity for %s", payload.uid)
 
 
 async def _process_ocr_webhook(payload: TaskWebhookPayload) -> None:

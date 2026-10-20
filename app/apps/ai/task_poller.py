@@ -19,11 +19,8 @@ POLL_INTERVAL = 30
 # "processing" on every poll never hits this -- see touch() in
 # pending_tasks, called below whenever a poll confirms the task is alive.
 MAX_TASK_AGE_SECONDS = 14400  # 4 hours
-# How often to edit the "processing..." message with an elapsed-time update
-# for a task that's still running (e.g. a long transcription). Providers
-# like Soniox only webhook once at the very end, so without this a long job
-# looks indistinguishable from a stuck one to the user for its whole
-# duration.
+# Non-transcription tasks retain a periodic heartbeat. Transcription uses
+# persisted toolkit phases instead of elapsed-time updates.
 PROGRESS_NOTIFY_INTERVAL = 30
 
 logger = logging.getLogger(__name__)
@@ -114,15 +111,35 @@ async def _handle_completed_task(task: dict) -> None:
 
 async def _notify_progress(task: dict, now: float) -> None:
     """
-    Edit the "processing..." message with elapsed time for a still-running task.
+    Edit a transcription message for a persisted phase, or heartbeat other tasks.
 
     Best-effort: any failure here must not affect the task's own lifecycle
     (unlike ``_notify_timeout``, the pending record is never removed).
     """
     from apps.bots.common.renderer_registry import get_renderer
 
-    meta = task.get("meta_data") or {}
     task_uid = task["task_uid"]
+    task_type = task.get("task_type")
+    meta = task.get("meta_data") or {}
+    phase = task.get("processing_phase")
+    if task_type == "transcribe":
+        phase_keys = {
+            "queued": "messages.transcribe_queued",
+            "video_audio_extraction": "messages.transcribe_extracting_audio",
+            "soniox_transcription": "messages.transcribe_running",
+            "structuring": "messages.transcribe_structuring",
+            "delivery": "messages.transcribe_delivering",
+        }
+        if phase not in phase_keys:
+            return
+        from apps.ai import delivery_ledger
+
+        try:
+            if not await delivery_ledger.advance_progress(task_uid, phase):
+                return
+        except Exception:
+            logger.exception("Poller: failed to persist phase for task %s", task_uid)
+            return
     chat_id = _as_chat_id(meta.get("chat_id"))
     message_id = _as_message_id(meta.get("message_id"))
     bot_name = meta.get("bot_name")
@@ -131,21 +148,26 @@ async def _notify_progress(task: dict, now: float) -> None:
     if chat_id and bot_name:
         renderer = get_renderer(str(bot_name))
         if renderer and message_id is not None:
-            elapsed_minutes = max(1, round((now - task["submitted_at"]) / 60))
             try:
-                from apps.bots.common.actions import processing_status_text
                 from apps.bots.common.pricing import with_estimate
+
+                if task_type == "transcribe":
+                    status_text = text(phase_keys[phase], locale=locale)
+                else:
+                    from apps.bots.common.actions import processing_status_text
+
+                    elapsed_minutes = max(
+                        1, round((now - task["submitted_at"]) / 60)
+                    )
+                    status_text = processing_status_text(
+                        meta.get("action_name"), locale=locale, minutes=elapsed_minutes
+                    )
 
                 await renderer.edit_message(
                     chat_id,
                     message_id,
                     with_estimate(
-                        processing_status_text(
-                            meta.get("action_name"),
-                            locale=locale,
-                            minutes=elapsed_minutes,
-                        ),
-                        meta.get("estimate_line"),
+                        status_text, meta.get("estimate_line"), meta.get("eta_line")
                     ),
                 )
             except Exception:
@@ -153,7 +175,10 @@ async def _notify_progress(task: dict, now: float) -> None:
                     "Poller: failed to send progress update for task %s", task_uid
                 )
 
-    await pending_tasks.mark_progress_notified(task_uid, now)
+    try:
+        await pending_tasks.mark_progress_notified(task_uid, now)
+    except Exception:
+        logger.exception("Poller: failed to record progress notice for %s", task_uid)
 
 
 async def _notify_timeout(task: dict) -> None:
@@ -276,6 +301,23 @@ async def _handle_still_processing(task: dict, submitted_at: float, now: float) 
         await _notify_progress(task, now)
 
 
+async def _notify_transcription_phase(task: dict, data: dict, now: float) -> bool:
+    """Notify a transcription phase, including an explicit structuring child."""
+    task_type = task.get("task_type")
+    structure_child = (
+        task_type == "promptic"
+        and task.get("meta_data", {}).get("action_name") == "structure"
+    )
+    if task_type != "transcribe" and not structure_child:
+        return False
+    phase = "structuring" if structure_child else data.get("processing_phase")
+    if phase:
+        task["task_type"] = "transcribe"
+        task["processing_phase"] = phase
+        await _notify_progress(task, now)
+    return True
+
+
 async def _poll_task(task: dict, now: float) -> None:
     """Check one pending task under the trace ID it was submitted with."""
     from utils.clients.toolkit import toolkit_client
@@ -308,10 +350,14 @@ async def _poll_task(task: dict, now: float) -> None:
                 "queued" if status in {"init", "queued", "pending"} else "processing"
             )
             task["processing_state"] = state
+            is_transcription = await _notify_transcription_phase(task, data, now)
             await delivery_ledger.collection().update_one(
                 {"task_uid": task["task_uid"]}, {"$set": {"processing_state": state}}
             )
-            await _handle_still_processing(task, submitted_at, now)
+            if is_transcription:
+                await pending_tasks.touch(task["task_uid"])
+            else:
+                await _handle_still_processing(task, submitted_at, now)
             return
 
         ct = _CONTENT_TYPE_MAP.get(task["task_type"], "document")

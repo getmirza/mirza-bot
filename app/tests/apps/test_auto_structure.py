@@ -231,6 +231,9 @@ async def test_deliver_long_voice_chains_structure_when_notes_missing() -> None:
     promptic.assert_awaited_once()
     assert promptic.await_args.kwargs["prompt_name"] == "structure"
     assert promptic.await_args.kwargs["content"] == "raw transcript text"
+    assert promptic.await_args.kwargs["meta_data"]["chat_id"] == 1
+    assert promptic.await_args.kwargs["meta_data"]["message_id"] == 2
+    assert promptic.await_args.kwargs["meta_data"]["action_name"] == "structure"
     md_result.assert_not_awaited()
     remove.assert_awaited_once_with("voice-long-2")
 

@@ -169,7 +169,7 @@ def _error_env(*, retried: bool) -> Iterator[tuple[AsyncMock, AsyncMock]]:
         stack.enter_context(patch("apps.ai.insights.emit_job_event", AsyncMock()))
         stack.enter_context(patch("apps.ai.pending_tasks.remove", AsyncMock()))
         stack.enter_context(
-            patch.object(recovery, "auto_retry", AsyncMock(return_value=retried))
+            patch("apps.ai.recovery.auto_retry", AsyncMock(return_value=retried))
         )
         admin = stack.enter_context(
             patch("apps.ai.routes._notify_admin_task_error", AsyncMock())

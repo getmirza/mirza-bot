@@ -46,6 +46,9 @@ _ERROR_SNIPPETS = (
     "خطایی در پردازش",
     "بیش از حد طول کشید",
     "با ادمین تماس",
+    "در پردازش این فایل مشکلی پیش آمده است",
+    "پوزش می‌خواهیم؛ در پردازش این درخواست مشکلی پیش آمد",
+    "پوزش میخواهیم؛ در پردازش این درخواست مشکلی پیش آمد",
     "An error occurred",
     "took too long",
     "اعتبار سکه برای این درخواست کافی نیست",
@@ -291,11 +294,11 @@ async def _onboarded_at(chat_ids: set[str]) -> dict[str, datetime]:
 
 
 def _is_pre_onboarding(row: Any, onboarded_at: dict[str, datetime]) -> bool:
-    """True for a request sent before the user could be served (not a bot failure).
+    """
+    True for requests sent before the user could be served.
 
-    Before the phone number is shared the bot can only ask for it, so a link or
-    file sent then is expected to get no answer. That covers users who never
-    finished onboarding and requests sent before the account existed.
+    Before phone onboarding, no transcription task has been promised, so the
+    assurance report must not demand a result.
     """
     started = onboarded_at.get(str(row.chat_id))
     if started is None or row.created_at is None:
@@ -435,14 +438,18 @@ async def _classify_window(since: datetime) -> dict[str, list[dict[str, Any]]]:
             "pending_age_seconds": pending_age,
         }
 
+        # A terminal apology/error message must not be mistaken for a processing
+        # heartbeat merely because it begins with a polite apology.
+        terminal_notice = any(is_failure_reply(content=o.content or "") for o in outs)
+
         if satisfied:
             buckets["met"].append(item)
+        elif terminal_notice or failed:
+            buckets["unmet_failed"].append(item)
         elif pending:
             buckets["unmet_stuck"].append(item)
-        elif failed:
-            buckets["unmet_failed"].append(item)
         elif outs:
-            # only processing heartbeats left
+            # Only processing heartbeats remain.
             buckets["unmet_stuck"].append(item)
         else:
             buckets["unmet_silence"].append(item)

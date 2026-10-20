@@ -47,18 +47,43 @@ async def _link_request(chat_id: str, message_id: str, at: datetime) -> None:
 
 
 @pytest.mark.asyncio
+async def test_platform_failure_apology_is_failed_not_stuck(
+    db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apps.ai import pending_tasks
+
+    monkeypatch.setattr(pending_tasks, "all_pending", AsyncMock(return_value=[]))
+    chat = "failure-apology-chat"
+    when = datetime.now(UTC) - timedelta(minutes=15)
+    await _onboarded_user(chat)
+    await _link_request(chat, "video-request", when)
+    await MessageLog(
+        direction="outbound",
+        platform="telegram",
+        chat_id=chat,
+        message_id="error-reply",
+        reply_to_message_id="video-request",
+        created_at=when + timedelta(seconds=2),
+        content="پوزش می‌خواهیم؛ در پردازش این درخواست مشکلی پیش آمد. موضوع به تیم فنی گزارش شد.",
+        content_type="text",
+    ).save()
+
+    buckets = await _classify_window(when - timedelta(minutes=1))
+    assert _msgs(buckets["unmet_failed"], chat) == ["video-request"]
+    assert _msgs(buckets["unmet_stuck"], chat) == []
+
+
+@pytest.mark.asyncio
 async def test_request_from_a_user_who_never_onboarded_is_not_a_failure(
     db: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from apps.ai import pending_tasks
 
     monkeypatch.setattr(pending_tasks, "all_pending", AsyncMock(return_value=[]))
-    # Past dates keep these rows out of the other tests' (future) windows; they must
-    # stay inside MessageLog's 30-day TTL or the mock database expires them on insert.
+    # Past dates keep these rows inside TTL and isolated from other test windows.
     when = datetime.now(UTC) - timedelta(days=5)
     chat = "never-onboarded-chat"
     await _link_request(chat, "p1", when)
-
     buckets = await _classify_window(when - timedelta(hours=1))
 
     assert _msgs(buckets["pre_onboarding"], chat) == ["p1"]
@@ -142,6 +167,9 @@ def test_satisfying_reply_rejects_processing_and_errors() -> None:
     assert is_failure_reply(
         content="نتونستم این درخواست رو کامل کنم. کمی بعد دوباره تلاش کن."
     )
+    apology = "پوزش می‌خواهیم؛ در پردازش این درخواست مشکلی پیش آمد. موضوع به تیم فنی گزارش شد."
+    assert not is_satisfying_reply(content=apology, content_type="text")
+    assert is_failure_reply(content=apology)
 
 
 def test_satisfying_reply_accepts_concise_answers() -> None:

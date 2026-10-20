@@ -328,7 +328,7 @@ async def _handle_slash_commands(
     return False
 
 
-async def _processing_text(event: MessageEvent, locale: str) -> str:
+async def _processing_text(event: MessageEvent, locale: str) -> tuple[str, str | None]:
     """Acknowledge text, with duration, coin estimate and time estimate when known."""
     lines = [
         "درخواست دریافت شد؛ در حال دریافت فایل هستم."
@@ -341,7 +341,22 @@ async def _processing_text(event: MessageEvent, locale: str) -> str:
     eta = await processing_eta_line(event.file, locale)
     if eta:
         lines.append(eta)
-    return "\n".join(lines)
+    return "\n".join(lines), eta
+
+
+async def _acknowledge_file(
+    event: MessageEvent, ctx: BotRuntimeContext, locale: str, extension: str
+) -> tuple[int | str, str | None]:
+    """Send the initial async-media message and return its fixed ETA line."""
+    if extension in SUPPORTED_EXTENSIONS:
+        return event.message_id, None
+    if hasattr(ctx.renderer, "send_upload_action"):
+        await ctx.renderer.send_upload_action(event.chat_id)
+    body, eta_line = await _processing_text(event, locale)
+    sent = await ctx.renderer.send_text(
+        event.chat_id, body, reply_to=event.message_id
+    )
+    return sent_message_id(sent, event.message_id), eta_line
 
 
 async def _handle_inbound_file(
@@ -367,16 +382,7 @@ async def _handle_inbound_file(
 
     # Acknowledge immediately for async media so a stuck Telegram download
     # never looks like a silent hang (poller progress only starts after submit).
-    response_id: int | str = event.message_id
-    if ext not in SUPPORTED_EXTENSIONS:
-        if hasattr(ctx.renderer, "send_upload_action"):
-            await ctx.renderer.send_upload_action(event.chat_id)
-        processing_msg = await ctx.renderer.send_text(
-            event.chat_id,
-            await _processing_text(event, locale),
-            reply_to=event.message_id,
-        )
-        response_id = sent_message_id(processing_msg, event.message_id)
+    response_id, eta_line = await _acknowledge_file(event, ctx, locale, ext)
 
     try:
         classification = await classify_attachment_caption(
@@ -426,6 +432,7 @@ async def _handle_inbound_file(
             user_prompt=user_prompt,
             caption_metadata=caption_metadata,
             workspace_id=workspace_id,
+            eta_line=eta_line,
         )
     except TimeoutError:
         logger.warning(

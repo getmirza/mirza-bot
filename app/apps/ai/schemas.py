@@ -16,6 +16,7 @@ class TaskWebhookPayload(BaseModel):
     usage_amount: float | None = None
     task_report: str | None = None
     task_progress: int | None = None
+    processing_phase: str | None = None
     error: str | None = None
     # Toolkit task end time (ISO 8601); used to time poll recovery.
     task_end_at: str | None = None
