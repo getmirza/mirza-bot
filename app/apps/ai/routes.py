@@ -856,8 +856,7 @@ async def _deliver_result_inner(payload: TaskWebhookPayload, content_type: str) 
     )
     if prepared is None:
         return
-    result, artifact_content = prepared
-
+    prepared_result, artifact_content = prepared
     await _deliver_completed_content(
         payload=payload,
         content_type=content_type,
@@ -865,7 +864,7 @@ async def _deliver_result_inner(payload: TaskWebhookPayload, content_type: str) 
         renderer=renderer,
         chat_id=chat_id,
         response_message_id=response_message_id,
-        result=result,
+        result=prepared_result,
         artifact_content=artifact_content,
         user_id=user_id,
         locale=str(locale),

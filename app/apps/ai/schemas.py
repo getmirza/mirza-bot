@@ -29,7 +29,7 @@ class TaskWebhookPayload(BaseModel):
 
     @property
     def ran_on_free_fallback(self) -> bool:
-        """Return True when the result came from the free/grace tier."""
+        """True when the result came from the free/grace tier."""
         return bool(
             self.is_free_fallback
             or self.fallback_notice

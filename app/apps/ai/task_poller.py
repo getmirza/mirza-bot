@@ -390,7 +390,7 @@ async def _poll_once() -> None:
         return
 
     now = time.time()
-    # Refresh even when nothing is pending, or the gauges keep the last non-zero snapshot.
+    # Refresh even when nothing is pending, or gauges retain stale non-zero data.
     task_lifecycle.observe_pending(tasks, now)
     if not tasks:
         return

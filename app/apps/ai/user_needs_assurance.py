@@ -1,4 +1,4 @@
-"""
+r"""
 User-needs assurance: make sure real user requests get real answers.
 
 Complements the 10-minute unanswered watchdog with a periodic digest that
@@ -115,10 +115,12 @@ def _lookback_hours() -> int:
 
 
 def _is_spam_text(text: str) -> bool:
-    """Detect promotional/scam messages that should not be tracked as real user needs."""
+    """Detect promotional/scam messages not tracked as real user needs."""
     lowered = text.lower()
     # Chinese spam bot signatures or massive link drops
-    if any(char >= "\u4e00" and char <= "\u9fff" for char in text) and ("http" in lowered or "@" in lowered):
+    if any(char >= "\u4e00" and char <= "\u9fff" for char in text) and (
+        "http" in lowered or "@" in lowered
+    ):
         return True
     if "免费看片" in text or "双向联系" in text:
         return True
