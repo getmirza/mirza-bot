@@ -768,6 +768,42 @@ async def _deliver_result(
                 logger.exception("Delivery attempt failed for %s", payload.uid)
 
 
+async def _deliver_blog_publish_result(
+    *,
+    payload: TaskWebhookPayload,
+    result: str,
+    meta: dict,
+    renderer: BotRenderer,
+    chat_id: int | str,
+    response_message_id: int | str | None,
+) -> None:
+    """Complete blog publishing and report its failure without aborting cleanup."""
+    from apps.bots.blog_automation import finish_async_publish
+
+    try:
+        await finish_async_publish(
+            result_text=result,
+            meta=meta,
+            renderer=renderer,
+            chat_id=chat_id,
+            message_id=response_message_id,
+        )
+    except Exception:
+        logger.exception("Failed to finish async blog publish for %s", payload.uid)
+        try:
+            from apps.bots.blog_automation import notify_async_publish_failure
+
+            await notify_async_publish_failure(
+                renderer=renderer,
+                chat_id=chat_id,
+                message_id=response_message_id,
+                title=str(meta.get("blog_title") or meta.get("blog_topic") or "مقاله"),
+                token=str(meta.get("blog_token") or ""),
+            )
+        except Exception:
+            logger.exception("Failed to notify blog publish error for %s", payload.uid)
+
+
 async def _deliver_result_inner(payload: TaskWebhookPayload, content_type: str) -> None:
     from apps.ai import pending_tasks
 
@@ -812,34 +848,14 @@ async def _deliver_result_inner(payload: TaskWebhookPayload, content_type: str) 
         return
 
     if meta.get("blog_publish"):
-        from apps.bots.blog_automation import finish_async_publish
-
-        try:
-            await finish_async_publish(
-                result_text=result,
-                meta=meta,
-                renderer=renderer,
-                chat_id=chat_id,
-                message_id=response_message_id,
-            )
-        except Exception:
-            logger.exception("Failed to finish async blog publish for %s", payload.uid)
-            try:
-                from apps.bots.blog_automation import notify_async_publish_failure
-
-                await notify_async_publish_failure(
-                    renderer=renderer,
-                    chat_id=chat_id,
-                    message_id=response_message_id,
-                    title=str(
-                        meta.get("blog_title") or meta.get("blog_topic") or "مقاله"
-                    ),
-                    token=str(meta.get("blog_token") or ""),
-                )
-            except Exception:
-                logger.exception(
-                    "Failed to notify blog publish error for %s", payload.uid
-                )
+        await _deliver_blog_publish_result(
+            payload=payload,
+            result=result,
+            meta=meta,
+            renderer=renderer,
+            chat_id=chat_id,
+            response_message_id=response_message_id,
+        )
         await pending_tasks.remove(payload.uid)
         return
 
