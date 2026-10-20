@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 
 from apps.bots.common.feedback import is_feedback_text
 from apps.bots.common.menu import MENU_ACTIONS
+from apps.bots.common.models import MessageLog
 from server.config import Settings
 
 logger = logging.getLogger(__name__)
@@ -122,9 +123,7 @@ def _is_spam_text(text: str) -> bool:
         "http" in lowered or "@" in lowered
     ):
         return True
-    if "免费看片" in text or "双向联系" in text:
-        return True
-    return False
+    return "免费看片" in text or "双向联系" in text
 
 
 def is_content_request(
@@ -134,7 +133,7 @@ def is_content_request(
     file_name: str | None = None,
     sender_is_bot: bool | None = None,
 ) -> bool:
-    """True when the inbound message represents a real user request for content."""
+    """Classify an inbound message as a real content request."""
     ct = (content_type or "text").lower()
     if sender_is_bot is not False or ct == "contact":
         return False
@@ -147,19 +146,23 @@ def is_content_request(
         return False
     if _is_immediate_menu_request(text):
         return False
-    if _is_spam_text(text):
+    return _is_eligible_content_text(text)
+
+
+def _is_eligible_content_text(text: str) -> bool:
+    """Check whether text is content intent rather than spam or account data."""
+    if _is_spam_text(text) or _PHONE_RE.match(text.replace(" ", "")):
         return False
-    if _PHONE_RE.match(text.replace(" ", "")):
-        return False
-    # URL or long-ish text / caption instruction
     if "://" in text or text.startswith("www."):
         return True
     if len(text) >= 8:
         return True
-    # short numeric replies like «۱» after a bot menu — treat as content intent
-    if text.isdigit() and len(text) <= 3:
-        return True
-    return False
+    return _is_short_numeric_reply(text)
+
+
+def _is_short_numeric_reply(text: str) -> bool:
+    """Return whether a short numeric reply is a content-intent selection."""
+    return text.isdigit() and len(text) <= 3
 
 
 def is_satisfying_reply(
@@ -169,7 +172,7 @@ def is_satisfying_reply(
     file_name: str | None = None,
 ) -> bool:
     """
-    True when an outbound message counts as meeting the user's need.
+    Decide whether an outbound message meets the user's need.
 
     Processing heartbeats and error apologies do NOT count — those are why
     the admin lost confidence (Hamidi stayed on «در حال پردازش…»).
@@ -188,12 +191,11 @@ def is_satisfying_reply(
     if any(s in text for s in _ERROR_SNIPPETS):
         return False
     acknowledgement = re.sub(r"[^\w\s]", "", text.casefold()).strip()
-    if acknowledgement in _NON_ANSWER_REPLIES:
-        return False
-    return True
+    return acknowledgement not in _NON_ANSWER_REPLIES
 
 
 def is_failure_reply(*, content: str) -> bool:
+    """Identify whether outbound text contains a known failure message."""
     text = (content or "").strip()
     return any(s in text for s in _ERROR_SNIPPETS)
 
@@ -253,7 +255,7 @@ def _preview(text: str | None, limit: int = 180) -> str | None:
     return normalized[:limit] + ("…" if len(normalized) > limit else "")
 
 
-def _feedback_item(row: Any, content: str) -> dict[str, Any]:
+def _feedback_item(row: MessageLog, content: str) -> dict[str, Any]:
     return {
         "chat_id": row.chat_id,
         "message_id": str(row.message_id or ""),
@@ -295,29 +297,39 @@ async def _onboarded_at(chat_ids: set[str]) -> dict[str, datetime]:
     return result
 
 
-def _is_pre_onboarding(row: Any, onboarded_at: dict[str, datetime]) -> bool:
-    """
-    True for requests sent before the user could be served.
-
-    Before phone onboarding, no transcription task has been promised, so the
-    assurance report must not demand a result.
-    """
+def _is_pre_onboarding(row: MessageLog, onboarded_at: dict[str, datetime]) -> bool:
+    """Check whether a request arrived before the user could be served."""
     started = onboarded_at.get(str(row.chat_id))
     if started is None or row.created_at is None:
         return started is None
     return _as_utc(row.created_at) < started
 
 
-async def is_pre_onboarding_request(row: Any) -> bool:
-    """Single-row form of the check, for the unanswered watchdog."""
+async def is_pre_onboarding_request(row: MessageLog) -> bool:
+    """Check if a message arrived before onboarding finished."""
     return _is_pre_onboarding(row, await _onboarded_at({str(row.chat_id)}))
 
 
 async def _classify_window(since: datetime) -> dict[str, list[dict[str, Any]]]:
     """Return buckets: met, unmet_*, plus feedback (overlaps the others)."""
-    from apps.ai import pending_tasks
-    from apps.bots.common.models import MessageLog
+    inbound, onboarded_at = await _load_inbound_requests(since)
+    pending_by_reply = await _pending_tasks_by_reply()
+    buckets = _empty_needs_buckets()
 
+    for row in inbound:
+        await _classify_inbound_row(
+            row,
+            onboarded_at=onboarded_at,
+            pending_by_reply=pending_by_reply,
+            buckets=buckets,
+        )
+    return buckets
+
+
+async def _load_inbound_requests(
+    since: datetime,
+) -> tuple[list[MessageLog], dict[str, datetime]]:
+    """Load private inbound records and onboarding timestamps."""
     inbound = await MessageLog.find(
         {
             "direction": "inbound",
@@ -328,141 +340,183 @@ async def _classify_window(since: datetime) -> dict[str, list[dict[str, Any]]]:
     onboarded_at = await _onboarded_at(
         {str(row.chat_id) for row in inbound if row.sender_is_bot is False}
     )
+    return inbound, onboarded_at
+
+
+async def _pending_tasks_by_reply() -> dict[str, dict]:
+    """Index active tasks by the user message they answer."""
+    from apps.ai import pending_tasks
 
     pending_by_reply: dict[str, dict] = {}
     try:
         for task in await pending_tasks.all_pending():
             meta = task.get("meta_data") or {}
-            rid = meta.get("reply_to_message_id")
-            if rid is not None:
-                pending_by_reply[str(rid)] = task
+            reply_id = meta.get("reply_to_message_id")
+            if reply_id is not None:
+                pending_by_reply[str(reply_id)] = task
     except Exception:
         logger.debug("needs: pending list failed", exc_info=True)
+    return pending_by_reply
 
-    buckets: dict[str, list[dict[str, Any]]] = {
+
+def _empty_needs_buckets() -> dict[str, list[dict[str, Any]]]:
+    """Create empty buckets for each user-request outcome."""
+    return {
         "met": [],
         "unmet_stuck": [],
         "unmet_failed": [],
         "unmet_silence": [],
         "feedback": [],
         "spam": [],
-        # requests sent before onboarding finished: expected silence, not a failure
         "pre_onboarding": [],
-        # one chat_id per human inbound message; len = total, set = active users
         "inbound_chats": [],
     }
 
-    for row in inbound:
-        if row.sender_is_bot is not False:
-            continue
-        content = row.content or ""
-        buckets["inbound_chats"].append(row.chat_id)
-        if row.content_type in (None, "text") and _is_spam_text(content):
-            buckets["spam"].append(_feedback_item(row, content))
-            continue
-        is_feedback = row.content_type in (None, "text") and is_feedback_text(content)
-        if is_feedback:
-            buckets["feedback"].append(_feedback_item(row, content))
-        if not is_content_request(
-            content=content,
-            content_type=row.content_type,
-            file_name=row.file_name,
-            sender_is_bot=row.sender_is_bot,
-        ):
-            continue
-        mid = str(row.message_id or "")
-        if not mid:
-            continue
-        if _is_pre_onboarding(row, onboarded_at):
-            buckets["pre_onboarding"].append(_feedback_item(row, content))
-            continue
 
-        outs = await MessageLog.find(
+async def _classify_inbound_row(
+    row: MessageLog,
+    *,
+    onboarded_at: dict[str, datetime],
+    pending_by_reply: dict[str, dict],
+    buckets: dict[str, list[dict[str, Any]]],
+) -> None:
+    """Add a human inbound message to its relevant buckets."""
+    if row.sender_is_bot is not False:
+        return
+    content = row.content or ""
+    buckets["inbound_chats"].append(row.chat_id)
+    if row.content_type in (None, "text") and _is_spam_text(content):
+        buckets["spam"].append(_feedback_item(row, content))
+        return
+    if row.content_type in (None, "text") and is_feedback_text(content):
+        buckets["feedback"].append(_feedback_item(row, content))
+    if not is_content_request(
+        content=content,
+        content_type=row.content_type,
+        file_name=row.file_name,
+        sender_is_bot=row.sender_is_bot,
+    ):
+        return
+    message_id = str(row.message_id or "")
+    if not message_id:
+        return
+    if _is_pre_onboarding(row, onboarded_at):
+        buckets["pre_onboarding"].append(_feedback_item(row, content))
+        return
+    await _classify_request_outcome(
+        row,
+        message_id,
+        content=content,
+        pending_by_reply=pending_by_reply,
+        buckets=buckets,
+    )
+
+
+async def _classify_request_outcome(
+    row: MessageLog,
+    message_id: str,
+    *,
+    content: str,
+    pending_by_reply: dict[str, dict],
+    buckets: dict[str, list[dict[str, Any]]],
+) -> None:
+    """Find outbound replies and assign a request outcome."""
+    outs = await _outbound_replies(row, message_id)
+    _append_outcome_bucket(
+        row,
+        message_id,
+        content=content,
+        outs=outs,
+        pending=pending_by_reply.get(message_id),
+        buckets=buckets,
+    )
+
+
+async def _outbound_replies(row: MessageLog, message_id: str) -> list[MessageLog]:
+    """Fetch direct replies and replies chained to intermediate messages."""
+    outs = await MessageLog.find(
+        {
+            "direction": "outbound",
+            "chat_id": row.chat_id,
+            "reply_to_message_id": message_id,
+        }
+    ).to_list()
+    out_ids = [str(out.message_id) for out in outs if out.message_id]
+    if out_ids:
+        chained = await MessageLog.find(
             {
                 "direction": "outbound",
                 "chat_id": row.chat_id,
-                "reply_to_message_id": mid,
+                "reply_to_message_id": {"$in": out_ids},
             }
         ).to_list()
-        outs.sort(key=lambda o: o.created_at or datetime.min.replace(tzinfo=UTC))
+        outs.extend(chained)
+    outs.sort(key=lambda out: out.created_at or datetime.min.replace(tzinfo=UTC))
+    return outs
 
-        # also replies that targeted an intermediate outbound for this inbound
-        out_ids = {str(o.message_id) for o in outs if o.message_id}
-        if out_ids:
-            chained = await MessageLog.find(
-                {
-                    "direction": "outbound",
-                    "chat_id": row.chat_id,
-                    "reply_to_message_id": {"$in": list(out_ids)},
-                }
-            ).to_list()
-            outs = list(outs) + list(chained)
 
-        outs.sort(key=lambda o: o.created_at or datetime.min.replace(tzinfo=UTC))
-        pending = pending_by_reply.get(mid)
-        now = datetime.now(UTC)
-        latest_out = outs[-1] if outs else None
-        last_out_at = latest_out.created_at if latest_out else None
-        if last_out_at is not None and last_out_at.tzinfo is None:
-            last_out_at = last_out_at.replace(tzinfo=UTC)
-        pending_age = (
-            max(0, int(time.time() - pending["submitted_at"])) if pending else None
+def _append_outcome_bucket(
+    row: MessageLog,
+    message_id: str,
+    *,
+    content: str,
+    outs: list[MessageLog],
+    pending: dict | None,
+    buckets: dict[str, list[dict[str, Any]]],
+) -> None:
+    """Summarize one request and append its terminal or pending state."""
+    latest = outs[-1] if outs else None
+    last_out_at = latest.created_at if latest else None
+    if last_out_at is not None and last_out_at.tzinfo is None:
+        last_out_at = last_out_at.replace(tzinfo=UTC)
+    now = datetime.now(UTC)
+    pending_age = (
+        max(0, int(time.time() - pending["submitted_at"])) if pending else None
+    )
+    item = {
+        "chat_id": row.chat_id,
+        "message_id": message_id,
+        "username": row.username,
+        "first_name": row.first_name,
+        "bot_name": row.bot_name,
+        "platform": row.platform or "telegram",
+        "content_type": row.content_type,
+        "preview": _host_hint(content) or (row.file_name or row.content_type or ""),
+        "created_at": row.created_at,
+        "age_seconds": _age_seconds(row.created_at, now),
+        "outbound_count": len(outs),
+        "last_outbound_at": last_out_at,
+        "last_outbound_type": latest.content_type if latest else None,
+        "last_outbound_preview": _preview(latest.content) if latest else None,
+        "pending_task": pending["task_uid"] if pending else None,
+        "pending_type": pending["task_type"] if pending else None,
+        "pending_age_seconds": pending_age,
+    }
+    failed = any(is_failure_reply(content=out.content or "") for out in outs)
+    satisfied = any(
+        is_satisfying_reply(
+            content=out.content or "",
+            content_type=out.content_type,
+            file_name=out.file_name,
         )
-        satisfied = any(
-            is_satisfying_reply(
-                content=o.content or "",
-                content_type=o.content_type,
-                file_name=o.file_name,
-            )
-            for o in outs
-        )
-        failed = any(is_failure_reply(content=o.content or "") for o in outs)
-
-        item = {
-            "chat_id": row.chat_id,
-            "message_id": mid,
-            "username": row.username,
-            "first_name": row.first_name,
-            "bot_name": row.bot_name,
-            "platform": row.platform or "telegram",
-            "content_type": row.content_type,
-            "preview": _host_hint(content) or (row.file_name or row.content_type or ""),
-            "created_at": row.created_at,
-            "age_seconds": _age_seconds(row.created_at, now),
-            "outbound_count": len(outs),
-            "last_outbound_at": last_out_at,
-            "last_outbound_type": latest_out.content_type if latest_out else None,
-            "last_outbound_preview": (
-                _preview(latest_out.content) if latest_out else None
-            ),
-            "pending_task": pending["task_uid"] if pending else None,
-            "pending_type": pending["task_type"] if pending else None,
-            "pending_age_seconds": pending_age,
-        }
-
-        # A terminal apology/error message must not be mistaken for a processing
-        # heartbeat merely because it begins with a polite apology.
-        terminal_notice = any(is_failure_reply(content=o.content or "") for o in outs)
-
-        if satisfied:
-            buckets["met"].append(item)
-        elif terminal_notice or failed:
-            buckets["unmet_failed"].append(item)
-        elif pending:
-            buckets["unmet_stuck"].append(item)
-        elif outs:
-            # Only processing heartbeats remain.
-            buckets["unmet_stuck"].append(item)
-        else:
-            buckets["unmet_silence"].append(item)
-
-    return buckets
+        for out in outs
+    )
+    if satisfied:
+        buckets["met"].append(item)
+    elif failed:
+        buckets["unmet_failed"].append(item)
+    elif pending or outs:
+        buckets["unmet_stuck"].append(item)
+    else:
+        buckets["unmet_silence"].append(item)
 
 
 async def _cumulative_stats() -> dict[str, int | None]:
     """
-    All-time totals. Users come from BotUser (permanent). MessageLog keeps only
-    30 days (TTL), so «messages» is the retained history, not a true lifetime.
+    Count retained users and messages.
+
+    Users are permanent; message logs expire after 30 days, so the message count
+    represents retained history rather than a lifetime total.
     """
     from apps.bots.common.models import BotUser, MessageLog
 
@@ -582,8 +636,10 @@ async def run_needs_digest_once() -> dict[str, int]:
         "",
         "📊 فعالیت کاربران",
         f"👥 کاربران فعال در این بازه: {counts['active_users']} نفر",
-        f"📩 کل پیام‌های دریافتی: {counts['inbound_total']} پیام "
-        f"(شامل {counts['spam']} اسپم)",
+        (
+            f"📩 کل پیام‌های دریافتی: {counts['inbound_total']} پیام "
+            f"(شامل {counts['spam']} اسپم)"
+        ),
         f"🚫 هرزنامه / اسپم: {counts['spam']}",
         f"🚪 قبل از ثبت‌نام (خطا حساب نمی‌شود): {counts.get('pre_onboarding', 0)}",
         "",
@@ -596,7 +652,11 @@ async def run_needs_digest_once() -> dict[str, int]:
         f"💬 بازخوردها و پیام‌های کاربران: {counts['feedback']}",
     ]
     for item in feedback[:10]:
-        who = f"@{item['username']}" if item.get("username") else item.get("first_name") or "?"
+        who = (
+            f"@{item['username']}"
+            if item.get("username")
+            else item.get("first_name") or "?"
+        )
         lines.append(f"  • {who} ({item['chat_id']}): {item.get('preview') or ''}")
     if not unmet:
         lines.append("همهٔ درخواست‌های محتوایی این بازه جواب واقعی گرفته‌اند.")
@@ -611,7 +671,7 @@ async def run_needs_digest_once() -> dict[str, int]:
 
     admin_id = _admin_chat_id_for_platform("telegram")
     renderer = get_renderer_for_platform("telegram")
-    # Only alert the admin if there are actionable issues (unmet needs or user feedback).
+    # Alert only on actionable issues: unmet needs or user feedback.
     # Do not spam green/all-clear digests every interval, so alerts retain high urgency.
     if admin_id and renderer and (unmet or feedback):
         try:
@@ -643,6 +703,7 @@ async def run_needs_digest_once() -> dict[str, int]:
 
 
 async def run_needs_assurance_loop() -> None:
+    """Run the periodic assurance digest until cancelled."""
     interval = _digest_seconds()
     logger.info(
         "User-needs assurance started (digest every %ss, lookback %sh)",
@@ -662,5 +723,8 @@ async def run_needs_assurance_loop() -> None:
         await asyncio.sleep(interval)
 
 
-async def start_needs_assurance() -> None:
-    asyncio.create_task(run_needs_assurance_loop(), name="user-needs-assurance")
+def start_needs_assurance() -> asyncio.Task[None]:
+    """Start the periodic user-needs digest as a tracked background task."""
+    return asyncio.create_task(
+        run_needs_assurance_loop(), name="user-needs-assurance"
+    )

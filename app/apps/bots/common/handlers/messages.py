@@ -258,74 +258,102 @@ async def _handle_slash_commands(
 ) -> bool:
     """Handle built-in slash commands. Return True if consumed."""
     if is_command(text_value, "/replay"):
-        from apps.ai.replay import handle_replay_command
-
-        if await handle_replay_command(event, ctx, text_value):
-            return True
-
+        return await _handle_replay_command(event, ctx, text_value)
     if is_command(text_value, "/start"):
         await _handle_start_command(event, ctx, text_value, locale)
         return True
-
     if is_command(text_value, "/gift"):
         await _handle_gift_command(event, ctx, text_value, locale)
         return True
-
     if is_command(text_value, "/help"):
-        await ctx.renderer.send_text(
-            event.chat_id,
-            text("messages.help", locale=locale),
-            reply_to=event.message_id,
-            reply_keyboard=kb.main_menu_keyboard(),
-        )
+        await _send_help(event, ctx, locale)
         return True
-
     if is_command(text_value, "/pricing"):
         await send_pricing(event, ctx, locale)
         return True
-
     if is_command(text_value, "/settings"):
-        await ctx.renderer.send_inline_text(
-            event.chat_id,
-            text("messages.settings_prompt", locale=locale),
-            kb.settings_language_keyboard(current_lang=locale),
-            reply_to=event.message_id,
-        )
+        await _send_settings(event, ctx, locale)
         return True
-
     if is_command(text_value, "/info"):
-        await ctx.renderer.send_text(
-            event.chat_id,
-            text("messages.info", locale=locale, version=app_version()),
-            reply_to=event.message_id,
-            reply_keyboard=kb.main_menu_keyboard(),
-        )
+        await _send_info(event, ctx, locale)
         return True
-
     if is_command(text_value, "/version"):
-        await ctx.renderer.send_text(
-            event.chat_id,
-            text("messages.version", locale=locale, version=app_version()),
-            reply_to=event.message_id,
-        )
+        await _send_version(event, ctx, locale)
         return True
-
     if is_command(text_value, "/models"):
-        messenger_id = event_user_id(event)
-        current_model = (
-            await settings.get_user_model(messenger_id)
-            if messenger_id
-            else settings.DEFAULT_MODEL
-        )
-        await ctx.renderer.send_inline_text(
-            event.chat_id,
-            text("messages.model_prompt", locale=locale),
-            kb.settings_model_keyboard(current_model=current_model),
-            reply_to=event.message_id,
-        )
+        await _send_models(event, ctx, locale)
         return True
-
     return False
+
+
+async def _handle_replay_command(
+    event: MessageEvent, ctx: BotRuntimeContext, text_value: str
+) -> bool:
+    """Dispatch a replay command when the task UID is valid."""
+    from apps.ai.replay import handle_replay_command
+
+    return await handle_replay_command(event, ctx, text_value)
+
+
+async def _send_help(event: MessageEvent, ctx: BotRuntimeContext, locale: str) -> None:
+    """Send the localized help text and main menu."""
+    await ctx.renderer.send_text(
+        event.chat_id,
+        text("messages.help", locale=locale),
+        reply_to=event.message_id,
+        reply_keyboard=kb.main_menu_keyboard(),
+    )
+
+
+async def _send_settings(
+    event: MessageEvent, ctx: BotRuntimeContext, locale: str
+) -> None:
+    """Send the language settings prompt."""
+    await ctx.renderer.send_inline_text(
+        event.chat_id,
+        text("messages.settings_prompt", locale=locale),
+        kb.settings_language_keyboard(current_lang=locale),
+        reply_to=event.message_id,
+    )
+
+
+async def _send_info(event: MessageEvent, ctx: BotRuntimeContext, locale: str) -> None:
+    """Send product info and the main menu keyboard."""
+    await ctx.renderer.send_text(
+        event.chat_id,
+        text("messages.info", locale=locale, version=app_version()),
+        reply_to=event.message_id,
+        reply_keyboard=kb.main_menu_keyboard(),
+    )
+
+
+async def _send_version(
+    event: MessageEvent, ctx: BotRuntimeContext, locale: str
+) -> None:
+    """Send the currently installed bot version."""
+    await ctx.renderer.send_text(
+        event.chat_id,
+        text("messages.version", locale=locale, version=app_version()),
+        reply_to=event.message_id,
+    )
+
+
+async def _send_models(
+    event: MessageEvent, ctx: BotRuntimeContext, locale: str
+) -> None:
+    """Send the current model and its settings keyboard."""
+    messenger_id = event_user_id(event)
+    current_model = (
+        await settings.get_user_model(messenger_id)
+        if messenger_id
+        else settings.DEFAULT_MODEL
+    )
+    await ctx.renderer.send_inline_text(
+        event.chat_id,
+        text("messages.model_prompt", locale=locale),
+        kb.settings_model_keyboard(current_model=current_model),
+        reply_to=event.message_id,
+    )
 
 
 async def _processing_text(event: MessageEvent, locale: str) -> tuple[str, str | None]:
@@ -881,84 +909,117 @@ async def _handle_message_event(
 
     if await _reject_bot_sender(event, ctx, await resolve_locale(event)):
         return
-
     await log_inbound(event, bot_name=ctx.bot_name)
-
     text_value = (event.text or event.caption or "").strip()
     locale = await resolve_locale(event)
-
-    from apps.bots.blog_automation import handle_message as handle_blog_message
-
-    if await handle_blog_message(event, ctx):
+    if await _handle_early_message(event, ctx, text_value, locale):
         return
-
-    if is_typed_phone_rejection(text_value):
-        rejection_message = typed_phone_rejection_message(locale)
-        if event.chat_type == "private":
-            await ctx.renderer.send_contact_request(
-                event.chat_id, rejection_message, reply_to=event.message_id
-            )
-        else:
-            await ctx.renderer.send_text(
-                event.chat_id,
-                rejection_message,
-                reply_to=event.message_id,
-            )
-        return
-
     if not context.should_respond_in_group(
         event, ctx.bot_username or "", ctx.bot_user_id
     ):
         return
-
     if not text_value and not event.file:
         return
-
     async with keep_typing(ctx.renderer, event.chat_id, bot_name=ctx.bot_name):
-        if await _handle_slash_commands(event, ctx, text_value, locale):
-            return
+        await _handle_verified_message(event, ctx, text_value, locale)
 
-        verified = await require_verified_user(event, ctx, locale)
-        if not verified:
-            return
-        usso_uid, bot_user = verified
-        workspace_id = getattr(bot_user, "telegram_workspace_id", None)
-        _attach_insight_identity(
+
+async def _handle_early_message(
+    event: MessageEvent,
+    ctx: BotRuntimeContext,
+    text_value: str,
+    locale: str,
+) -> bool:
+    """Handle automation and phone-rejection paths before normal routing."""
+    from apps.bots.blog_automation import handle_message as handle_blog_message
+
+    if await handle_blog_message(event, ctx):
+        return True
+    if not is_typed_phone_rejection(text_value):
+        return False
+    rejection = typed_phone_rejection_message(locale)
+    if event.chat_type == "private":
+        await ctx.renderer.send_contact_request(
+            event.chat_id, rejection, reply_to=event.message_id
+        )
+    else:
+        await ctx.renderer.send_text(
+            event.chat_id, rejection, reply_to=event.message_id
+        )
+    return True
+
+
+async def _handle_verified_message(
+    event: MessageEvent,
+    ctx: BotRuntimeContext,
+    text_value: str,
+    locale: str,
+) -> None:
+    """Apply commands and dispatch a verified user's message intent."""
+    if await _handle_slash_commands(event, ctx, text_value, locale):
+        return
+    verified = await require_verified_user(event, ctx, locale)
+    if not verified:
+        return
+    usso_uid, bot_user = verified
+    workspace_id = getattr(bot_user, "telegram_workspace_id", None)
+    _attach_insight_identity(
+        event,
+        bot_user=bot_user,
+        usso_uid=usso_uid,
+        workspace_id=workspace_id,
+    )
+    if await _route_verified_message(
+        event,
+        ctx,
+        text_value,
+        locale=locale,
+        usso_uid=usso_uid,
+        bot_user=bot_user,
+        workspace_id=workspace_id,
+    ):
+        return
+
+
+async def _route_verified_message(
+    event: MessageEvent,
+    ctx: BotRuntimeContext,
+    text_value: str,
+    *,
+    locale: str,
+    usso_uid: str,
+    bot_user: BotUser,
+    workspace_id: str | None,
+) -> bool:
+    """Dispatch menu, file, URL, or chat requests in their original priority."""
+    menu_action = resolve_menu_action(text_value)
+    if menu_action and await handle_menu_action(
+        menu_action, event, ctx, locale, usso_uid, bot_user
+    ):
+        return True
+    if event.file:
+        await _handle_attachment(
             event,
-            bot_user=bot_user,
+            ctx,
             usso_uid=usso_uid,
+            locale=locale,
+            text_value=text_value,
             workspace_id=workspace_id,
         )
-
-        menu_action = resolve_menu_action(text_value)
-        if menu_action and await handle_menu_action(
-            menu_action, event, ctx, locale, usso_uid, bot_user
-        ):
-            return
-
-        if event.file:
-            await _handle_attachment(
-                event,
-                ctx,
-                usso_uid=usso_uid,
-                locale=locale,
-                text_value=text_value,
-                workspace_id=workspace_id,
-            )
-            return
-
-        if contains_valid_urls(text_value):
-            await handle_urls_message(
-                event, ctx, text_value, usso_uid, locale, workspace_id=workspace_id
-            )
-            return
-
-        if text_value:
-            await _handle_chat_text(
-                event,
-                ctx,
-                usso_uid=usso_uid,
-                locale=locale,
-                text_value=text_value,
-                workspace_id=workspace_id,
-            )
+        return True
+    if contains_valid_urls(text_value):
+        await handle_urls_message(
+            event, ctx, text_value, usso_uid, locale, workspace_id=workspace_id
+        )
+        return True
+    if text_value:
+        await _handle_chat_text(
+            event,
+            ctx,
+            usso_uid=usso_uid,
+            locale=locale,
+            text_value=text_value,
+            workspace_id=workspace_id,
+        )
+        return True
+    return False
