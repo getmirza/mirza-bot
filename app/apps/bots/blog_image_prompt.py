@@ -20,9 +20,11 @@ class BlogImageError(RuntimeError):
     def __init__(
         self, reason: str, *, status_code: int | None = None, model: str = ""
     ) -> None:
+        """Keep the HTTP status and model id for grouping and assertions."""
         super().__init__(reason)
         self.status_code = status_code
         self.model = model
+
 
 BLOG_IMAGE_PROMPT_TEMPLATE = (
     "Use case: editorial illustration\n"
