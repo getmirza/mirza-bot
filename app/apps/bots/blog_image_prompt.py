@@ -12,18 +12,25 @@ from utils.clients.media import MediaClient
 from utils.clients.toolkit import toolkit_client
 
 _ERROR_DETAIL_LIMIT = 500
+_URL_QUERY = re.compile(r"\?[^\s'\"]*")
 
 
 class BlogImageError(RuntimeError):
     """Image generation failed; the message carries the cause for logs."""
 
     def __init__(
-        self, reason: str, *, status_code: int | None = None, model: str = ""
+        self,
+        reason: str,
+        *,
+        status_code: int | None = None,
+        model: str = "",
+        stage: str = "generate",
     ) -> None:
-        """Keep the HTTP status and model id for grouping and assertions."""
+        """Keep the status, model and stage (generate/download) for grouping."""
         super().__init__(reason)
         self.status_code = status_code
         self.model = model
+        self.stage = stage
 
 
 BLOG_IMAGE_PROMPT_TEMPLATE = (
@@ -93,17 +100,22 @@ async def _download_image(image_url: str) -> bytes:
             image_response = await client.get(image_url)
             image_response.raise_for_status()
         except httpx.HTTPError as exc:
-            # Provider image URLs can be presigned: keep only the host in logs.
+            # Provider image URLs can be presigned: keep query strings out of
+            # logs. A status error's text repeats the URL, so it keeps only
+            # the status; a transport error keeps its cause, query removed.
             status = (
                 exc.response.status_code
                 if isinstance(exc, httpx.HTTPStatusError)
                 else None
             )
+            detail = "" if status else _URL_QUERY.sub("?…", str(exc))[:200]
             reason = (
                 f"Image download failed host={urlsplit(image_url).hostname} "
-                f"status={status} error={type(exc).__name__}"
+                f"status={status} error={type(exc).__name__} detail={detail}"
             )
-            raise BlogImageError(reason, status_code=status) from None
+            raise BlogImageError(
+                reason, status_code=status, stage="download"
+            ) from None
         return image_response.content
 
 

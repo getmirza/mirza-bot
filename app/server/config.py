@@ -50,7 +50,7 @@ class Settings(config.Settings):
     blog_image_user_id: str = os.getenv("BLOG_IMAGE_USER_ID", "blog-automation")
     # Warn the admin this many days before the editorial calendar has a gap.
     blog_calendar_lookahead_days: int = int(
-        os.getenv("BLOG_CALENDAR_LOOKAHEAD_DAYS", "7")
+        os.getenv("BLOG_CALENDAR_LOOKAHEAD_DAYS") or "7"
     )
 
     # Unified AI Toolkit API. It owns AI task execution and AI usage billing.

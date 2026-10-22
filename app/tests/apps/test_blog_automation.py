@@ -383,7 +383,7 @@ async def test_finish_async_publish_publishes_and_clears_proposal() -> None:
             "_publish",
             AsyncMock(
                 return_value=blog_automation.PublishedArticle(
-                    "https://getmirza.ir/blog/t", image_fallback=False
+                    "https://getmirza.ir/blog/t"
                 )
             ),
         ) as publish,
@@ -722,7 +722,7 @@ async def test_lookahead_notice_failure_keeps_the_proposed_outcome(state_file) -
 
     assert outcome == "proposed"
     renderer.send_inline_text.assert_awaited_once()
-    assert _state(state_file)["calendar_gap_notified_date"] == "2026-11-17"
+    assert _state(state_file)["admin_notified"] == {"calendar_gap": "2026-11-17"}
 
 
 @pytest.mark.asyncio
@@ -841,7 +841,7 @@ async def test_start_before_run_time_waits_for_the_schedule(state_file) -> None:
 
 
 @pytest.mark.asyncio
-async def test_failed_admin_notice_records_failure_and_does_not_raise(
+async def test_failed_missing_plan_notice_is_logged_and_keeps_the_outcome(
     state_file, blog_log
 ) -> None:
     renderer = AsyncMock()
@@ -853,9 +853,38 @@ async def test_failed_admin_notice_records_failure_and_does_not_raise(
     ):
         outcome = await blog_automation._run_daily_proposal(renderer, trigger="schedule")
 
-    assert outcome == "failed:RuntimeError"
+    assert outcome == "skipped:no_plan"
+    errors = [rec for rec in blog_log if rec[1] == logging.ERROR]
+    assert [rec[0] for rec in errors] == [
+        "Blog admin notice could not be sent kind=%s date=%s"
+    ]
+    state = _state(state_file)
+    assert state["daily_runs"][-1]["outcome"] == "skipped:no_plan"
+    # Claimed before sending: a restart loop cannot spam the admin.
+    assert state["admin_notified"] == {"editorial_plan_missing": "2026-11-18"}
+
+
+@pytest.mark.asyncio
+async def test_unexpected_run_failure_is_recorded_and_does_not_raise(
+    state_file, blog_log
+) -> None:
+    with (
+        patch.object(Settings, "admin_chat_id", "123"),
+        patch.object(blog_automation, "EDITORIAL_CALENDAR", {}),
+        patch.object(
+            blog_automation,
+            "_report_missing_plan",
+            AsyncMock(side_effect=OSError("disk full")),
+        ),
+        patch.object(blog_automation, "_now", return_value=_tehran("2026-11-18", 8)),
+    ):
+        outcome = await blog_automation._run_daily_proposal(
+            AsyncMock(), trigger="schedule"
+        )
+
+    assert outcome == "failed:OSError"
     assert ("Daily blog run failed", logging.ERROR) in [rec[:2] for rec in blog_log]
-    assert _state(state_file)["daily_runs"][-1]["outcome"] == "failed:RuntimeError"
+    assert _state(state_file)["daily_runs"][-1]["outcome"] == "failed:OSError"
 
 
 @pytest.mark.asyncio
@@ -873,6 +902,119 @@ async def test_generic_draft_failure_is_recorded_with_its_reason(state_file) -> 
     notices = [call.args[1] for call in renderer.send_text.await_args_list]
     assert any("خطای موقت" in notice for notice in notices)
     assert _state(state_file)["daily_runs"][-1]["outcome"] == "failed:TimeoutError"
+
+
+@pytest.mark.asyncio
+async def test_failed_day_is_retried_on_restart_but_admin_is_told_once(
+    state_file,
+) -> None:
+    renderer = AsyncMock()
+    with (
+        patch.object(Settings, "admin_chat_id", "123"),
+        patch.object(Settings, "blog_calendar_lookahead_days", 0),
+        patch.object(blog_automation, "EDITORIAL_CALENDAR", _calendar("2026-11-17")),
+        patch.object(
+            blog_automation, "_draft", AsyncMock(side_effect=TimeoutError())
+        ) as draft,
+        patch.object(blog_automation, "_now", return_value=_tehran("2026-11-17", 9)),
+    ):
+        outcomes = [
+            await blog_automation._run_daily_proposal(renderer, trigger=trigger)
+            for trigger in ("schedule", "catch_up", "catch_up")
+        ]
+
+    assert outcomes == ["failed:TimeoutError"] * 3
+    assert draft.await_count == 3  # each restart retries the day
+    renderer.send_text.assert_awaited_once()
+    notice = renderer.send_text.await_args.args[1]
+    assert "در اجرای بعدی دوباره تلاش می‌کنم" in notice
+    assert "فردا" not in notice
+
+
+@pytest.mark.asyncio
+async def test_insufficient_credits_notice_is_sent_once_on_every_blocked_day(
+    state_file,
+) -> None:
+    renderer = AsyncMock()
+    with (
+        patch.object(Settings, "admin_chat_id", "123"),
+        patch.object(Settings, "blog_calendar_lookahead_days", 0),
+        patch.object(
+            blog_automation,
+            "EDITORIAL_CALENDAR",
+            _calendar("2026-11-16", "2026-11-17"),
+        ),
+        patch.object(
+            blog_automation,
+            "_draft",
+            AsyncMock(side_effect=InsufficientCreditsError()),
+        ),
+    ):
+        for day in ("2026-11-16", "2026-11-16", "2026-11-17"):
+            with patch.object(blog_automation, "_now", return_value=_tehran(day, 8)):
+                assert (
+                    await blog_automation._run_daily_proposal(renderer, trigger="schedule")
+                    == "failed:insufficient_credits"
+                )
+
+    # One notice per blocked day, not one notice and then silence.
+    assert renderer.send_text.await_count == 2
+    assert _state(state_file)["daily_proposal_error"] == "insufficient_credits"
+
+
+@pytest.mark.asyncio
+async def test_run_keeps_a_proposal_saved_while_the_model_was_drafting(
+    state_file,
+) -> None:
+    # The admin sends /blog-topic while the daily draft is still running.
+    async def draft_while_admin_proposes(*_args: object, **_kwargs: object) -> dict:
+        state_file.write_text(
+            json.dumps({"proposal": {"token": "from-blog-topic"}}), encoding="utf-8"
+        )
+        raise TimeoutError
+
+    with (
+        patch.object(Settings, "admin_chat_id", "123"),
+        patch.object(blog_automation, "EDITORIAL_CALENDAR", _calendar("2026-11-17")),
+        patch.object(blog_automation, "_draft", draft_while_admin_proposes),
+        patch.object(blog_automation, "_now", return_value=_tehran("2026-11-17", 8)),
+    ):
+        outcome = await blog_automation._run_daily_proposal(
+            AsyncMock(), trigger="schedule"
+        )
+
+    assert outcome == "failed:TimeoutError"
+    state = _state(state_file)
+    assert state["proposal"] == {"token": "from-blog-topic"}
+    assert state["daily_runs"][-1]["outcome"] == "failed:TimeoutError"
+
+
+@pytest.mark.asyncio
+async def test_run_does_not_restore_a_proposal_the_admin_rejected(state_file) -> None:
+    renderer = AsyncMock()
+
+    # The admin taps reject as soon as the proposal arrives.
+    async def reject_on_arrival(*_args: object) -> None:
+        state = _state(state_file)
+        state.pop("proposal")
+        state_file.write_text(json.dumps(state), encoding="utf-8")
+
+    renderer.send_inline_text.side_effect = reject_on_arrival
+    with (
+        patch.object(Settings, "admin_chat_id", "123"),
+        patch.object(Settings, "blog_calendar_lookahead_days", 3),
+        patch.object(blog_automation, "EDITORIAL_CALENDAR", _calendar("2026-11-17")),
+        patch.object(blog_automation, "_draft", AsyncMock(return_value={"excerpt": "e"})),
+        patch.object(blog_automation, "_now", return_value=_tehran("2026-11-17", 8)),
+    ):
+        outcome = await blog_automation._run_daily_proposal(renderer, trigger="schedule")
+
+    assert outcome == "proposed"
+    state = _state(state_file)
+    assert "proposal" not in state
+    assert state["last_prompt_date"] == "2026-11-17"
+    assert state["admin_notified"] == {"calendar_gap": "2026-11-17"}
+    assert state["daily_runs"][-1]["outcome"] == "proposed"
 
 
 @pytest.mark.asyncio
@@ -983,34 +1125,55 @@ def _blog_endpoint(captured: list[dict]):
     return patch.object(blog_automation.httpx, "AsyncClient", factory)
 
 
+@pytest.mark.parametrize(
+    ("failure", "label"),
+    [
+        (
+            BlogImageError(
+                "AI Toolkit rejected image generation status=400 model=m "
+                "detail=Unknown or unavailable image model",
+                status_code=400,
+                model="m",
+            ),
+            "generate:400",
+        ),
+        (
+            BlogImageError(
+                "Image download failed host=s3 status=403",
+                status_code=403,
+                stage="download",
+            ),
+            "download:403",
+        ),
+        (ValueError("Image generation returned no image"), "ValueError"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_publish_records_image_failure_cause_and_reports_fallback(blog_log) -> None:
+async def test_publish_records_image_failure_cause_and_reports_fallback(
+    blog_log, failure: Exception, label: str
+) -> None:
     captured: list[dict] = []
-    rejection = BlogImageError(
-        "AI Toolkit rejected image generation status=400 model=m "
-        "detail=Unknown or unavailable image model",
-        status_code=400,
-        model="m",
-    )
     with (
         patch.object(Settings, "blog_automation_token", "token"),
         patch.object(
             blog_automation,
             "generate_and_store_blog_image",
-            AsyncMock(side_effect=rejection),
+            AsyncMock(side_effect=failure),
         ),
         _blog_endpoint(captured),
     ):
         published = await blog_automation._publish(dict(_ARTICLE))
 
     assert published == blog_automation.PublishedArticle(
-        "https://getmirza.ir/blog/t", image_fallback=True
+        "https://getmirza.ir/blog/t", image_error=label
     )
+    assert published.image_fallback is True
     assert captured[0]["featuredImageUrl"] == blog_automation.FALLBACK_IMAGE_URL
     errors = [rec for rec in blog_log if rec[1] == logging.ERROR]
     assert len(errors) == 1
     assert "fallback image" in errors[0][0]
-    assert errors[0][2] == ["blog-image-fallback:BlogImageError:400"]
+    # Generation and download failures with the same status do not group.
+    assert errors[0][2] == [f"blog-image-fallback:{label}"]
 
 
 @pytest.mark.asyncio
@@ -1028,12 +1191,19 @@ async def test_publish_uses_generated_image(blog_log) -> None:
         published = await blog_automation._publish(dict(_ARTICLE))
 
     assert published.image_fallback is False
+    assert published.image_error is None
     assert captured[0]["featuredImageUrl"] == "https://media/blog.png"
     assert all(rec[1] < logging.ERROR for rec in blog_log)
 
 
+@pytest.mark.parametrize(
+    ("image_error", "expected", "hint_expected"),
+    [("generate:402", "generate:402", True), ("download:403", "download:403", False)],
+)
 @pytest.mark.asyncio
-async def test_finish_async_publish_tells_admin_when_fallback_image_was_used() -> None:
+async def test_finish_async_publish_tells_admin_why_the_fallback_image_was_used(
+    image_error: str, expected: str, hint_expected: bool
+) -> None:
     renderer = AsyncMock()
     with (
         patch.object(blog_automation, "article_quality_issues", return_value=[]),
@@ -1042,7 +1212,7 @@ async def test_finish_async_publish_tells_admin_when_fallback_image_was_used() -
             "_publish",
             AsyncMock(
                 return_value=blog_automation.PublishedArticle(
-                    "https://getmirza.ir/blog/t", image_fallback=True
+                    "https://getmirza.ir/blog/t", image_error=image_error
                 )
             ),
         ),
@@ -1059,3 +1229,6 @@ async def test_finish_async_publish_tells_admin_when_fallback_image_was_used() -
     message = renderer.edit_message.await_args.args[2]
     assert "https://getmirza.ir/blog/t" in message
     assert "تصویر پیش‌فرض استفاده شد" in message
+    assert expected in message
+    # A 402 is filtered out of Sentry, so the admin note is where it shows up.
+    assert ("اعتبار حساب ساخت تصویر کافی نیست" in message) is hint_expected

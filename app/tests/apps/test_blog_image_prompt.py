@@ -151,6 +151,7 @@ async def test_toolkit_rejection_carries_status_model_and_body() -> None:
         await _generate()
 
     assert raised.value.status_code == 400
+    assert raised.value.stage == "generate"
     assert raised.value.model == Settings.blog_image_model
     assert "status=400" in str(raised.value)
     assert Settings.blog_image_model in str(raised.value)
@@ -179,6 +180,34 @@ async def test_download_failure_keeps_presigned_query_out_of_the_error() -> None
     assert "status=403" in message
     assert "secret-signature" not in message
     assert raised.value.__suppress_context__ is True
+    assert (raised.value.stage, raised.value.status_code) == ("download", 403)
+
+
+@pytest.mark.asyncio
+async def test_download_transport_error_keeps_its_cause_without_the_query() -> None:
+    signed = "https://img.example/a.png?X-Amz-Signature=secret-signature"
+    _client, toolkit = _toolkit_answer(
+        httpx.Response(200, json={"data": [{"url": signed}]})
+    )
+
+    def unreachable(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(f"Name or service not known for {request.url}")
+
+    upload, public = _media()
+    with (
+        toolkit,
+        upload,
+        public,
+        _image_host(unreachable),
+        pytest.raises(BlogImageError) as raised,
+    ):
+        await _generate()
+
+    message = str(raised.value)
+    assert "error=ConnectError" in message
+    assert "Name or service not known" in message
+    assert "secret-signature" not in message
+    assert (raised.value.stage, raised.value.status_code) == ("download", None)
 
 
 @pytest.mark.parametrize(
