@@ -66,9 +66,7 @@ async def drain_tasks(
     pending = {task for task in tasks if not task.done()}
     if not pending:
         return set()
-    logger.info(
-        "Shutdown: waiting up to %.1fs for %d %s", within, len(pending), label
-    )
+    logger.info("Shutdown: waiting up to %.1fs for %d %s", within, len(pending), label)
     _, still = await asyncio.wait(pending, timeout=max(within, 0.0))
     if not still:
         return set()

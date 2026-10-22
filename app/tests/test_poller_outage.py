@@ -66,7 +66,9 @@ async def test_outage_is_reported_once_and_recovery_is_logged(
     bot.get_updates = AsyncMock(return_value=[])
     assert await poller._fetch_updates(bot) == []
     (recovered,) = _records(poller_logs, logging.INFO)
-    assert recovered.startswith("Polling: recovered for mirzabenevis_bot after 4 failed polls")
+    assert recovered.startswith(
+        "Polling: recovered for mirzabenevis_bot after 4 failed polls"
+    )
     assert recovered.endswith("(outage was reported)")
 
     # A new blip after recovery is a WARNING again, not a second outage.
@@ -112,7 +114,9 @@ async def test_unexpected_errors_are_logged_with_traceback(
     bot = _bot(get_updates=AsyncMock(side_effect=ValueError("bad payload")))
     assert await poller._fetch_updates(bot) is None
     (record,) = [
-        r for r in poller_logs.records if r.levelno == logging.ERROR and r.name == poller.__name__
+        r
+        for r in poller_logs.records
+        if r.levelno == logging.ERROR and r.name == poller.__name__
     ]
     assert record.getMessage() == "Polling: failed to get updates for mirzabenevis_bot"
     assert record.exc_info is not None

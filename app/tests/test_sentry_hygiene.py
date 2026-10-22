@@ -80,7 +80,9 @@ def test_breadcrumbs_frames_and_values_carry_no_secrets(
             data={"url": f"https://tapi.bale.ai/bot{TOKEN}/getUpdates"},
         )
         logging.getLogger("httpx").info(
-            "HTTP Request: %s %s", "GET", httpx.URL(f"https://tapi.bale.ai/file/bot{TOKEN}/f")
+            "HTTP Request: %s %s",
+            "GET",
+            httpx.URL(f"https://tapi.bale.ai/file/bot{TOKEN}/f"),
         )
         token = TOKEN  # a frame variable, as in telebot's _process_request
         request = httpx.Request("GET", PRESIGNED)
@@ -235,7 +237,9 @@ def test_other_request_handler_errors_are_kept(
 def test_only_the_server_process_reports(argv: list[str], expected: bool) -> None:
     assert is_server_process(argv) is expected
     dsn = "https://public@sentry.invalid/1"
-    assert sentry_filters.sentry_dsn_for_process(dsn, argv) == (dsn if expected else None)
+    assert sentry_filters.sentry_dsn_for_process(dsn, argv) == (
+        dsn if expected else None
+    )
 
 
 def test_init_sentry_uses_the_hooks_and_the_code_release(
@@ -243,7 +247,9 @@ def test_init_sentry_uses_the_hooks_and_the_code_release(
 ) -> None:
     from fastapi_mongo_base.core.config import project_settings
 
-    monkeypatch.setattr(project_settings, "sentry_dsn", "https://public@sentry.invalid/1")
+    monkeypatch.setattr(
+        project_settings, "sentry_dsn", "https://public@sentry.invalid/1"
+    )
     monkeypatch.setenv("GIT_SHA", "cd94ce5f00dfeedbeef")
     init = MagicMock()
     with patch("sentry_sdk.init", init):

@@ -119,8 +119,10 @@ def test_stop_signal_drains_in_flight_request(
 
     try:
         _wait_for(
-            lambda: httpx.get(f"http://127.0.0.1:{port}/ready", timeout=1).status_code
-            == 200,
+            lambda: (
+                httpx.get(f"http://127.0.0.1:{port}/ready", timeout=1).status_code
+                == 200
+            ),
             proc,
             timeout=90,
         )
@@ -141,7 +143,9 @@ def test_stop_signal_drains_in_flight_request(
     assert response.json() == {"done": True}
     assert proc.returncode == 0, output
     assert "slowapp: lifespan shutdown finished" in output
-    assert output.rfind("Shutdown complete.") > output.rfind("lifespan shutdown finished")
+    assert output.rfind("Shutdown complete.") > output.rfind(
+        "lifespan shutdown finished"
+    )
     assert "CancelledError" not in output
     assert "Traceback" not in output
 
@@ -164,7 +168,9 @@ def test_signals_outside_serve_go_to_uvicorn(monkeypatch: pytest.MonkeyPatch) ->
     import main
 
     installed: dict[int, object] = {}
-    monkeypatch.setattr(main.signal, "signal", lambda sig, h: installed.setdefault(sig, h))
+    monkeypatch.setattr(
+        main.signal, "signal", lambda sig, h: installed.setdefault(sig, h)
+    )
     server = main.build_server(8124)
     main._route_stop_signals_to(server)
     assert installed == {
@@ -182,7 +188,9 @@ async def test_main_logs_shutdown_complete_after_serve_returns(
     server = MagicMock()
     server.serve = AsyncMock(side_effect=lambda: order.append("served"))
     monkeypatch.setattr(main, "build_server", lambda port, app_ref: server)
-    monkeypatch.setattr(main, "_route_stop_signals_to", lambda s: order.append("signals"))
+    monkeypatch.setattr(
+        main, "_route_stop_signals_to", lambda s: order.append("signals")
+    )
     monkeypatch.setattr(main, "_resolve_listen_port", lambda: 8125)
     monkeypatch.setattr(
         main.logging, "info", lambda msg, *a: order.append(msg % a if a else msg)

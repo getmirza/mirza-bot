@@ -90,7 +90,9 @@ def test_redact_value_walks_nested_event_parts() -> None:
     assert event["frames"][0]["vars"]["pair"][1] == 1
 
 
-def _record(msg: str, *args: object, exc: BaseException | None = None) -> logging.LogRecord:
+def _record(
+    msg: str, *args: object, exc: BaseException | None = None
+) -> logging.LogRecord:
     exc_info = (type(exc), exc, exc.__traceback__) if exc else None
     return logging.LogRecord("httpx", logging.INFO, __file__, 1, msg, args, exc_info)
 

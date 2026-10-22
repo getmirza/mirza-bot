@@ -28,7 +28,9 @@ STORED = "01a15e8a-d92d-76f2-b1fa-1ecb3c7af88a"
 
 
 @pytest.fixture
-def gateway_logs(caplog: pytest.LogCaptureFixture) -> Iterator[pytest.LogCaptureFixture]:
+def gateway_logs(
+    caplog: pytest.LogCaptureFixture,
+) -> Iterator[pytest.LogCaptureFixture]:
     log = logging.getLogger(gateway_module.__name__)
     disabled = log.disabled
     log.disabled = False
@@ -90,16 +92,23 @@ def test_ensure_work_scope_joins_the_enclosing_unit() -> None:
         assert current_unit() == "ai.delivery"
 
 
-async def test_unit_of_work_decorator_opens_or_joins_a_scope() -> None:
+async def test_each_decorated_call_is_its_own_unit() -> None:
+    from utils.tracing import adopt_trace_id
+
     @unit_of_work("ai.delivery")
-    async def deliver() -> tuple[str | None, str | None]:
+    async def deliver(task_trace: str | None = None) -> tuple[str | None, str | None]:
+        if task_trace:
+            adopt_trace_id(task_trace)  # as _resolve_delivery_meta does
         return get_trace_id(), current_unit()
 
     trace_id, unit = await deliver()
     assert trace_id is not None
     assert unit == "ai.delivery"
-    with work_scope("job.task_poll", STORED):
-        assert await deliver() == (STORED, "job.task_poll")
+    with work_scope("job.delivery_recovery") as tick:
+        assert await deliver(STORED) == (STORED, "ai.delivery")
+        # The next row of the batch does not start under the adopted ID.
+        assert await deliver() == (tick, "ai.delivery")
+        assert current_unit() == "job.delivery_recovery"
 
 
 async def test_detached_work_does_not_inherit_the_request_trace() -> None:
@@ -151,7 +160,9 @@ async def test_received_line_is_logged_inside_a_fresh_trace(
         await gw._dispatch_message(MagicMock(), _message())
 
     (received,) = [
-        r for r in gateway_logs.records if r.getMessage().startswith("Kurigram message received")
+        r
+        for r in gateway_logs.records
+        if r.getMessage().startswith("Kurigram message received")
     ]
     assert seen["trace"] not in {None, STALE}
     assert received.trace_id == seen["trace"]
@@ -174,11 +185,15 @@ async def test_handler_failure_is_logged_inside_the_scope(
         from_user=SimpleNamespace(id=1),
         message=SimpleNamespace(id=8751, chat=SimpleNamespace(id=284582551)),
     )
-    with patch.object(gateway_module, "normalize_kurigram_callback", return_value=MagicMock()):
+    with patch.object(
+        gateway_module, "normalize_kurigram_callback", return_value=MagicMock()
+    ):
         await gw._dispatch_callback(MagicMock(), callback)  # does not raise
 
     received = next(
-        r for r in gateway_logs.records if r.getMessage().startswith("Kurigram callback received")
+        r
+        for r in gateway_logs.records
+        if r.getMessage().startswith("Kurigram callback received")
     )
     assert "action=action:raw_transcript" in received.getMessage()
     failed = next(
@@ -197,7 +212,9 @@ async def test_message_and_inline_query_failures_are_logged(
     gw = _gateway()
     gw.on_message(AsyncMock(side_effect=RuntimeError("boom")))
     gw.on_inline_query(AsyncMock(side_effect=RuntimeError("boom")))
-    event = MessageEvent(platform="telegram", chat_id=5, message_id=10, sender=Sender(id=1))
+    event = MessageEvent(
+        platform="telegram", chat_id=5, message_id=10, sender=Sender(id=1)
+    )
     with (
         patch.object(gateway_module, "normalize_kurigram_message", return_value=event),
         patch.object(gateway_module, "enrich_reply_metadata"),

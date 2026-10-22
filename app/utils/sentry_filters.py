@@ -341,12 +341,12 @@ EVENT_PIPELINE = (
 
 def before_send(event: Event, hint: Hint) -> Event | None:
     """Drop noise, tag the app trace ID and scrub secrets (last step before transport)."""
-    current: Event | None = event
     for step in EVENT_PIPELINE:
-        current = step(current, hint)
-        if current is None:
+        result = step(event, hint)
+        if result is None:
             return None
-    return current
+        event = result
+    return event
 
 
 def before_send_transaction(event: Event, hint: Hint) -> Event:

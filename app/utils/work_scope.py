@@ -18,9 +18,9 @@ from __future__ import annotations
 
 import contextlib
 import functools
-from collections.abc import Awaitable, Callable, Generator
+from collections.abc import Awaitable, Callable, Coroutine, Generator
 from contextvars import ContextVar
-from typing import ParamSpec, TypeVar
+from typing import Any, ParamSpec, TypeVar
 
 import sentry_sdk
 
@@ -89,12 +89,19 @@ def ensure_work_scope(kind: str) -> Generator[str]:
 def unit_of_work(
     kind: str,
 ) -> Callable[[Callable[_P, Awaitable[_R]]], Callable[_P, Awaitable[_R]]]:
-    """Decorate a coroutine function to run in ``ensure_work_scope(kind)``."""
+    """
+    Decorate a coroutine function so each call is its own unit of work.
+
+    The call keeps the active trace ID (the webhook request or the job that
+    called it) and gets its own Sentry scope; an ID the call adopts (a stored
+    task trace) is undone when it returns, so the next call of a batch job
+    does not start under it.
+    """
 
     def decorate(func: Callable[_P, Awaitable[_R]]) -> Callable[_P, Awaitable[_R]]:
         @functools.wraps(func)
         async def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
-            with ensure_work_scope(kind):
+            with work_scope(kind, inherit=True):
                 return await func(*args, **kwargs)
 
         return wrapper
@@ -121,7 +128,9 @@ def detached_scope() -> Generator[None]:
             _unit.reset(token)
 
 
-def detach[**P, R](func: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
+def detach[**P, R](
+    func: Callable[P, Coroutine[Any, Any, R]],
+) -> Callable[P, Coroutine[Any, Any, R]]:
     """Wrap a coroutine function so it always runs in ``detached_scope``."""
     if getattr(func, _DETACHED, False):
         return func
