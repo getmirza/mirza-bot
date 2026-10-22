@@ -113,9 +113,7 @@ async def _download_image(image_url: str) -> bytes:
                 f"Image download failed host={urlsplit(image_url).hostname} "
                 f"status={status} error={type(exc).__name__} detail={detail}"
             )
-            raise BlogImageError(
-                reason, status_code=status, stage="download"
-            ) from None
+            raise BlogImageError(reason, status_code=status, stage="download") from None
         return image_response.content
 
 

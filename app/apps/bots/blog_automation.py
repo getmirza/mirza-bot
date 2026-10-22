@@ -40,7 +40,7 @@ class PublishedArticle(NamedTuple):
 
     @property
     def image_fallback(self) -> bool:
-        """Return True when the article went out with the static image."""
+        """True when the article went out with the static image."""
         return self.image_error is not None
 
 
@@ -414,9 +414,7 @@ def _write_state(value: dict[str, object]) -> None:
     STATE_PATH.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
 
 
-def _update_state(
-    changes: dict[str, object], *, remove: tuple[str, ...] = ()
-) -> None:
+def _update_state(changes: dict[str, object], *, remove: tuple[str, ...] = ()) -> None:
     """
     Merge ``changes`` into the state file as it is now.
 
@@ -687,11 +685,7 @@ def _image_fallback_note(image_error: str | None) -> str:
     if image_error is None:
         return ""
     # A 402 never reaches Sentry (it is filtered as expected), so say it here.
-    hint = (
-        "؛ اعتبار حساب ساخت تصویر کافی نیست"
-        if image_error.endswith(":402")
-        else ""
-    )
+    hint = "؛ اعتبار حساب ساخت تصویر کافی نیست" if image_error.endswith(":402") else ""
     return (
         f"\n(ساخت تصویر ناموفق بود: {escape(image_error)}{hint}؛ "
         "تصویر پیش‌فرض استفاده شد.)"
