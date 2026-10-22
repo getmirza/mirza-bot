@@ -23,6 +23,9 @@ async def _toolkit(client: AsyncMock) -> AsyncGenerator[AsyncMock]:
 
 
 def _toolkit_answer(response: httpx.Response) -> tuple[AsyncMock, object]:
+    response.request = httpx.Request(
+        "POST", "http://ai-toolkit:8000/api/ai/v1/openai/v1/images/generations"
+    )
     client = AsyncMock()
     client.post = AsyncMock(return_value=response)
     return client, patch.object(
