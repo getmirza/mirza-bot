@@ -43,10 +43,16 @@ def reference_code(trace_id: str | None = None) -> str:
 
 def busy_reply(exc: AIRateLimitedError, *, locale: str, source: str) -> ChatReply:
     """Log a classified router 429 and return the ``ai_busy`` notice."""
+    from apps.bots.common.settings import DEFAULT_MODEL
     from utils.i18n import text as t
 
     ref = reference_code(exc.trace_id)
-    logger.warning(
+    # The default combo fails over across models and accounts, so a 429 there
+    # means all of them are exhausted: a service outage that must alert. A
+    # model the user picked can cool down for hours on its own account.
+    chosen = exc.model if exc.model and exc.model != DEFAULT_MODEL else None
+    logger.log(
+        logging.WARNING if chosen else logging.ERROR,
         "AI router busy source=%s ref=%s trace_id=%s model=%s retry_after=%s detail=%s",
         source,
         ref,
@@ -55,7 +61,11 @@ def busy_reply(exc: AIRateLimitedError, *, locale: str, source: str) -> ChatRepl
         exc.retry_after,
         exc.detail,
     )
-    return failure_reply(t("messages.ai_busy", locale=locale, ref=ref), "ai_busy")
+    if chosen:
+        notice = t("messages.ai_busy_model", locale=locale, ref=ref, model=chosen)
+    else:
+        notice = t("messages.ai_busy", locale=locale, ref=ref)
+    return failure_reply(notice, "ai_busy")
 
 
 async def store_message(

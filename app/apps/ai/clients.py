@@ -25,7 +25,7 @@ from utils.clients.toolkit import (
     completed_result_or_raise,
     toolkit_client,
 )
-from utils.tracing import get_trace_id, stamp_meta
+from utils.tracing import get_trace_id, stamp_meta, trace_scope
 
 logger = logging.getLogger(__name__)
 
@@ -592,7 +592,9 @@ def _completion_retry_delay(resp: httpx.Response, attempt: int) -> float | None:
 
 def _error_detail(resp: httpx.Response) -> str:
     """Return the start of an error body on one line, for logs."""
-    if resp.status_code in _PROMPT_ECHO_STATUSES:
+    # A 2xx body is model output (it may quote the user); a validation body
+    # may echo the prompt. Only router/toolkit error bodies are logged.
+    if resp.status_code < 400 or resp.status_code in _PROMPT_ECHO_STATUSES:
         return ""
     try:
         body = resp.text
@@ -792,41 +794,44 @@ class CompletionClient:
         if workspace_id:
             body["workspace_id"] = workspace_id
 
-        logger.info(
-            "completion_attribution started source=%s user_id=%s workspace_id=%s "
-            "message_count=%d",
-            audit_source,
-            user_id,
-            workspace_id,
-            len(messages),
-        )
-        total_chars = sum(len(str(m.get("content") or "")) for m in messages)
-        logger.info(
-            "task.4_1.manual_verify context_sent source=%s message_count=%s "
-            "total_chars=%s user_id=%s workspace_id=%s",
-            audit_source,
-            len(messages),
-            total_chars,
-            user_id,
-            workspace_id,
-        )
-        call = _CompletionCall(
-            source=audit_source,
-            model=model,
-            user_id=user_id,
-            workspace_id=workspace_id,
-            message_count=len(messages),
-            total_chars=total_chars,
-        )
-        try:
-            async with toolkit_client(request_timeout=120.0) as c:
-                resp = await _post_completion_with_retry(c, body, call)
-            reply = _completion_reply(resp, call)
-        except Exception as exc:
-            call.log_failure(exc)
-            raise
-        call.log_success()
-        return reply
+        # One trace ID for these log lines, the toolkit request header and the
+        # user's reference code, even outside a request or bot event scope.
+        with trace_scope():
+            logger.info(
+                "completion_attribution started source=%s user_id=%s "
+                "workspace_id=%s message_count=%d",
+                audit_source,
+                user_id,
+                workspace_id,
+                len(messages),
+            )
+            total_chars = sum(len(str(m.get("content") or "")) for m in messages)
+            logger.info(
+                "task.4_1.manual_verify context_sent source=%s message_count=%s "
+                "total_chars=%s user_id=%s workspace_id=%s",
+                audit_source,
+                len(messages),
+                total_chars,
+                user_id,
+                workspace_id,
+            )
+            call = _CompletionCall(
+                source=audit_source,
+                model=model,
+                user_id=user_id,
+                workspace_id=workspace_id,
+                message_count=len(messages),
+                total_chars=total_chars,
+            )
+            try:
+                async with toolkit_client(request_timeout=120.0) as c:
+                    resp = await _post_completion_with_retry(c, body, call)
+                reply = _completion_reply(resp, call)
+            except Exception as exc:
+                call.log_failure(exc)
+                raise
+            call.log_success()
+            return reply
 
 
 __all__ = [

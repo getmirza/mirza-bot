@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
+import logging
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -239,6 +243,56 @@ async def test_failure_log_never_echoes_validation_bodies() -> None:
     assert "private prompt" not in repr(warning.call_args_list)
 
 
+async def test_failure_after_2xx_never_logs_the_model_output() -> None:
+    _client, toolkit = _toolkit(_resp(200, text="private answer, not JSON"))
+    with (
+        toolkit,
+        patch("apps.ai.clients.logger.warning") as warning,
+        pytest.raises(ValueError),
+    ):
+        await CompletionClient.complete([{"role": "user", "content": "hi"}])
+
+    failed = [
+        c.args
+        for c in warning.call_args_list
+        if c.args[0].startswith("completion_attribution failed")
+    ]
+    assert len(failed) == 1
+    assert failed[0][4] == 200
+    assert "private answer" not in repr(warning.call_args_list)
+
+
+async def test_one_trace_id_is_shared_outside_a_trace_scope() -> None:
+    from utils.tracing import get_trace_id, sanitize_trace_id
+
+    sent_with: list[str | None] = []
+
+    async def post(*_args: object, **_kwargs: object) -> httpx.Response:
+        sent_with.append(get_trace_id())
+        return _resp(429, text=COOLDOWN_BODY)
+
+    async def run_without_trace() -> tuple[str | None, str | None]:
+        assert get_trace_id() is None
+        with pytest.raises(AIRateLimitedError) as caught:
+            await CompletionClient.complete([{"role": "user", "content": "hi"}])
+        return caught.value.trace_id, get_trace_id()
+
+    client, toolkit = _toolkit()
+    client.post = AsyncMock(side_effect=post)
+    with toolkit:
+        # A fresh context: no request, bot event or earlier test bound an ID.
+        trace_id, after = await asyncio.get_running_loop().create_task(
+            run_without_trace(), context=contextvars.Context()
+        )
+
+    # The toolkit request header, the error and the user's code share one ID.
+    assert trace_id is not None
+    assert sanitize_trace_id(trace_id) == trace_id
+    assert sent_with == [trace_id]
+    assert context.reference_code(trace_id) == trace_id.rsplit("-", 1)[-1]
+    assert after is None
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
@@ -309,12 +363,34 @@ async def test_chat_completion_busy_returns_ai_busy_with_reference_code() -> Non
 
     assert "شلوغ" in reply
     assert "43a7133b0d26" in reply
+    # An explicit single-account model can cool down for hours: point the
+    # user at the model picker instead of "a few minutes".
+    assert "codex/gpt-6.1-sol" in reply
+    assert "⚙️ تنظیمات" in reply
     assert failure_kind(reply) == "ai_busy"
     log.exception.assert_not_called()
-    warned = repr(log.warning.call_args_list)
+    log.log.assert_called_once()
+    assert log.log.call_args.args[0] == logging.WARNING
+    warned = repr(log.log.call_args_list)
     assert "43a7133b0d26" in warned
     assert TRACE_ID in warned
     assert "codex/gpt-6.1-sol" in warned
+
+
+@pytest.mark.parametrize("model", ["mirza-chat", None])
+async def test_busy_default_combo_is_an_error_level_outage(model: str | None) -> None:
+    exc = AIRateLimitedError(
+        model=model, retry_after=None, detail="all accounts", trace_id=TRACE_ID
+    )
+    with patch("apps.bots.common.context.logger") as log:
+        reply = context.busy_reply(exc, locale="en", source="reply_chat")
+
+    # Every member of the failover combo is exhausted: this must still alert.
+    log.log.assert_called_once()
+    assert log.log.call_args.args[0] == logging.ERROR
+    assert "few minutes" in reply
+    assert "Reference code: 43a7133b0d26" in reply
+    assert failure_kind(reply) == "ai_busy"
 
 
 async def test_chat_completion_busy_reference_in_english() -> None:
@@ -520,6 +596,68 @@ async def test_chat_handler_empty_reply_notice_is_not_stored() -> None:
     assert stored is not None
     assert stored.content == ""
     assert (stored.meta_data or {}).get("error_kind") == "empty_reply"
+
+
+async def test_webhook_delivery_retry_never_reuses_a_failure_notice() -> None:
+    from apps.ai import delivery_ledger, routes
+    from apps.ai.schemas import TaskWebhookPayload
+    from apps.bots.common.models import Artifact
+    from apps.bots.common.renderer_registry import register_renderer
+
+    uid, owner = "task-busy-77007", "owner-77007"
+    await delivery_ledger.register(
+        uid,
+        "promptic",
+        owner,
+        {
+            "user_id": owner,
+            "workspace_id": owner,
+            "platform": "telegram",
+            "chat_id": 77007,
+            "reply_to_message_id": 5,
+            "message_id": 6,
+            "bot_name": "test",
+            "user_prompt": "summarize",
+        },
+    )
+    register_renderer("test", AsyncMock())
+    payload = TaskWebhookPayload(uid=uid, task_status="completed", result="source")
+    sent: list[str] = []
+
+    async def send(**kwargs: object) -> None:
+        sent.append(cast(str, kwargs["result"]))
+        if len(sent) == 1:
+            raise httpx.ConnectError("not connected")
+        await delivery_ledger.note_receipt(77)
+
+    completion = AsyncMock(side_effect=[_busy(), "the summary"])
+    with (
+        patch("apps.bots.common.context.CompletionClient.complete", completion),
+        patch.object(routes, "_deliver_completed_content", send),
+    ):
+        await routes._deliver_result(payload, "promptic")
+        row = await delivery_ledger.get(uid)
+        assert row is not None
+        assert row["delivery_state"] == "retry"
+        assert not row.get("prepared_artifact_id")
+        await delivery_ledger.collection().update_one(
+            {"task_uid": uid}, {"$set": {"retry_at": 0}}
+        )
+        await routes._deliver_result(payload, "promptic")
+
+    # The retry asks the model again instead of re-sending the stale notice
+    # as plain text (which would then be stored as an assistant answer).
+    assert completion.await_count == 2
+    assert failure_kind(sent[0]) == "ai_busy"
+    assert sent[1] == "the summary"
+    final = await delivery_ledger.get(uid)
+    assert final is not None
+    assert final["delivery_state"] == "delivered"
+    prepared = await Artifact.find({
+        "user_id": owner,
+        "source_type": "delivery_prepared",
+    }).to_list()
+    assert [a.content for a in prepared] == ["the summary"]
 
 
 async def test_inline_query_busy_answers_with_reference_code() -> None:

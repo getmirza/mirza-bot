@@ -9,6 +9,7 @@ import time
 from fastapi import APIRouter, BackgroundTasks, Depends
 
 from apps.ai import task_lifecycle
+from apps.ai.clients import failure_kind
 from apps.ai.schemas import TaskWebhookPayload
 from apps.bots.common import keyboards as kb
 from apps.bots.common.audio_export import wants_audio_button
@@ -260,7 +261,12 @@ async def _prepare_completed_result_for_delivery(
         return None
 
     prepared_result, artifact_content = prepared
-    if durable and not prepared_artifact and user_id:
+    # A failure notice (busy, AI error, credits) is not billable output: keep
+    # it out of the durable cache, so a delivery retry asks the model again
+    # instead of re-sending a stale notice as plain text that would then be
+    # stored as an assistant answer.
+    cacheable = not failure_kind(prepared_result)
+    if durable and not prepared_artifact and user_id and cacheable:
         saved = Artifact(
             user_id=user_id,
             workspace_id=str(meta.get("workspace_id") or user_id),
