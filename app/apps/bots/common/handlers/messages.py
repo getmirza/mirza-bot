@@ -796,7 +796,9 @@ async def _handle_chat_text(
             "Empty chat response from model for chat_id=%s, fallback to fallback text",
             event.chat_id,
         )
-        response = text("messages.ai_error", locale=locale)
+        response = context.failure_reply(
+            text("messages.ai_error", locale=locale), "empty_reply"
+        )
 
     delivery = await deliver_md_result(
         ctx.renderer,

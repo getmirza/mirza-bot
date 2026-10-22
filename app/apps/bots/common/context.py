@@ -9,18 +9,53 @@ from dataclasses import dataclass, field
 from typing import cast
 
 from apps.ai.clients import (
+    AIRateLimitedError,
+    ChatReply,
     CompletionClient,
     ContextLimitExceededError,
     InsufficientCreditsError,
     OpenRouterCreditsExhaustedError,
+    failure_kind,
 )
 from apps.bots.common import models
 from apps.bots.common.events import MessageEvent, MessageRole
 from apps.bots.common.handler_context import EventRenderer
 from apps.bots.common.renderer_registry import BotRenderer
 from server.config import Settings
+from utils.tracing import get_trace_id, new_trace_id
 
 logger = logging.getLogger(__name__)
+
+# Marks a stored bot message that was a failure notice, not an answer.
+ERROR_KIND_META_KEY = "error_kind"
+
+
+def failure_reply(message: str, error_kind: str) -> ChatReply:
+    """Wrap a user-facing failure notice so it is never stored as context."""
+    return ChatReply(message, error_kind=error_kind)
+
+
+def reference_code(trace_id: str | None = None) -> str:
+    """Short support code: the random tail of the request's trace ID."""
+    trace_id = trace_id or get_trace_id() or new_trace_id()
+    return trace_id.rsplit("-", 1)[-1]
+
+
+def busy_reply(exc: AIRateLimitedError, *, locale: str, source: str) -> ChatReply:
+    """Log a classified router 429 and return the ``ai_busy`` notice."""
+    from utils.i18n import text as t
+
+    ref = reference_code(exc.trace_id)
+    logger.warning(
+        "AI router busy source=%s ref=%s trace_id=%s model=%s retry_after=%s detail=%s",
+        source,
+        ref,
+        exc.trace_id,
+        exc.model or "toolkit-default",
+        exc.retry_after,
+        exc.detail,
+    )
+    return failure_reply(t("messages.ai_busy", locale=locale, ref=ref), "ai_busy")
 
 
 async def store_message(
@@ -37,7 +72,17 @@ async def store_message(
     workspace_id: str | None = None,
     meta_data: dict | None = None,
 ) -> models.Message:
-    """Persist a message for reply-chain reconstruction."""
+    """
+    Persist a message for reply-chain reconstruction.
+
+    A failure notice (busy, AI error, credits) keeps its row so a reply to it
+    still links back to the question, but its text is not stored: replaying
+    it would teach the model that the notice was an answer.
+    """
+    error_kind = failure_kind(content)
+    if error_kind:
+        content = ""
+        meta_data = {**(meta_data or {}), ERROR_KIND_META_KEY: error_kind}
     msg = models.Message(
         user_id=user_id,
         platform=platform,
@@ -331,6 +376,8 @@ class _ChainNode:
     reply_to: str | None
     media: ChainMedia | None = None
     transcript: str | None = None
+    # A stored failure notice: contributes no text, but the walk goes on.
+    failed: bool = False
 
 
 async def get_cached_transcript(
@@ -517,7 +564,12 @@ async def _resolve_chain_node(
         content = await _message_content_with_artifact(
             stored, user_id=user_id, workspace_id=workspace_id
         )
-        return _ChainNode(role, content, stored.reply_to_platform_message_id)
+        return _ChainNode(
+            role,
+            content,
+            stored.reply_to_platform_message_id,
+            failed=bool(meta.get(ERROR_KIND_META_KEY)),
+        )
     if is_group:
         # Out-of-scope or unknown: in a group, members may still see what was
         # posted to the chat (MessageLog), never another workspace's artifact.
@@ -574,7 +626,7 @@ async def resolve_reply_chain(
         if content and content not in seen_contents:
             seen_contents.add(content)
             result.messages.append({"role": node.role, "content": content})
-        elif not content and not (node.media or node.transcript):
+        elif not (content or node.media or node.transcript or node.failed):
             break
         reply_id = str(node.reply_to) if node.reply_to else None
 
@@ -668,15 +720,19 @@ async def chat_completion(
         raise
     except OpenRouterCreditsExhaustedError:
         raise
+    except AIRateLimitedError as exc:
+        return busy_reply(exc, locale=locale, source="reply_chat")
     except ContextLimitExceededError:
         from utils.i18n import text as t
 
-        return t("messages.context_limit_exceeded", locale=locale)
+        return failure_reply(
+            t("messages.context_limit_exceeded", locale=locale), "context_limit"
+        )
     except Exception:
         logger.exception("Completion error")
         from utils.i18n import text as t
 
-        return t("messages.ai_error", locale=locale)
+        return failure_reply(t("messages.ai_error", locale=locale), "ai_error")
 
 
 async def extracted_content_completion(
@@ -708,15 +764,19 @@ async def extracted_content_completion(
         raise
     except OpenRouterCreditsExhaustedError:
         raise
+    except AIRateLimitedError as exc:
+        return busy_reply(exc, locale=locale, source=audit_source)
     except ContextLimitExceededError:
         from utils.i18n import text as t
 
-        return t("messages.context_limit_exceeded", locale=locale)
+        return failure_reply(
+            t("messages.context_limit_exceeded", locale=locale), "context_limit"
+        )
     except Exception:
         logger.exception("Extracted-content completion error")
         from utils.i18n import text as t
 
-        return t("messages.ai_error", locale=locale)
+        return failure_reply(t("messages.ai_error", locale=locale), "ai_error")
 
 
 async def notify_admin_openrouter_credits_exhausted(
@@ -766,5 +826,10 @@ async def message_for_credit_failure(
 
     if isinstance(exc, OpenRouterCreditsExhaustedError):
         await notify_admin_openrouter_credits_exhausted(renderer, chat_id)
-        return t("messages.openrouter_unavailable", locale=locale)
-    return t("messages.insufficient_credits", locale=locale)
+        return failure_reply(
+            t("messages.openrouter_unavailable", locale=locale),
+            "openrouter_unavailable",
+        )
+    return failure_reply(
+        t("messages.insufficient_credits", locale=locale), "insufficient_credits"
+    )
