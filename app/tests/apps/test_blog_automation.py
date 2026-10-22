@@ -1,17 +1,32 @@
 from __future__ import annotations
 
 import json
+import logging
+from datetime import datetime
 from unittest.mock import ANY, AsyncMock, patch
 
+import httpx
 import pytest
+import sentry_sdk
 
 from apps.ai.clients import InsufficientCreditsError
 from apps.bots import blog_automation
+from apps.bots.blog_image_prompt import BlogImageError
 from server.config import Settings
 
 
 class StopDailyLoopError(Exception):
     pass
+
+
+def _tehran(day: str, hour: int) -> datetime:
+    return datetime.fromisoformat(f"{day}T{hour:02d}:00:00").replace(
+        tzinfo=blog_automation.TEHRAN
+    )
+
+
+# Before 08:00 Tehran, so the loop does not catch up and waits for its schedule.
+_BEFORE_RUN_TIME = _tehran("2026-10-22", 7)
 
 
 def test_daily_topic_prompt_uses_calendar() -> None:
@@ -69,6 +84,7 @@ async def test_daily_hook_generates_article_proposal_without_user_topic() -> Non
 
     with (
         patch.object(Settings, "admin_chat_id", "123"),
+        patch.object(blog_automation, "_now", return_value=_BEFORE_RUN_TIME),
         patch.object(
             blog_automation, "_draft", AsyncMock(return_value=proposal)
         ) as draft,
@@ -86,7 +102,7 @@ async def test_daily_hook_generates_article_proposal_without_user_topic() -> Non
     draft.assert_awaited_once_with(ANY, full=False)
     renderer.send_inline_text.assert_awaited_once()
     message = renderer.send_inline_text.await_args.args[1]
-    today = blog_automation.datetime.now(blog_automation.TEHRAN).date().isoformat()
+    today = _BEFORE_RUN_TIME.date().isoformat()
     calendar_title = blog_automation.EDITORIAL_CALENDAR[today]["title"]
     assert calendar_title in message
     assert unrelated_model_title != calendar_title
@@ -114,6 +130,7 @@ async def test_daily_hook_reports_missing_calendar_without_inventing_topic() -> 
 
     with (
         patch.object(Settings, "admin_chat_id", "123"),
+        patch.object(blog_automation, "_now", return_value=_BEFORE_RUN_TIME),
         patch.object(
             blog_automation,
             "_daily_topic_prompt",
@@ -147,6 +164,7 @@ async def test_daily_hook_explains_quota_failure_and_remembers_alert() -> None:
 
     with (
         patch.object(Settings, "admin_chat_id", "123"),
+        patch.object(blog_automation, "_now", return_value=_BEFORE_RUN_TIME),
         patch.object(
             blog_automation,
             "_draft",
@@ -363,7 +381,11 @@ async def test_finish_async_publish_publishes_and_clears_proposal() -> None:
         patch.object(
             blog_automation,
             "_publish",
-            AsyncMock(return_value="https://getmirza.ir/blog/t"),
+            AsyncMock(
+                return_value=blog_automation.PublishedArticle(
+                    "https://getmirza.ir/blog/t", image_fallback=False
+                )
+            ),
         ) as publish,
         patch.object(
             blog_automation,
@@ -384,6 +406,7 @@ async def test_finish_async_publish_publishes_and_clears_proposal() -> None:
     assert "proposal" not in write_state.call_args.args[0]
     renderer.edit_message.assert_awaited_once()
     assert "https://getmirza.ir/blog/t" in renderer.edit_message.await_args.args[2]
+    assert "تصویر پیش‌فرض" not in renderer.edit_message.await_args.args[2]
 
 
 def test_blocks_converts_code_to_blockquote() -> None:
@@ -550,3 +573,445 @@ async def test_full_article_submission_enables_one_transient_retry() -> None:
 
     publish.assert_not_awaited()
     renderer.edit_message.assert_awaited_once()
+
+
+# --- Daily run: missing plan, look-ahead, catch-up, outcome record ----------
+
+_PLAN = {"title": "عنوان تقویم", "deliverable": "خروجی", "audience": "مخاطب"}
+
+
+def _calendar(*days: str) -> dict[str, dict[str, str]]:
+    return {day: {**_PLAN, "title": f"عنوان {day}"} for day in days}
+
+
+@pytest.fixture
+def state_file(tmp_path):
+    path = tmp_path / "blog_automation.json"
+    with patch.object(blog_automation, "STATE_PATH", path):
+        yield path
+
+
+def _state(path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+class _FingerprintHandler(logging.Handler):
+    """Record (template, level, Sentry fingerprint active at emit time)."""
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.DEBUG)
+        self.records: list[tuple[str, int, list[str] | None]] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        fingerprint = sentry_sdk.get_current_scope().fingerprint
+        self.records.append((record.msg, record.levelno, fingerprint))
+
+
+@pytest.fixture
+def blog_log():
+    handler = _FingerprintHandler()
+    blog_logger = logging.getLogger(blog_automation.__name__)
+    previous_level, previous_disabled = blog_logger.level, blog_logger.disabled
+    blog_logger.addHandler(handler)
+    blog_logger.setLevel(logging.DEBUG)
+    blog_logger.disabled = False  # dictConfig disables import-time loggers
+    yield handler.records
+    blog_logger.removeHandler(handler)
+    blog_logger.setLevel(previous_level)
+    blog_logger.disabled = previous_disabled
+
+
+@pytest.mark.asyncio
+async def test_missing_plan_is_a_grouped_warning_and_admin_hears_every_missing_day(
+    state_file, blog_log
+) -> None:
+    renderer = AsyncMock()
+    with (
+        patch.object(Settings, "admin_chat_id", "123"),
+        patch.object(blog_automation, "EDITORIAL_CALENDAR", _calendar("2026-11-17")),
+        patch.object(blog_automation, "_draft", AsyncMock()) as draft,
+    ):
+        with patch.object(blog_automation, "_now", return_value=_tehran("2026-11-18", 8)):
+            first = await blog_automation._run_daily_proposal(renderer, trigger="schedule")
+            # A restart later the same day must not repeat the notice.
+            again = await blog_automation._run_daily_proposal(renderer, trigger="catch_up")
+        with patch.object(blog_automation, "_now", return_value=_tehran("2026-11-19", 8)):
+            next_day = await blog_automation._run_daily_proposal(renderer, trigger="schedule")
+
+    assert (first, again, next_day) == ("skipped:no_plan",) * 3
+    draft.assert_not_awaited()
+    renderer.send_inline_text.assert_not_awaited()
+    notices = [call.args for call in renderer.send_text.await_args_list]
+    assert [args[0] for args in notices] == [123, 123]
+    assert "2026-11-18" in notices[0][1]
+    assert "2026-11-19" in notices[1][1]
+    assert "موضوعی به‌صورت خودکار انتخاب نمی‌کنم" in notices[1][1]
+
+    assert not [rec for rec in blog_log if rec[1] >= logging.ERROR]
+    missing = [rec for rec in blog_log if "editorial plan missing" in rec[0]]
+    assert len(missing) == 3
+    assert {rec[0] for rec in missing} == {missing[0][0]}  # constant template
+    assert all(rec[1] == logging.WARNING for rec in missing)
+    assert all(rec[2] == ["blog-editorial-plan-missing"] for rec in missing)
+
+    state = _state(state_file)
+    assert "last_prompt_date" not in state
+    assert [
+        (run["date"], run["trigger"], run["outcome"]) for run in state["daily_runs"]
+    ] == [
+        ("2026-11-18", "schedule", "skipped:no_plan"),
+        ("2026-11-18", "catch_up", "skipped:no_plan"),
+        ("2026-11-19", "schedule", "skipped:no_plan"),
+    ]
+    assert all(run["trace_id"] for run in state["daily_runs"])
+
+
+@pytest.mark.asyncio
+async def test_lookahead_warns_each_day_before_the_calendar_runs_out(
+    state_file, blog_log
+) -> None:
+    renderer = AsyncMock()
+    days = [f"2026-11-{day:02d}" for day in range(10, 18)]
+    proposal = {"title": "x", "excerpt": "خلاصه", "slug": "x"}
+    with (
+        patch.object(Settings, "admin_chat_id", "123"),
+        patch.object(Settings, "blog_calendar_lookahead_days", 7),
+        patch.object(blog_automation, "EDITORIAL_CALENDAR", _calendar(*days)),
+        patch.object(blog_automation, "_draft", AsyncMock(return_value=proposal)),
+    ):
+        with patch.object(blog_automation, "_now", return_value=_tehran("2026-11-10", 8)):
+            assert await blog_automation._run_daily_proposal(renderer, trigger="schedule") == "proposed"
+        assert renderer.send_text.await_count == 0  # 11-11..11-17 all planned
+
+        with patch.object(blog_automation, "_now", return_value=_tehran("2026-11-11", 8)):
+            assert await blog_automation._run_daily_proposal(renderer, trigger="schedule") == "proposed"
+            # Same day again (manual trigger already proposed): no second notice.
+            assert (
+                await blog_automation._run_daily_proposal(renderer, trigger="schedule")
+                == "skipped:already_proposed"
+            )
+        with patch.object(blog_automation, "_now", return_value=_tehran("2026-11-12", 8)):
+            assert await blog_automation._run_daily_proposal(renderer, trigger="schedule") == "proposed"
+
+    assert renderer.send_inline_text.await_count == 3
+    notices = [call.args[1] for call in renderer.send_text.await_args_list]
+    assert len(notices) == 2
+    assert "2026-11-18" in notices[0]
+    assert "2026-11-17" in notices[0]
+    assert "1 روز بدون موضوع" in notices[0]
+    assert "2 روز بدون موضوع" in notices[1]
+    gap_logs = [rec for rec in blog_log if "calendar gap ahead" in rec[0]]
+    assert len(gap_logs) == 2
+    assert all(rec[1] == logging.WARNING for rec in gap_logs)
+    assert all(rec[2] == ["blog-editorial-calendar-gap-ahead"] for rec in gap_logs)
+
+
+@pytest.mark.asyncio
+async def test_lookahead_notice_failure_keeps_the_proposed_outcome(state_file) -> None:
+    renderer = AsyncMock()
+    renderer.send_text.side_effect = RuntimeError("telegram down")
+    with (
+        patch.object(Settings, "admin_chat_id", "123"),
+        patch.object(Settings, "blog_calendar_lookahead_days", 3),
+        patch.object(blog_automation, "EDITORIAL_CALENDAR", _calendar("2026-11-17")),
+        patch.object(blog_automation, "_draft", AsyncMock(return_value={"excerpt": "e"})),
+        patch.object(blog_automation, "_now", return_value=_tehran("2026-11-17", 8)),
+    ):
+        outcome = await blog_automation._run_daily_proposal(renderer, trigger="schedule")
+
+    assert outcome == "proposed"
+    renderer.send_inline_text.assert_awaited_once()
+    assert _state(state_file)["calendar_gap_notified_date"] == "2026-11-17"
+
+
+@pytest.mark.asyncio
+async def test_lookahead_can_be_disabled(state_file) -> None:
+    renderer = AsyncMock()
+    with (
+        patch.object(Settings, "admin_chat_id", "123"),
+        patch.object(Settings, "blog_calendar_lookahead_days", 0),
+        patch.object(blog_automation, "EDITORIAL_CALENDAR", _calendar("2026-11-17")),
+        patch.object(blog_automation, "_draft", AsyncMock(return_value={"excerpt": "e"})),
+        patch.object(blog_automation, "_now", return_value=_tehran("2026-11-17", 8)),
+    ):
+        assert await blog_automation._run_daily_proposal(renderer, trigger="schedule") == "proposed"
+    renderer.send_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_restart_after_run_time_catches_up_once_without_duplicates(
+    state_file,
+) -> None:
+    state_file.write_text(json.dumps({"last_prompt_date": "2026-10-21"}), encoding="utf-8")
+    renderer = AsyncMock()
+    sleeps: list[float] = []
+
+    async def stop_on_first_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        raise StopDailyLoopError
+
+    with (
+        patch.object(Settings, "admin_chat_id", "123"),
+        patch.object(Settings, "blog_calendar_lookahead_days", 0),
+        patch.object(blog_automation, "EDITORIAL_CALENDAR", _calendar("2026-10-22")),
+        patch.object(blog_automation, "_draft", AsyncMock(return_value={"excerpt": "e"})) as draft,
+        patch.object(blog_automation, "_now", return_value=_tehran("2026-10-22", 9)),
+        patch.object(blog_automation.asyncio, "sleep", stop_on_first_sleep),
+    ):
+        with pytest.raises(StopDailyLoopError):
+            await blog_automation._daily_loop(renderer)
+        # A second restart the same day reuses the last_prompt_date guard.
+        with pytest.raises(StopDailyLoopError):
+            await blog_automation._daily_loop(renderer)
+
+    draft.assert_awaited_once()
+    renderer.send_inline_text.assert_awaited_once()
+    assert sleeps == [23 * 3600, 23 * 3600]  # next run is tomorrow 08:00
+    state = _state(state_file)
+    assert state["last_prompt_date"] == "2026-10-22"
+    assert [(run["trigger"], run["outcome"]) for run in state["daily_runs"]] == [
+        ("catch_up", "proposed")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_start_before_run_time_waits_for_the_schedule(state_file) -> None:
+    renderer = AsyncMock()
+    sleeps: list[float] = []
+
+    async def stop_on_first_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        raise StopDailyLoopError
+
+    with (
+        patch.object(Settings, "admin_chat_id", "123"),
+        patch.object(blog_automation, "_draft", AsyncMock()) as draft,
+        patch.object(blog_automation, "_now", return_value=_tehran("2026-10-22", 7)),
+        patch.object(blog_automation.asyncio, "sleep", stop_on_first_sleep),
+        pytest.raises(StopDailyLoopError),
+    ):
+        await blog_automation._daily_loop(renderer)
+
+    draft.assert_not_awaited()
+    assert sleeps == [3600]
+
+
+@pytest.mark.asyncio
+async def test_failed_admin_notice_records_failure_and_does_not_raise(
+    state_file, blog_log
+) -> None:
+    renderer = AsyncMock()
+    renderer.send_text.side_effect = RuntimeError("telegram down")
+    with (
+        patch.object(Settings, "admin_chat_id", "123"),
+        patch.object(blog_automation, "EDITORIAL_CALENDAR", {}),
+        patch.object(blog_automation, "_now", return_value=_tehran("2026-11-18", 8)),
+    ):
+        outcome = await blog_automation._run_daily_proposal(renderer, trigger="schedule")
+
+    assert outcome == "failed:RuntimeError"
+    assert ("Daily blog run failed", logging.ERROR) in [rec[:2] for rec in blog_log]
+    assert _state(state_file)["daily_runs"][-1]["outcome"] == "failed:RuntimeError"
+
+
+@pytest.mark.asyncio
+async def test_generic_draft_failure_is_recorded_with_its_reason(state_file) -> None:
+    renderer = AsyncMock()
+    with (
+        patch.object(Settings, "admin_chat_id", "123"),
+        patch.object(blog_automation, "EDITORIAL_CALENDAR", _calendar("2026-11-17")),
+        patch.object(blog_automation, "_draft", AsyncMock(side_effect=TimeoutError())),
+        patch.object(blog_automation, "_now", return_value=_tehran("2026-11-17", 8)),
+    ):
+        outcome = await blog_automation._run_daily_proposal(renderer, trigger="schedule")
+
+    assert outcome == "failed:TimeoutError"
+    notices = [call.args[1] for call in renderer.send_text.await_args_list]
+    assert any("خطای موقت" in notice for notice in notices)
+    assert _state(state_file)["daily_runs"][-1]["outcome"] == "failed:TimeoutError"
+
+
+@pytest.mark.asyncio
+async def test_run_without_admin_chat_is_recorded_as_skipped(state_file) -> None:
+    renderer = AsyncMock()
+    with (
+        patch.object(Settings, "admin_chat_id", None),
+        patch.object(blog_automation, "_now", return_value=_tehran("2026-11-17", 8)),
+        patch.object(blog_automation, "_draft", AsyncMock()) as draft,
+    ):
+        outcome = await blog_automation._run_daily_proposal(renderer, trigger="schedule")
+
+    assert outcome == "skipped:no_admin_chat"
+    draft.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_daily_run_history_is_capped(state_file) -> None:
+    old_runs = [{"date": f"run-{index}"} for index in range(40)]
+    state_file.write_text(
+        json.dumps({"daily_runs": [*old_runs, "corrupt"]}), encoding="utf-8"
+    )
+    with (
+        patch.object(Settings, "admin_chat_id", None),
+        patch.object(blog_automation, "_now", return_value=_tehran("2026-11-17", 8)),
+    ):
+        await blog_automation._run_daily_proposal(AsyncMock(), trigger="schedule")
+
+    runs = _state(state_file)["daily_runs"]
+    assert len(runs) == blog_automation.DAILY_RUN_HISTORY
+    assert runs[-1]["date"] == "2026-11-17"
+    assert runs[0] == {"date": "run-11"}
+
+
+@pytest.mark.asyncio
+async def test_manual_trigger_on_missing_plan_warns_and_records(
+    state_file, blog_log
+) -> None:
+    renderer = AsyncMock()
+    with (
+        patch.object(Settings, "admin_chat_id", "123"),
+        patch.object(blog_automation, "EDITORIAL_CALENDAR", {}),
+        patch.object(blog_automation, "_now", return_value=_tehran("2026-11-18", 10)),
+    ):
+        assert await blog_automation.trigger_daily_proposal(renderer) is False
+
+    assert not [rec for rec in blog_log if rec[1] >= logging.ERROR]
+    run = _state(state_file)["daily_runs"][-1]
+    assert (run["trigger"], run["outcome"]) == ("manual", "skipped:no_plan")
+
+
+@pytest.mark.asyncio
+async def test_manual_trigger_proposes_and_records(state_file) -> None:
+    renderer = AsyncMock()
+    with (
+        patch.object(Settings, "admin_chat_id", "123"),
+        patch.object(blog_automation, "EDITORIAL_CALENDAR", _calendar("2026-11-17")),
+        patch.object(blog_automation, "_draft", AsyncMock(return_value={"excerpt": "e"})),
+        patch.object(blog_automation, "_now", return_value=_tehran("2026-11-17", 10)),
+    ):
+        assert await blog_automation.trigger_daily_proposal(renderer) is True
+
+    renderer.send_inline_text.assert_awaited_once()
+    assert "عنوان 2026-11-17" in renderer.send_inline_text.await_args.args[1]
+    state = _state(state_file)
+    assert state["last_prompt_date"] == "2026-11-17"
+    assert state["daily_runs"][-1]["outcome"] == "proposed"
+
+
+@pytest.mark.asyncio
+async def test_manual_trigger_failure_is_recorded_and_raised(state_file) -> None:
+    renderer = AsyncMock()
+    with (
+        patch.object(Settings, "admin_chat_id", "123"),
+        patch.object(blog_automation, "EDITORIAL_CALENDAR", _calendar("2026-11-17")),
+        patch.object(blog_automation, "_draft", AsyncMock(side_effect=RuntimeError("x"))),
+        patch.object(blog_automation, "_now", return_value=_tehran("2026-11-17", 10)),
+        pytest.raises(RuntimeError),
+    ):
+        await blog_automation.trigger_daily_proposal(renderer)
+
+    assert _state(state_file)["daily_runs"][-1]["outcome"] == "failed:RuntimeError"
+
+
+# --- Publish: image fallback is visible ------------------------------------
+
+_ARTICLE = {
+    "title": "T",
+    "excerpt": "E",
+    "slug": "t",
+    "content": [
+        {"_type": "block", "style": "normal", "children": [{"_type": "span", "text": text}]}
+        for text in ("one", "two", "three")
+    ],
+}
+
+
+def _blog_endpoint(captured: list[dict]):
+    real_client = httpx.AsyncClient
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(json.loads(request.content))
+        return httpx.Response(201, json={"url": "https://getmirza.ir/blog/t"})
+
+    def factory(*args, **kwargs):
+        return real_client(*args, transport=httpx.MockTransport(handler), **kwargs)
+
+    return patch.object(blog_automation.httpx, "AsyncClient", factory)
+
+
+@pytest.mark.asyncio
+async def test_publish_records_image_failure_cause_and_reports_fallback(blog_log) -> None:
+    captured: list[dict] = []
+    rejection = BlogImageError(
+        "AI Toolkit rejected image generation status=400 model=m "
+        "detail=Unknown or unavailable image model",
+        status_code=400,
+        model="m",
+    )
+    with (
+        patch.object(Settings, "blog_automation_token", "token"),
+        patch.object(
+            blog_automation,
+            "generate_and_store_blog_image",
+            AsyncMock(side_effect=rejection),
+        ),
+        _blog_endpoint(captured),
+    ):
+        published = await blog_automation._publish(dict(_ARTICLE))
+
+    assert published == blog_automation.PublishedArticle(
+        "https://getmirza.ir/blog/t", image_fallback=True
+    )
+    assert captured[0]["featuredImageUrl"] == blog_automation.FALLBACK_IMAGE_URL
+    errors = [rec for rec in blog_log if rec[1] == logging.ERROR]
+    assert len(errors) == 1
+    assert "fallback image" in errors[0][0]
+    assert errors[0][2] == ["blog-image-fallback:BlogImageError:400"]
+
+
+@pytest.mark.asyncio
+async def test_publish_uses_generated_image(blog_log) -> None:
+    captured: list[dict] = []
+    with (
+        patch.object(Settings, "blog_automation_token", "token"),
+        patch.object(
+            blog_automation,
+            "generate_and_store_blog_image",
+            AsyncMock(return_value="https://media/blog.png"),
+        ),
+        _blog_endpoint(captured),
+    ):
+        published = await blog_automation._publish(dict(_ARTICLE))
+
+    assert published.image_fallback is False
+    assert captured[0]["featuredImageUrl"] == "https://media/blog.png"
+    assert all(rec[1] < logging.ERROR for rec in blog_log)
+
+
+@pytest.mark.asyncio
+async def test_finish_async_publish_tells_admin_when_fallback_image_was_used() -> None:
+    renderer = AsyncMock()
+    with (
+        patch.object(blog_automation, "article_quality_issues", return_value=[]),
+        patch.object(
+            blog_automation,
+            "_publish",
+            AsyncMock(
+                return_value=blog_automation.PublishedArticle(
+                    "https://getmirza.ir/blog/t", image_fallback=True
+                )
+            ),
+        ),
+        patch.object(blog_automation, "_read_state", return_value={}),
+    ):
+        await blog_automation.finish_async_publish(
+            result_text=json.dumps(_ARTICLE),
+            meta={"blog_token": "tok", "blog_title": "عنوان"},
+            renderer=renderer,
+            chat_id=1,
+            message_id=2,
+        )
+
+    message = renderer.edit_message.await_args.args[2]
+    assert "https://getmirza.ir/blog/t" in message
+    assert "تصویر پیش‌فرض استفاده شد" in message

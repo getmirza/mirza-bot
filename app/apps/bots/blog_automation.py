@@ -5,25 +5,50 @@ import json
 import logging
 import re
 import secrets
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from html import escape
 from pathlib import Path
-from typing import Protocol
+from typing import NamedTuple, Protocol
 from zoneinfo import ZoneInfo
 
 import httpx
+import sentry_sdk
 
 from apps.ai.clients import CompletionClient, InsufficientCreditsError
-from apps.bots.blog_image_prompt import generate_and_store_blog_image
+from apps.bots.blog_image_prompt import BlogImageError, generate_and_store_blog_image
 from apps.bots.blog_quality import article_quality_issues
 from apps.bots.common import keyboards as kb
 from apps.bots.common.events import CallbackEvent, MessageEvent
 from apps.bots.common.handler_context import BotRuntimeContext
 from server.config import Settings
+from utils.tracing import new_trace_id, trace_scope
 
 logger = logging.getLogger(__name__)
 TEHRAN = ZoneInfo("Asia/Tehran")
 STATE_PATH = Path("sessions/blog_automation.json")
+FALLBACK_IMAGE_URL = "https://getmirza.ir/blog/images/blog/persian-stt.png"
+DAILY_RUN_HOUR = 8
+DAILY_RUN_HISTORY = 30
+
+
+class PublishedArticle(NamedTuple):
+    """A published article URL and whether it fell back to the static image."""
+
+    url: str
+    image_fallback: bool
+
+
+def _now() -> datetime:
+    return datetime.now(TEHRAN)
+
+
+def _log_grouped(
+    level: int, fingerprint: str, msg: str, *args: object, exc_info: bool = False
+) -> None:
+    """Log under one Sentry fingerprint so dated or detailed messages group."""
+    with sentry_sdk.new_scope() as scope:
+        scope.fingerprint = [fingerprint]
+        logger.log(level, msg, *args, exc_info=exc_info, stacklevel=2)
 
 
 class _BlogRenderer(Protocol):
@@ -592,7 +617,7 @@ async def finish_async_publish(
         )
         return
     try:
-        url = await _publish(article)
+        published = await _publish(article)
     except httpx.HTTPStatusError as exc:
         detail = (exc.response.text or "")[:400]
         logger.warning(
@@ -624,11 +649,16 @@ async def finish_async_publish(
     if isinstance(proposal, dict) and proposal.get("token") == token:
         state.pop("proposal", None)
         _write_state(state)
+    image_note = (
+        "\n(ساخت تصویر ناموفق بود؛ تصویر پیش‌فرض استفاده شد.)"
+        if published.image_fallback
+        else ""
+    )
     await _notify_admin(
         renderer,
         chat_id,
         message_id,
-        f"✅ <b>{escape(title)}</b> منتشر شد:\n{url}",
+        f"✅ <b>{escape(title)}</b> منتشر شد:\n{published.url}{image_note}",
         inline_keyboard=kb.InlineKeyboard(),
     )
 
@@ -687,20 +717,33 @@ async def _notify_admin(
         await renderer.send_text(chat_id, text_value)
 
 
-async def _publish(article: dict[str, object]) -> str:
-    token = Settings.blog_automation_token
-    if not token or not Settings.blog_automation_url:
-        raise RuntimeError("Blog automation endpoint is not configured")
-    image_url = "https://getmirza.ir/blog/images/blog/persian-stt.png"
+async def _featured_image(article: dict[str, object]) -> str | None:
+    """Return a generated image URL, or None after logging why it failed."""
     try:
-        image_url = await generate_and_store_blog_image(
+        return await generate_and_store_blog_image(
             title=str(article.get("title") or "مقاله‌ی جدید میرزا"),
             topic=str(article.get("topic") or article.get("title") or ""),
             excerpt=str(article.get("excerpt") or ""),
             visual_metaphor=str(article.get("visual_metaphor") or ""),
         )
-    except Exception:
-        logger.exception("Blog image generation failed; using the approved fallback image")
+    except Exception as exc:
+        status = exc.status_code if isinstance(exc, BlogImageError) else None
+        _log_grouped(
+            logging.ERROR,
+            f"blog-image-fallback:{type(exc).__name__}:{status}",
+            "Blog image generation failed; using the approved fallback image: %s",
+            exc,
+            exc_info=True,
+        )
+        return None
+
+
+async def _publish(article: dict[str, object]) -> PublishedArticle:
+    token = Settings.blog_automation_token
+    if not token or not Settings.blog_automation_url:
+        raise RuntimeError("Blog automation endpoint is not configured")
+    generated_image_url = await _featured_image(article)
+    image_url = generated_image_url or FALLBACK_IMAGE_URL
     async with httpx.AsyncClient(timeout=90) as client:
         response = await client.post(
             Settings.blog_automation_url,
@@ -717,7 +760,9 @@ async def _publish(article: dict[str, object]) -> str:
         payload = response.json()
     if not isinstance(payload, dict) or not isinstance(payload.get("url"), str):
         raise RuntimeError("Blog endpoint returned no article URL")
-    return str(payload["url"])
+    return PublishedArticle(
+        str(payload["url"]), image_fallback=not generated_image_url
+    )
 
 
 async def handle_message(event: MessageEvent, ctx: BotRuntimeContext) -> bool:
@@ -818,71 +863,265 @@ async def handle_callback(event: CallbackEvent, ctx: BotRuntimeContext) -> bool:
     return True
 
 
-async def _daily_loop(renderer: _BlogRenderer) -> None:
-    while True:
-        now = datetime.now(TEHRAN)
-        target = now.replace(hour=8, minute=0, second=0, microsecond=0)
-        if target <= now:
-            target += timedelta(days=1)
-        await asyncio.sleep(max(1.0, (target - now).total_seconds()))
-        today = datetime.now(TEHRAN).date().isoformat()
-        state = _read_state()
-        admin_target = _admin_chat_id_for_renderer(renderer)
-        if state.get("last_prompt_date") == today or not admin_target:
-            continue
-        try:
-            plan = EDITORIAL_CALENDAR.get(today)
-            prompt = _daily_topic_prompt(today)
-            proposal = await _draft(prompt, full=False)
-            # The calendar owns the topic. The model may write the excerpt but
-            # must not silently replace the approved editorial direction.
-            proposal["title"] = plan["title"]
-            token = secrets.token_urlsafe(9)
-            topic = plan["title"]
-            state["proposal"] = {"token": token, "topic": topic, **proposal}
-            state["last_prompt_date"] = today
-            state.pop("daily_proposal_error", None)
-            _write_state(state)
-            await renderer.send_inline_text(
-                admin_target,
-                f"<b>پیشنهاد مقاله‌ی امروز</b>\n\n<b>{proposal.get('title', 'بدون عنوان')}</b>\n{proposal.get('excerpt', '')}\n\nاگر تأیید کنید، متن کامل تولید و منتشر می‌شود.",
-                kb.InlineKeyboard(rows=[
-                    [kb.InlineButton("✅ تأیید و انتشار", callback_data=f"blog:approve:{token}")],
-                    [kb.InlineButton("❌ رد کردن", callback_data=f"blog:reject:{token}")],
-                ]),
-            )
-        except MissingEditorialPlanError:
-            logger.error("Daily blog proposal blocked: editorial plan missing for %s", today)
-            error_kind = "editorial_plan_missing"
-            should_notify = state.get("daily_proposal_error") != error_kind
-            state["daily_proposal_error"] = error_kind
-            _write_state(state)
-            if should_notify:
-                await renderer.send_text(
-                    admin_target,
-                    f"پیشنهاد مقاله ساخته نشد: برای تاریخ {today} در تقویم محتوایی موضوعی ثبت نشده است. "
-                    "تا تکمیل تقویم، موضوعی به‌صورت خودکار انتخاب نمی‌کنم.",
-                )
-        except InsufficientCreditsError:
-            logger.exception("Daily blog proposal blocked by insufficient credits")
-            error_kind = "insufficient_credits"
-            should_notify = state.get("daily_proposal_error") != error_kind
-            state["daily_proposal_error"] = error_kind
-            _write_state(state)
-            if should_notify:
-                await renderer.send_text(
-                    admin_target,
-                    "پیشنهاد مقاله ساخته نشد: اعتبار داخلی حساب اتوماسیون وبلاگ "
-                    "کافی نیست. "
-                    "پس از تأمین اعتبار، پیشنهاد در اجرای روزانه‌ی بعدی ساخته می‌شود.",
-                )
-        except Exception:
-            logger.exception("Failed to create daily blog proposal")
+def _proposal_message(proposal: dict[str, object]) -> str:
+    return (
+        "<b>پیشنهاد مقاله‌ی امروز</b>\n\n"
+        f"<b>{proposal.get('title', 'بدون عنوان')}</b>\n"
+        f"{proposal.get('excerpt', '')}\n\n"
+        "اگر تأیید کنید، متن کامل تولید و منتشر می‌شود."
+    )
+
+
+def _proposal_keyboard(token: str) -> kb.InlineKeyboard:
+    return kb.InlineKeyboard(
+        rows=[
+            [kb.InlineButton("✅ تأیید و انتشار", callback_data=f"blog:approve:{token}")],
+            [kb.InlineButton("❌ رد کردن", callback_data=f"blog:reject:{token}")],
+        ]
+    )
+
+
+async def _send_daily_proposal(
+    renderer: _BlogRenderer,
+    admin_target: int,
+    today: str,
+    state: dict[str, object],
+) -> None:
+    """
+    Draft and send the calendar proposal for ``today``.
+
+    ``last_prompt_date`` is saved before sending, so neither the scheduled run
+    nor a restart catch-up sends a second proposal for the same day.
+    """
+    prompt = _daily_topic_prompt(today)
+    plan = EDITORIAL_CALENDAR[today]
+    proposal = await _draft(prompt, full=False)
+    # The calendar owns the topic. The model may write the excerpt but
+    # must not silently replace the approved editorial direction.
+    proposal["title"] = plan["title"]
+    token = secrets.token_urlsafe(9)
+    state["proposal"] = {"token": token, "topic": plan["title"], **proposal}
+    state["last_prompt_date"] = today
+    state.pop("daily_proposal_error", None)
+    _write_state(state)
+    await renderer.send_inline_text(
+        admin_target, _proposal_message(proposal), _proposal_keyboard(token)
+    )
+
+
+def _last_planned_date() -> str | None:
+    return max(EDITORIAL_CALENDAR, default=None)
+
+
+def _log_plan_missing(today: str) -> None:
+    # An unplanned day is an expected business state (no topic is invented),
+    # so it is a WARNING with one fingerprint, not a new error per date.
+    _log_grouped(
+        logging.WARNING,
+        "blog-editorial-plan-missing",
+        "Daily blog proposal skipped: editorial plan missing "
+        "date=%s last_planned_date=%s",
+        today,
+        _last_planned_date(),
+    )
+
+
+async def _report_missing_plan(
+    renderer: _BlogRenderer,
+    admin_target: int,
+    today: str,
+    state: dict[str, object],
+) -> None:
+    """Tell the admin about every unplanned day, once per day."""
+    _log_plan_missing(today)
+    already_notified = state.get("plan_missing_notified_date") == today
+    state["daily_proposal_error"] = "editorial_plan_missing"
+    state["plan_missing_notified_date"] = today
+    _write_state(state)
+    if not already_notified:
+        await renderer.send_text(
+            admin_target,
+            f"پیشنهاد مقاله ساخته نشد: برای تاریخ {today} در تقویم محتوایی موضوعی ثبت نشده است. "
+            "تا تکمیل تقویم، موضوعی به‌صورت خودکار انتخاب نمی‌کنم.",
+        )
+
+
+def _unplanned_days_ahead(today: str, days: int) -> list[str]:
+    start = date.fromisoformat(today)
+    upcoming = (
+        (start + timedelta(days=offset)).isoformat() for offset in range(1, days + 1)
+    )
+    return [day for day in upcoming if day not in EDITORIAL_CALENDAR]
+
+
+async def _warn_calendar_gap_ahead(
+    renderer: _BlogRenderer,
+    admin_target: int,
+    today: str,
+    state: dict[str, object],
+) -> None:
+    """Warn the admin, once per day, before the calendar runs out or has a gap."""
+    days = Settings.blog_calendar_lookahead_days
+    missing = _unplanned_days_ahead(today, days) if days > 0 else []
+    if not missing or state.get("calendar_gap_notified_date") == today:
+        return
+    last_planned = _last_planned_date()
+    _log_grouped(
+        logging.WARNING,
+        "blog-editorial-calendar-gap-ahead",
+        "Editorial calendar gap ahead date=%s lookahead_days=%s "
+        "missing_days=%s first_missing=%s last_planned_date=%s",
+        today,
+        days,
+        len(missing),
+        missing[0],
+        last_planned,
+    )
+    state["calendar_gap_notified_date"] = today
+    _write_state(state)
+    try:
+        await renderer.send_text(
+            admin_target,
+            f"تقویم محتوایی وبلاگ در {days} روز آینده {len(missing)} روز بدون موضوع دارد "
+            f"(اولین روز خالی: {missing[0]}؛ آخرین تاریخ ثبت‌شده: {last_planned}). "
+            "تا تقویم تکمیل نشود، برای آن روزها پیشنهاد مقاله ساخته نمی‌شود.",
+        )
+    except Exception:
+        # The day's proposal outcome stands; only this reminder was lost.
+        logger.exception("Editorial calendar gap notice could not be sent")
+
+
+async def _propose_today(
+    renderer: _BlogRenderer,
+    admin_target: int,
+    today: str,
+    state: dict[str, object],
+) -> str:
+    """Run today's proposal and return its outcome label."""
+    try:
+        await _send_daily_proposal(renderer, admin_target, today, state)
+    except MissingEditorialPlanError:
+        await _report_missing_plan(renderer, admin_target, today, state)
+        return "skipped:no_plan"
+    except InsufficientCreditsError:
+        logger.exception("Daily blog proposal blocked by insufficient credits")
+        error_kind = "insufficient_credits"
+        should_notify = state.get("daily_proposal_error") != error_kind
+        state["daily_proposal_error"] = error_kind
+        _write_state(state)
+        if should_notify:
             await renderer.send_text(
                 admin_target,
-                "ساخت پیشنهاد مقاله‌ی امروز به‌دلیل یک خطای موقت انجام نشد؛ "
-                "فردا دوباره تلاش می‌کنم.",
+                "پیشنهاد مقاله ساخته نشد: اعتبار داخلی حساب اتوماسیون وبلاگ "
+                "کافی نیست. "
+                "پس از تأمین اعتبار، پیشنهاد در اجرای روزانه‌ی بعدی ساخته می‌شود.",
             )
+        return "failed:insufficient_credits"
+    except Exception as exc:
+        logger.exception("Failed to create daily blog proposal")
+        await renderer.send_text(
+            admin_target,
+            "ساخت پیشنهاد مقاله‌ی امروز به‌دلیل یک خطای موقت انجام نشد؛ "
+            "فردا دوباره تلاش می‌کنم.",
+        )
+        return f"failed:{type(exc).__name__}"
+    return "proposed"
+
+
+async def _daily_outcome(
+    renderer: _BlogRenderer, today: str, state: dict[str, object]
+) -> str:
+    if state.get("last_prompt_date") == today:
+        return "skipped:already_proposed"
+    admin_target = _admin_chat_id_for_renderer(renderer)
+    if not admin_target:
+        return "skipped:no_admin_chat"
+    outcome = await _propose_today(renderer, admin_target, today, state)
+    if outcome != "skipped:no_plan":
+        await _warn_calendar_gap_ahead(renderer, admin_target, today, state)
+    return outcome
+
+
+def _record_daily_run(
+    state: dict[str, object],
+    *,
+    today: str,
+    trigger: str,
+    outcome: str,
+    run_id: str,
+) -> None:
+    """Keep recent run outcomes in the state file and log one structured line."""
+    history = state.get("daily_runs")
+    runs = (
+        [run for run in history if isinstance(run, dict)]
+        if isinstance(history, list)
+        else []
+    )
+    runs.append(
+        {
+            "date": today,
+            "trigger": trigger,
+            "outcome": outcome,
+            "at": _now().isoformat(timespec="seconds"),
+            "trace_id": run_id,
+        }
+    )
+    state["daily_runs"] = runs[-DAILY_RUN_HISTORY:]
+    _write_state(state)
+    level = (
+        logging.INFO
+        if outcome in {"proposed", "skipped:already_proposed"}
+        else logging.WARNING
+    )
+    logger.log(
+        level, "blog.daily_run date=%s trigger=%s outcome=%s", today, trigger, outcome
+    )
+
+
+async def _run_daily_proposal(renderer: _BlogRenderer, *, trigger: str) -> str:
+    """Run the daily proposal once, under its own trace, and record the outcome."""
+    with trace_scope(new_trace_id()) as run_id:
+        today = _now().date().isoformat()
+        state = _read_state()
+        try:
+            outcome = await _daily_outcome(renderer, today, state)
+        except Exception as exc:
+            # A failed admin notice must not end the loop and tomorrow's run.
+            logger.exception("Daily blog run failed")
+            outcome = f"failed:{type(exc).__name__}"
+        _record_daily_run(
+            state, today=today, trigger=trigger, outcome=outcome, run_id=run_id
+        )
+    return outcome
+
+
+def _scheduled_today(now: datetime) -> datetime:
+    return now.replace(hour=DAILY_RUN_HOUR, minute=0, second=0, microsecond=0)
+
+
+def _catch_up_due(now: datetime, state: dict[str, object]) -> bool:
+    """Return True when started after today's run time with no proposal yet."""
+    return (
+        now >= _scheduled_today(now)
+        and state.get("last_prompt_date") != now.date().isoformat()
+    )
+
+
+def _seconds_until_next_run(now: datetime) -> float:
+    target = _scheduled_today(now)
+    if target <= now:
+        target += timedelta(days=1)
+    return max(1.0, (target - now).total_seconds())
+
+
+async def _daily_loop(renderer: _BlogRenderer) -> None:
+    # A restart after 08:00 used to skip that day. The catch-up shares the
+    # last_prompt_date guard, so restarts never send a second proposal.
+    if _catch_up_due(_now(), _read_state()):
+        await _run_daily_proposal(renderer, trigger="catch_up")
+    while True:
+        await asyncio.sleep(_seconds_until_next_run(_now()))
+        await _run_daily_proposal(renderer, trigger="schedule")
 
 
 async def trigger_daily_proposal(renderer: _BlogRenderer | None = None) -> bool:
@@ -899,33 +1138,29 @@ async def trigger_daily_proposal(renderer: _BlogRenderer | None = None) -> bool:
         logger.error("No admin_chat_id configured for renderer")
         return False
 
-    today = datetime.now(TEHRAN).date().isoformat()
-    plan = EDITORIAL_CALENDAR.get(today)
-    if not plan:
-        logger.error("No editorial plan for %s", today)
-        return False
-
-    prompt = _daily_topic_prompt(today)
-    proposal = await _draft(prompt, full=False)
-    proposal["title"] = plan["title"]
-    token = secrets.token_urlsafe(9)
-    topic = plan["title"]
-
-    state = _read_state()
-    state["proposal"] = {"token": token, "topic": topic, **proposal}
-    state["last_prompt_date"] = today
-    state.pop("daily_proposal_error", None)
-    _write_state(state)
-
-    await r.send_inline_text(
-        admin_target,
-        f"<b>پیشنهاد مقاله‌ی امروز</b>\n\n<b>{proposal.get('title', 'بدون عنوان')}</b>\n{proposal.get('excerpt', '')}\n\nاگر تأیید کنید، متن کامل تولید و منتشر می‌شود.",
-        kb.InlineKeyboard(rows=[
-            [kb.InlineButton("✅ تأیید و انتشار", callback_data=f"blog:approve:{token}")],
-            [kb.InlineButton("❌ رد کردن", callback_data=f"blog:reject:{token}")],
-        ]),
-    )
-    return True
+    with trace_scope(new_trace_id()) as run_id:
+        today = _now().date().isoformat()
+        state = _read_state()
+        try:
+            await _send_daily_proposal(r, admin_target, today, state)
+        except MissingEditorialPlanError:
+            _log_plan_missing(today)
+            outcome = "skipped:no_plan"
+        except Exception as exc:
+            _record_daily_run(
+                state,
+                today=today,
+                trigger="manual",
+                outcome=f"failed:{type(exc).__name__}",
+                run_id=run_id,
+            )
+            raise
+        else:
+            outcome = "proposed"
+        _record_daily_run(
+            state, today=today, trigger="manual", outcome=outcome, run_id=run_id
+        )
+    return outcome == "proposed"
 
 
 def start(renderer: _BlogRenderer) -> asyncio.Task[None] | None:
