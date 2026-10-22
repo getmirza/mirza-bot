@@ -96,7 +96,9 @@ def test_split_for_limit_hard_cuts_text_without_spaces_and_drops_blank_parts() -
 
 
 def test_message_too_long_error_names_the_send() -> None:
-    error = MessageTooLongError(platform="telegram", kind="edit", length=5000, limit=4096)
+    error = MessageTooLongError(
+        platform="telegram", kind="edit", length=5000, limit=4096
+    )
     assert "telegram edit text is 5000" in str(error)
     assert (error.length, error.limit) == (5000, 4096)
 
@@ -114,7 +116,9 @@ class RecordingRenderer:
         self.texts.append(text_value)
         return SimpleNamespace(id=100 + len(self.texts))
 
-    async def send_inline_text(self, chat_id, text_value, inline_keyboard, reply_to=None):
+    async def send_inline_text(
+        self, chat_id, text_value, inline_keyboard, reply_to=None
+    ):
         return await self.send_text(chat_id, text_value, reply_to=reply_to)
 
     async def delete_message(self, chat_id, message_id) -> None:
@@ -194,7 +198,9 @@ def _telegram_like_client() -> tuple[AsyncMock, list[SimpleNamespace]]:
 
     async def send_message(chat_id, text_value, parse_mode=None, **kwargs):
         visible = (
-            html_visible_text(text_value) if parse_mode == ParseMode.HTML else text_value
+            html_visible_text(text_value)
+            if parse_mode == ParseMode.HTML
+            else text_value
         )
         if utf16_len(visible) > TEXT_LIMIT:
             raise MessageTooLong()
@@ -343,7 +349,9 @@ async def test_telegram_long_caption_follows_the_document(caplog) -> None:
     caption = "ت" * (CAPTION_LIMIT + 1)
 
     with caplog.at_level(logging.WARNING):
-        sent = await renderer.send_document(1, b"d", "a.md", caption=caption, reply_to=5)
+        sent = await renderer.send_document(
+            1, b"d", "a.md", caption=caption, reply_to=5
+        )
 
     assert sent.id == 41
     doc_kwargs = client.send_document.await_args.kwargs
@@ -379,7 +387,9 @@ async def test_telegram_short_caption_is_sent_as_html() -> None:
     client.send_document = AsyncMock(return_value=SimpleNamespace(id=60))
     renderer = KurigramEventRenderer(client, "bot")
 
-    await renderer.send_document(1, b"d", "a.md", caption="📄 فایل", inline_keyboard=KEYBOARD)
+    await renderer.send_document(
+        1, b"d", "a.md", caption="📄 فایل", inline_keyboard=KEYBOARD
+    )
 
     kwargs = client.send_document.await_args.kwargs
     assert kwargs["caption"] == "📄 فایل"
@@ -505,7 +515,9 @@ async def test_docx_first_fallback_is_a_warning_with_the_cause(caplog) -> None:
     with (
         patch(
             "utils.clients.toolkit.convert_markdown_to_docx",
-            AsyncMock(side_effect=ToolkitRequestError("convert", 500, "internal_error")),
+            AsyncMock(
+                side_effect=ToolkitRequestError("convert", 500, "internal_error")
+            ),
         ),
         patch(
             "apps.bots.common.delivery.deliver_result",

@@ -88,7 +88,9 @@ async def _press(
         ),
         patch("utils.clients.toolkit.convert_markdown_to_format", convert),
     ):
-        assert await handle_convert_callback(data, _event(data), _ctx(renderer), "fa", "u1")
+        assert await handle_convert_callback(
+            data, _event(data), _ctx(renderer), "fa", "u1"
+        )
     return renderer
 
 
@@ -122,7 +124,9 @@ async def test_unreadable_converted_file_says_download_failed_with_ref(caplog) -
 async def test_toolkit_rejection_says_service_failed() -> None:
     renderer = await _press(
         "convert:pdf",
-        convert_error=ToolkitRequestError("convert", 503, "artifact_content_unavailable"),
+        convert_error=ToolkitRequestError(
+            "convert", 503, "artifact_content_unavailable"
+        ),
     )
 
     assert _sent_text(renderer) == text(
@@ -149,8 +153,12 @@ async def test_unexpected_conversion_error_still_gets_a_ref() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("data", "label"), [("convert:docx", "Word"), ("convert:pdf", "PDF")])
-async def test_messenger_send_failure_is_reported_as_such(data: str, label: str) -> None:
+@pytest.mark.parametrize(
+    ("data", "label"), [("convert:docx", "Word"), ("convert:pdf", "PDF")]
+)
+async def test_messenger_send_failure_is_reported_as_such(
+    data: str, label: str
+) -> None:
     renderer = await _press(data, send_error=RuntimeError("Bale 502"))
 
     renderer.send_document.assert_awaited_once()
@@ -169,7 +177,9 @@ async def test_successful_conversion_sends_no_error() -> None:
 
 def test_english_copy_exists_for_every_stage() -> None:
     for stage in ("service", "download", "send", "unknown"):
-        message = text(f"messages.convert_failed_{stage}", locale="en", format="Word", ref=REF)
+        message = text(
+            f"messages.convert_failed_{stage}", locale="en", format="Word", ref=REF
+        )
         assert REF in message
         assert "Word" in message
 
