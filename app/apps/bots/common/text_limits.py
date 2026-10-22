@@ -14,8 +14,17 @@ import re
 
 TEXT_LIMIT = 4096
 CAPTION_LIMIT = 1024
+# Split size used once the platform has rejected a text that our own count
+# put under TEXT_LIMIT: splitting at the same limit would resend it unchanged.
+SAFE_SPLIT_LIMIT = 3500
 
-_TAG_RE = re.compile(r"<[^>]+>")
+# Only the tags Telegram's HTML parse mode turns into entities. Any other
+# "<...>" is literal text and must survive when the text is sent as plain.
+_TAG_RE = re.compile(
+    r"</?(?:b|strong|i|em|u|ins|s|strike|del|span|tg-spoiler|tg-emoji|a|code"
+    r"|pre|blockquote)(?:\s[^<>]*)?/?>",
+    re.IGNORECASE,
+)
 
 
 class MessageTooLongError(ValueError):
@@ -50,6 +59,18 @@ def _prefix_within(value: str, limit: int) -> int:
         if units > limit:
             return max(1, index)
     return len(value)
+
+
+def truncate_to_limit(value: str, limit: int = TEXT_LIMIT) -> str:
+    """
+    Cut ``value`` to at most ``limit`` UTF-16 units, marking the cut with "…".
+
+    For sends that can only ever be one message (inline answers). Never
+    splits a code point.
+    """
+    if utf16_len(value) <= limit:
+        return value
+    return value[: _prefix_within(value, limit - 1)] + "…"
 
 
 def split_for_limit(value: str, limit: int = TEXT_LIMIT) -> list[str]:

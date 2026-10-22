@@ -18,7 +18,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from pyrogram.enums import ParseMode
 from pyrogram.errors import MediaCaptionTooLong, MessageTooLong
+from telebot.asyncio_helper import ApiTelegramException
 
+from apps.bots.bale.bot import BaleBot
 from apps.bots.bale.renderer import BaleEventRenderer
 from apps.bots.common import delivery
 from apps.bots.common.callbacks.chat import handle_action_callback
@@ -27,14 +29,17 @@ from apps.bots.common.handler_context import BotRuntimeContext
 from apps.bots.common.keyboards import InlineButton, InlineKeyboard
 from apps.bots.common.text_limits import (
     CAPTION_LIMIT,
+    SAFE_SPLIT_LIMIT,
     TEXT_LIMIT,
     MessageTooLongError,
     html_visible_text,
     split_for_limit,
+    truncate_to_limit,
     utf16_len,
 )
 from apps.bots.telegram.renderer import KurigramEventRenderer
 from utils.clients.toolkit import ToolkitRequestError
+from utils.i18n import text
 
 # 10,000+ characters of Persian with markup-like text that must reach the
 # user literally, never be interpreted as HTML.
@@ -70,6 +75,23 @@ def test_utf16_len_counts_astral_characters_twice() -> None:
 
 def test_html_visible_text_strips_tags_and_unescapes() -> None:
     assert html_visible_text("<b>a</b> &lt;b&gt; &amp;") == "a <b> &"
+
+
+def test_html_visible_text_keeps_angle_brackets_that_are_not_telegram_tags() -> None:
+    value = (
+        'a <x> <br> <abbr> <a href="u">l</a> '
+        '<pre><code class="language-py">c</code></pre> '
+        '<SPAN class="tg-spoiler">s</SPAN>'
+    )
+    assert html_visible_text(value) == "a <x> <br> <abbr> l c s"
+
+
+def test_truncate_to_limit_counts_utf16_and_marks_the_cut() -> None:
+    assert truncate_to_limit("short", 10) == "short"
+    cut = truncate_to_limit("😀" * 3000, TEXT_LIMIT)
+    assert utf16_len(cut) <= TEXT_LIMIT
+    assert cut.endswith("…")
+    assert set(cut[:-1]) == {"😀"}
 
 
 def test_split_for_limit_keeps_every_chunk_under_limit_and_loses_nothing() -> None:
@@ -125,18 +147,18 @@ class RecordingRenderer:
         pass
 
 
-def _ctx(renderer: object) -> BotRuntimeContext:
+def _ctx(renderer: object, platform: str = "telegram") -> BotRuntimeContext:
     return BotRuntimeContext(
         bot_name="bot",
-        platform="telegram",
+        platform=platform,
         renderer=renderer,
         capabilities=PlatformCapabilities(),
     )
 
 
-def _raw_transcript_event() -> CallbackEvent:
+def _raw_transcript_event(platform: str = "telegram") -> CallbackEvent:
     return CallbackEvent(
-        platform="telegram",
+        platform=platform,
         callback_id="cb",
         chat_id=284582551,
         message_id=8751,
@@ -145,7 +167,9 @@ def _raw_transcript_event() -> CallbackEvent:
     )
 
 
-async def _press_raw_transcript(renderer: object, content: str) -> None:
+async def _press_raw_transcript(
+    renderer: object, content: str, platform: str = "telegram"
+) -> None:
     bot_user = SimpleNamespace(preferred_language="fa")
     with (
         patch(
@@ -159,8 +183,8 @@ async def _press_raw_transcript(renderer: object, content: str) -> None:
     ):
         handled = await handle_action_callback(
             "action:raw_transcript",
-            _raw_transcript_event(),
-            _ctx(renderer),
+            _raw_transcript_event(platform),
+            _ctx(renderer, platform),
             "fa",
             "usso-1",
         )
@@ -183,13 +207,26 @@ async def test_raw_transcript_is_sent_escaped_in_parts_under_the_limit() -> None
 
 
 @pytest.mark.asyncio
-async def test_raw_transcript_without_content_says_so() -> None:
+async def test_raw_transcript_parts_end_at_line_breaks() -> None:
     renderer = RecordingRenderer()
 
-    await _press_raw_transcript(renderer, "")
+    await _press_raw_transcript(renderer, TRANSCRIPT)
 
-    assert len(renderer.texts) == 1
-    assert "<b>" not in renderer.texts[0]
+    parts = [html.unescape(body) for body in renderer.texts]
+    assert len(parts) > 1
+    # Lines stay whole: no part ends in the middle of a word.
+    assert all(part.endswith("\n") for part in parts[:-1])
+    assert all(utf16_len(part) <= SAFE_SPLIT_LIMIT for part in parts)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", ["", "  \n "])
+async def test_raw_transcript_without_content_says_so(content: str) -> None:
+    renderer = RecordingRenderer()
+
+    await _press_raw_transcript(renderer, content)
+
+    assert renderer.texts == [text("messages.no_content", locale="fa")]
 
 
 def _telegram_like_client() -> tuple[AsyncMock, list[SimpleNamespace]]:
@@ -221,6 +258,58 @@ async def test_raw_transcript_reaches_telegram_in_full() -> None:
     assert len(sent) > 1
     visible = "".join(html_visible_text(item.text) for item in sent)
     assert visible == TRANSCRIPT
+
+
+def _bale_markdown_bot() -> tuple[BaleBot, list[SimpleNamespace]]:
+    """Real BaleBot over a fake telebot client that rejects broken Markdown."""
+    sent: list[SimpleNamespace] = []
+
+    async def send_message(chat_id, text_value, **kwargs):
+        if kwargs.get("parse_mode") != "" and "*" in text_value:
+            raise ApiTelegramException(
+                "sendMessage",
+                None,
+                {"error_code": 400, "description": "can't parse entities"},
+            )
+        if utf16_len(text_value) > TEXT_LIMIT:
+            raise ApiTelegramException(
+                "sendMessage",
+                None,
+                {"error_code": 400, "description": "MESSAGE_TOO_LONG"},
+            )
+        sent.append(SimpleNamespace(text=text_value, **kwargs))
+        return SimpleNamespace(message_id=len(sent))
+
+    bot = BaleBot.__new__(BaleBot)
+    bot.token = "x" * 51
+    bot.me = "bale"
+    bot._client = AsyncMock()
+    bot._client.send_message = AsyncMock(side_effect=send_message)
+    return bot, sent
+
+
+@pytest.mark.asyncio
+async def test_raw_transcript_reaches_bale_in_full_when_markdown_is_rejected() -> None:
+    # An unpaired "*" makes Bale reject Markdown; BaleBot resends as plain text.
+    # That resend's receipt must come back, or delivery stops after part one.
+    transcript = ("سلام *دنیا & این یک متن آزمایشی است.\n" * 260).strip()
+    bot, sent = _bale_markdown_bot()
+
+    await _press_raw_transcript(BaleEventRenderer(bot), transcript, "bale")
+
+    assert len(sent) > 1
+    assert all(item.parse_mode == "" for item in sent)
+    assert "\n".join(item.text.strip() for item in sent) == transcript
+
+
+@pytest.mark.asyncio
+async def test_bale_bot_returns_the_receipt_of_the_plain_resend() -> None:
+    bot, sent = _bale_markdown_bot()
+
+    receipt = await bot.send_message(1, "a *b", reply_to_message_id=2)
+
+    assert receipt.message_id == 1
+    assert [item.text for item in sent] == ["a *b"]
 
 
 # --- Telegram renderer guard ------------------------------------------------
@@ -281,6 +370,44 @@ async def test_telegram_message_too_long_from_api_falls_back_to_chunks(caplog) -
 
 
 @pytest.mark.asyncio
+async def test_telegram_rejection_under_our_count_is_split_below_the_limit() -> None:
+    # Telegram counted more than we did: resending the same 4000 units as one
+    # plain message would be rejected again, so it must be split smaller.
+    calls: list[dict] = []
+
+    async def send_message(chat_id, text_value, **kwargs):
+        calls.append({"text": text_value, **kwargs})
+        if utf16_len(text_value) > 3800:
+            raise MessageTooLong()
+        return SimpleNamespace(id=len(calls))
+
+    client = AsyncMock()
+    client.send_message = AsyncMock(side_effect=send_message)
+    renderer = KurigramEventRenderer(client, "bot")
+    value = "کلمه " * 800
+
+    result = await renderer.send_inline_text(1, value, KEYBOARD)
+
+    plain = [call for call in calls if call["parse_mode"] == ParseMode.DISABLED]
+    assert len(plain) == 2
+    assert all(utf16_len(call["text"]) <= SAFE_SPLIT_LIMIT for call in plain)
+    assert "".join(call["text"] for call in plain) == value
+    assert plain[-1]["reply_markup"] is not None
+    assert result.id == len(calls)
+
+
+@pytest.mark.asyncio
+async def test_telegram_over_limit_plain_text_keeps_literal_angle_brackets() -> None:
+    client, sent = _telegram_like_client()
+    value = "a <not a tag> " + "ب" * 5000
+
+    await KurigramEventRenderer(client, "bot").send_text(1, value)
+
+    assert len(sent) == 2
+    assert "".join(item.text for item in sent) == value
+
+
+@pytest.mark.asyncio
 async def test_telegram_unparsable_html_over_limit_is_split_raw() -> None:
     calls: list[dict] = []
 
@@ -293,8 +420,8 @@ async def test_telegram_unparsable_html_over_limit_is_split_raw() -> None:
     client = AsyncMock()
     client.send_message = AsyncMock(side_effect=send_message)
     renderer = KurigramEventRenderer(client, "bot")
-    # Visible length is under the limit only if the stray "<...>" is a tag.
-    raw = "<" + "x" * 4000 + ">" + "y" * 200
+    # The visible text (tags removed) is under the limit, the raw text is not.
+    raw = "<b>" * 400 + "x" * 3900
 
     await renderer.send_text(1, raw)
 
@@ -397,6 +524,34 @@ async def test_telegram_short_caption_is_sent_as_html() -> None:
     assert kwargs["reply_markup"] is not None
     assert "reply_to_message_id" not in kwargs
     client.send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_telegram_inline_answer_is_cut_in_utf16_units(caplog) -> None:
+    client = AsyncMock()
+    renderer = KurigramEventRenderer(client, "bot")
+
+    with caplog.at_level(logging.WARNING):
+        await renderer.answer_inline_query("q1", "😀" * 3000)
+
+    results = client.answer_inline_query.await_args.args[1]
+    message_text = results[0].input_message_content.message_text
+    # 3000 emoji are 6000 UTF-16 units: a [:4096] slice kept all of them.
+    assert utf16_len(message_text) <= TEXT_LIMIT
+    assert message_text.endswith("…")
+    assert "telegram.inline_truncated" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_telegram_short_inline_answer_is_unchanged(caplog) -> None:
+    client = AsyncMock()
+
+    with caplog.at_level(logging.WARNING):
+        await KurigramEventRenderer(client, "bot").answer_inline_query("q1", "hi")
+
+    results = client.answer_inline_query.await_args.args[1]
+    assert results[0].input_message_content.message_text == "hi"
+    assert "inline_truncated" not in caplog.text
 
 
 # --- Bale renderer guard ----------------------------------------------------

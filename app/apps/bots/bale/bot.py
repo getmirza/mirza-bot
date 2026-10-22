@@ -288,7 +288,9 @@ class BaleBot(metaclass=singleton.Singleton):
             if "MESSAGE_TOO_LONG" in str(e):
                 logging.warning("send_message error: %s", e)
             elif "can't parse entities" in str(e):
-                await self.send_message(
+                # Return the plain resend's receipt: callers treat None as
+                # "not delivered" and stop sending the remaining parts.
+                sent = await self.send_message(
                     chat_id,
                     text,
                     reply_to_message_id=reply_to_message_id,

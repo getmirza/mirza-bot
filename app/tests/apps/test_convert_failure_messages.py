@@ -201,8 +201,12 @@ def test_trace_ref_is_last_eight_hex_digits() -> None:
     ("data", "expected"),
     [
         ("action:raw_transcript", "action:raw_transcript"),
-        ("convert:menu:document", "convert:menu:document"),
+        ("convert:menu:document", "convert:menu"),
         ("blog:approve:Zx8-q1_token", "blog:approve"),
+        # token_urlsafe can come out all lowercase: still never logged.
+        ("blog:approve:abcdefghijkl", "blog:approve"),
+        ("team:switch:menu", "team:switch"),
+        ("buy:01a159b7-08f8", "buy"),
         ("note:open:01a159b7-08f8", "note:open"),
         ("settings:model:codex/gpt-6.1-sol", "settings:model"),
         (b"convert:docx", "convert:docx"),

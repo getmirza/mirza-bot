@@ -9,7 +9,7 @@ from html import escape
 from apps.bots.common import keyboards as kb
 from apps.bots.common.delivery_types import DeliveryOutcome
 from apps.bots.common.renderer_registry import BotRenderer
-from apps.bots.common.text_limits import utf16_len
+from apps.bots.common.text_limits import SAFE_SPLIT_LIMIT, split_for_limit, utf16_len
 from server.config import Settings
 from utils.clients.media import MediaClient
 from utils.i18n import text
@@ -375,11 +375,17 @@ async def _deliver_chat_chunks(
     locale: str,
     audio_button: bool,
     free_fallback: bool = False,
+    chunks: list[str] | None = None,
 ) -> DeliveryOutcome:
-    """Keep every Telegram result readable in chat, including rich fallback."""
+    """
+    Keep every Telegram result readable in chat, including rich fallback.
+
+    ``chunks`` overrides the default fixed-size split of ``result``.
+    """
     from apps.ai.delivery_ledger import note_receipt
 
-    chunks = chat_chunks(result)
+    if chunks is None:
+        chunks = chat_chunks(result)
     ids: list[int | str] = []
     keyboard = _result_keyboard(
         kb.md_result_keyboard(content_type, audio_button=audio_button)
@@ -419,15 +425,17 @@ async def deliver_plain_text(
     """
     Send stored text exactly as stored, in as many messages as it needs.
 
-    The text is HTML-escaped and split below the platform limit. It never
-    goes through rich Markdown or DOCX conversion, so what the user gets
-    does not depend on the converter being up.
+    The text is HTML-escaped and split below the platform limit, at a line
+    break or space where possible so words stay whole. It never goes through
+    rich Markdown or DOCX conversion, so what the user gets does not depend
+    on the converter being up.
     """
     return await _deliver_chat_chunks(
         renderer,
         chat_id=chat_id,
         message_id=message_id,
         result=text_value,
+        chunks=split_for_limit(text_value, SAFE_SPLIT_LIMIT),
         content_type="text",
         include_actions=False,
         processing_message_id=None,

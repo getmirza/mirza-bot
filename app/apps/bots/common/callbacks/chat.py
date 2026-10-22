@@ -99,7 +99,7 @@ async def _send_raw_transcript(
     escaped text in parts, never as raw HTML in a single message.
     """
     content = await get_content(event, ctx, user_id=user_id)
-    if not content:
+    if not content or not content.strip():
         await ctx.renderer.send_text(
             event.chat_id,
             text("messages.no_content", locale=locale),

@@ -152,23 +152,27 @@ class CallbackEvent:
 
 
 _ACTION_SEGMENT_RE = re.compile(r"[a-z_]{1,32}")
+# Every callback names its action in the first two segments; anything after
+# is an argument (a menu, a model, a record id or an approval token).
+_ACTION_MAX_SEGMENTS = 2
 
 
 def callback_action_name(data: object) -> str:
     """
     Return the button's action name from callback data, safe to log.
 
-    Keeps the leading word segments (``action:raw_transcript``,
-    ``convert:menu:document``) and stops at the first id or token segment
-    (``blog:approve:<token>`` → ``blog:approve``), so logs can attribute a
-    failure to a button without recording tokens or record ids.
+    Keeps at most the first two segments, and only while they are plain
+    words (``action:raw_transcript``, ``convert:menu:<type>`` →
+    ``convert:menu``, ``blog:approve:<token>`` → ``blog:approve``,
+    ``buy:<uid>`` → ``buy``), so logs can attribute a failure to a button
+    without recording tokens or record ids, even an all-lowercase token.
     """
     if isinstance(data, bytes):
         data = data.decode("utf-8", "replace")
     if not isinstance(data, str):
         return "-"
     parts: list[str] = []
-    for segment in data.split(":"):
+    for segment in data.split(":")[:_ACTION_MAX_SEGMENTS]:
         if not _ACTION_SEGMENT_RE.fullmatch(segment):
             break
         parts.append(segment)

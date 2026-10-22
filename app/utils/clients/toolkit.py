@@ -16,8 +16,10 @@ from utils.clients.media import MediaClient
 logger = logging.getLogger(__name__)
 
 # A converted file is written to storage just before /convert answers, so the
-# first read can miss it for a moment (MIRZA-BOT-D/F/H). Retry with a fresh
-# signed URL: an edge may have cached the 404 for the previous one.
+# first read can miss it for a moment (MIRZA-BOT-D/F/H). Each attempt asks
+# Media to sign the URL again. Media's presign has 1 s resolution, so the
+# first retries may get the same URL; from about 1 s on the URL differs, so a
+# 404 cached by an edge for an earlier URL cannot block the later attempts.
 MEDIA_DOWNLOAD_ATTEMPTS = 5
 MEDIA_DOWNLOAD_BACKOFF_SECONDS = (0.25, 0.5, 1.0, 2.0)
 _RETRYABLE_DOWNLOAD_STATUSES = frozenset({404, 408, 425, 429, 500, 502, 503, 504})

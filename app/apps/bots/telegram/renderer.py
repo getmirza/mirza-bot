@@ -28,10 +28,12 @@ from apps.bots.common.events import CallbackEvent, MessageEvent
 from apps.bots.common.keyboards import InlineKeyboard, ReplyKeyboard
 from apps.bots.common.text_limits import (
     CAPTION_LIMIT,
+    SAFE_SPLIT_LIMIT,
     TEXT_LIMIT,
     MessageTooLongError,
     html_visible_text,
     split_for_limit,
+    truncate_to_limit,
     utf16_len,
 )
 from apps.bots.telegram.download_guard import download_media_with_idle_guard
@@ -154,8 +156,15 @@ class KurigramEventRenderer:
                 **thread_kwargs(chat_id),
             )
         except MessageTooLong:
+            # Telegram counted more than we did: split well below its limit,
+            # or the same oversize text would be sent (and rejected) again.
             return await self._send_plain_chunks(
-                chat_id, visible, reply_to, reply_markup, reason="rejected"
+                chat_id,
+                visible,
+                reply_to,
+                reply_markup,
+                reason="rejected",
+                limit=SAFE_SPLIT_LIMIT,
             )
         except Exception as exc:
             if "parse" not in str(exc).lower() and "entities" not in str(exc).lower():
@@ -181,6 +190,7 @@ class KurigramEventRenderer:
         reply_markup: InlineKeyboardMarkup | ReplyKeyboardMarkup | None,
         *,
         reason: str,
+        limit: int = TEXT_LIMIT,
     ) -> object | None:
         """
         Send text that is over the limit as several plain messages.
@@ -188,7 +198,7 @@ class KurigramEventRenderer:
         Formatting is dropped rather than cutting HTML tags apart; the text
         itself is delivered in full, with the keyboard on the last part.
         """
-        chunks = split_for_limit(plain, TEXT_LIMIT)
+        chunks = split_for_limit(plain, limit)
         logger.warning(
             "telegram.message_split reason=%s bot=%s chat_id=%s length=%s "
             "limit=%s chunks=%s",
@@ -196,7 +206,7 @@ class KurigramEventRenderer:
             self.bot_name,
             chat_id,
             utf16_len(plain),
-            TEXT_LIMIT,
+            limit,
             len(chunks),
         )
         sent: object | None = None
@@ -477,12 +487,26 @@ class KurigramEventRenderer:
         *,
         raw_event: object | None = None,
     ) -> None:
-        """Answer an inline query."""
+        """
+        Answer an inline query.
+
+        An inline answer is a single message, so text over the limit is cut
+        (counted in UTF-16 units, as Telegram does) and the cut is logged.
+        """
         del raw_event
+        message_text = truncate_to_limit(text_value, TEXT_LIMIT)
+        if message_text != text_value:
+            logger.warning(
+                "telegram.inline_truncated bot=%s query_id=%s length=%s limit=%s",
+                self.bot_name,
+                query_id,
+                utf16_len(text_value),
+                TEXT_LIMIT,
+            )
         results = [
             InlineQueryResultArticle(
                 title="AI",
-                input_message_content=InputTextMessageContent(text_value[:4096]),
+                input_message_content=InputTextMessageContent(message_text),
                 reply_markup=InlineKeyboardMarkup([
                     [InlineKeyboardButton("Open", url=f"https://t.me/{self.bot_name}")]
                 ]),
