@@ -38,9 +38,7 @@ def _media() -> tuple[object, object]:
         "utils.clients.media.MediaClient.upload_with_id",
         AsyncMock(return_value=("https://media/blog.png", "file-1")),
     )
-    public = patch(
-        "utils.clients.media.MediaClient.set_public_read", AsyncMock()
-    )
+    public = patch("utils.clients.media.MediaClient.set_public_read", AsyncMock())
     return upload, public
 
 
@@ -78,10 +76,17 @@ def test_default_model_is_the_openrouter_catalog_id() -> None:
 @pytest.mark.asyncio
 async def test_data_url_is_decoded_locally_and_url_format_is_kept() -> None:
     client, toolkit = _toolkit_answer(
-        httpx.Response(200, json={"data": [{"url": f"data:image/png;base64,{PNG_B64}"}]})
+        httpx.Response(
+            200, json={"data": [{"url": f"data:image/png;base64,{PNG_B64}"}]}
+        )
     )
     upload, public = _media()
-    with toolkit, upload as upload_mock, public as public_mock, _image_host(_no_image_host):
+    with (
+        toolkit,
+        upload as upload_mock,
+        public as public_mock,
+        _image_host(_no_image_host),
+    ):
         url = await _generate()
 
     assert url == "https://media/blog.png"
@@ -137,7 +142,12 @@ async def test_toolkit_rejection_carries_status_model_and_body() -> None:
         )
     )
     upload, public = _media()
-    with toolkit, upload as upload_mock, public, pytest.raises(BlogImageError) as raised:
+    with (
+        toolkit,
+        upload as upload_mock,
+        public,
+        pytest.raises(BlogImageError) as raised,
+    ):
         await _generate()
 
     assert raised.value.status_code == 400

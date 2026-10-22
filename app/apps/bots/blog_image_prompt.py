@@ -131,9 +131,7 @@ async def _request_image(prompt: str) -> dict[str, object]:
                 "AI Toolkit rejected image generation "
                 f"status={response.status_code} model={model} detail={detail}"
             )
-            raise BlogImageError(
-                reason, status_code=response.status_code, model=model
-            )
+            raise BlogImageError(reason, status_code=response.status_code, model=model)
         payload = response.json()
     if not isinstance(payload, dict):
         raise ValueError("Image generation returned an invalid response")
