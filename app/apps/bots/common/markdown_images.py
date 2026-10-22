@@ -59,7 +59,9 @@ async def _download_media_image(url: str) -> tuple[bytes, str] | None:
     if not uid:
         return None
     try:
-        data = await download_media_storage_uri(f"media:{uid}")
+        # Embedded images are old uploads, not fresh conversions: one retry
+        # is enough, and a document with many dead links must not stall.
+        data = await download_media_storage_uri(f"media:{uid}", attempts=2)
     except Exception:
         logger.info(
             "task.convert.manual_verify convert_md image_fetch_failed uid=%s",

@@ -25,6 +25,7 @@ from apps.bots.common.events import (
     MessageEvent,
     PlatformCapabilities,
     Sender,
+    callback_action_name,
 )
 from apps.bots.common.handler import BotRuntimeContext
 from apps.bots.common.message_log import wrap_logging_renderer
@@ -192,12 +193,13 @@ class KurigramGateway:
         if not self._callback_handler:
             return
         logger.info(
-            "Kurigram callback received bot=%s chat_id=%s message_id=%s",
+            "Kurigram callback received bot=%s chat_id=%s message_id=%s action=%s",
             self.bot_name,
             callback_query.message.chat.id
             if callback_query.message and callback_query.message.chat
             else None,
             callback_query.message.id if callback_query.message else None,
+            callback_action_name(getattr(callback_query, "data", None)),
         )
         event = normalize_kurigram_callback(callback_query, self.bot_name)
         client = self._client

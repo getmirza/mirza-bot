@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
@@ -11,9 +13,86 @@ from server.config import Settings
 from utils.clients._base import service_client
 from utils.clients.media import MediaClient
 
+logger = logging.getLogger(__name__)
+
+# A converted file is written to storage just before /convert answers, so the
+# first read can miss it for a moment (MIRZA-BOT-D/F/H). Retry with a fresh
+# signed URL: an edge may have cached the 404 for the previous one.
+MEDIA_DOWNLOAD_ATTEMPTS = 5
+MEDIA_DOWNLOAD_BACKOFF_SECONDS = (0.25, 0.5, 1.0, 2.0)
+_RETRYABLE_DOWNLOAD_STATUSES = frozenset({404, 408, 425, 429, 500, 502, 503, 504})
+
 
 class ToolkitTaskNotCompletedError(ValueError):
     """Raised when a Toolkit task exists but is not completed yet."""
+
+
+class ToolkitRequestError(RuntimeError):
+    """AI Toolkit answered an Artifact/convert request with an error status."""
+
+    def __init__(self, operation: str, status: int, error_code: str) -> None:
+        """Keep only the status and the toolkit's error code (no body text)."""
+        self.operation = operation
+        self.status = status
+        self.error_code = error_code
+        super().__init__(
+            f"AI Toolkit {operation} failed: status={status} error_code={error_code}"
+        )
+
+
+class MediaContentUnavailableError(RuntimeError):
+    """A Media file could not be downloaded, even after retries."""
+
+    def __init__(self, file_id: str, status: int | str, attempts: int) -> None:
+        """Record the file and the last status; never the signed URL."""
+        self.file_id = file_id
+        self.status = status
+        self.attempts = attempts
+        super().__init__(
+            f"Media file {file_id} unavailable after {attempts} attempt(s): "
+            f"last status={status}"
+        )
+
+
+def _toolkit_error_code(response: httpx.Response) -> str:
+    """Return the error code from a toolkit error body, or ``-``."""
+    try:
+        body = response.json()
+    except ValueError:
+        return "-"
+    if not isinstance(body, dict):
+        return "-"
+    for key in ("error_code", "error", "code"):
+        value = body.get(key)
+        if isinstance(value, dict):
+            value = value.get("code") or value.get("error_code")
+        if isinstance(value, str) and value:
+            return value[:64]
+    return "-"
+
+
+def _raise_for_toolkit_status(
+    response: httpx.Response, operation: str, subject: str
+) -> None:
+    """
+    Log a toolkit rejection with its status and error code, then raise.
+
+    The body's message text is not logged: a generic 500 from the toolkit
+    echoes the exception text, which can contain signed storage URLs.
+    """
+    try:
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        error_code = _toolkit_error_code(exc.response)
+        logger.warning(
+            "toolkit.%s rejected status=%s error_code=%s subject=%s",
+            operation,
+            status,
+            error_code,
+            subject,
+        )
+        raise ToolkitRequestError(operation, status, error_code) from exc
 
 
 @asynccontextmanager
@@ -62,7 +141,7 @@ async def create_markdown_artifact(
             "/artifacts",
             json=payload,
         )
-        resp.raise_for_status()
+        _raise_for_toolkit_status(resp, "artifact_create", "markdown")
         return resp.json()
 
 
@@ -110,23 +189,70 @@ async def convert_artifact(
             "/convert",
             json=payload,
         )
-        resp.raise_for_status()
+        _raise_for_toolkit_status(
+            resp, "convert", f"artifact_id={artifact_id} target={target_format}"
+        )
         return resp.json()
 
 
-async def download_media_storage_uri(storage_uri: str) -> bytes:
-    """Download bytes referenced by a durable ``media:{uid}`` URI."""
+async def _download_once(file_id: str) -> bytes:
+    """Fetch one file through a freshly signed URL."""
+    signed_url = await MediaClient.signed_url(file_id)
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        resp = await client.get(signed_url, follow_redirects=True)
+        resp.raise_for_status()
+        return resp.content
+
+
+async def download_media_storage_uri(
+    storage_uri: str, *, attempts: int = MEDIA_DOWNLOAD_ATTEMPTS
+) -> bytes:
+    """
+    Download bytes referenced by a durable ``media:{uid}`` URI.
+
+    Each attempt asks Media for a new signed URL. Missing-object and server
+    errors are retried; the final failure raises
+    ``MediaContentUnavailableError`` with the last status. The signed URL is
+    never logged or chained into the error, because it grants read access.
+    """
     if not storage_uri.startswith("media:"):
         raise ValueError(f"Unsupported storage URI: {storage_uri}")
     file_id = storage_uri.removeprefix("media:").strip()
     if not file_id:
         raise ValueError("Media storage URI is missing a file UID")
 
-    signed_url = await MediaClient.signed_url(file_id)
-    async with httpx.AsyncClient(timeout=60.0) as client:
-        resp = await client.get(signed_url, follow_redirects=True)
-        resp.raise_for_status()
-        return resp.content
+    status: int | str = "-"
+    attempt = 0
+    for attempt in range(1, max(1, attempts) + 1):
+        try:
+            return await _download_once(file_id)
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            retryable = status in _RETRYABLE_DOWNLOAD_STATUSES
+        except httpx.TransportError as exc:
+            status = type(exc).__name__
+            retryable = True
+        if not retryable or attempt >= attempts:
+            break
+        delay = MEDIA_DOWNLOAD_BACKOFF_SECONDS[
+            min(attempt - 1, len(MEDIA_DOWNLOAD_BACKOFF_SECONDS) - 1)
+        ]
+        logger.warning(
+            "media.download_retry file_id=%s attempt=%s/%s status=%s retry_in=%ss",
+            file_id,
+            attempt,
+            attempts,
+            status,
+            delay,
+        )
+        await asyncio.sleep(delay)
+    logger.warning(
+        "media.download_failed file_id=%s attempts=%s status=%s",
+        file_id,
+        attempt,
+        status,
+    )
+    raise MediaContentUnavailableError(file_id, status, attempt)
 
 
 async def convert_markdown_to_format(

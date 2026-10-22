@@ -7,6 +7,7 @@ events into these types before dispatching to business logic.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -148,6 +149,30 @@ class CallbackEvent:
     # content lookup re-download it directly by file_id on platforms (Bale)
     # whose Bot API has no way to fetch an arbitrary past message by id.
     file: FileRef | None = None
+
+
+_ACTION_SEGMENT_RE = re.compile(r"[a-z_]{1,32}")
+
+
+def callback_action_name(data: object) -> str:
+    """
+    Return the button's action name from callback data, safe to log.
+
+    Keeps the leading word segments (``action:raw_transcript``,
+    ``convert:menu:document``) and stops at the first id or token segment
+    (``blog:approve:<token>`` → ``blog:approve``), so logs can attribute a
+    failure to a button without recording tokens or record ids.
+    """
+    if isinstance(data, bytes):
+        data = data.decode("utf-8", "replace")
+    if not isinstance(data, str):
+        return "-"
+    parts: list[str] = []
+    for segment in data.split(":"):
+        if not _ACTION_SEGMENT_RE.fullmatch(segment):
+            break
+        parts.append(segment)
+    return ":".join(parts) or "-"
 
 
 @dataclass
