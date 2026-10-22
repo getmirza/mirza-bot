@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
+import time
 from typing import Protocol, cast
+
+from server.config import Settings
+from utils.sentry_filters import long_poll_scope
+from utils.work_scope import work_scope
 
 logger = logging.getLogger(__name__)
 
@@ -47,21 +53,29 @@ def _supports_polling(bot: object) -> bool:
     return _as_polling_bot(bot) is not None
 
 
-async def _fetch_updates(bot: PollingBot) -> list[object] | None:
-    try:
-        offset: int | None = (
-            bot.last_update_id + 1 if bot.last_update_id is not None else 0
-        )
-        return await bot.get_updates(
-            offset=offset,
-            timeout=10,
-            limit=100,
-        )
-    except Exception as exc:
-        # Long-poll timeouts and transient messenger connectivity are expected.
-        name = type(exc).__name__
-        module = type(exc).__module__ or ""
-        expected = name in {
+@dataclasses.dataclass
+class _PollHealth:
+    """Consecutive getUpdates failures of one bot, for outage reporting."""
+
+    failures: int = 0
+    first_failure_at: float = 0.0
+    outage_reported: bool = False
+
+
+_health: dict[str, _PollHealth] = {}
+
+
+def _health_of(bot: PollingBot) -> _PollHealth:
+    return _health.setdefault(str(bot.me), _PollHealth())
+
+
+def _is_transient(exc: Exception) -> bool:
+    """Long-poll timeouts and messenger connectivity errors are expected."""
+    name = type(exc).__name__
+    module = type(exc).__module__ or ""
+    return (
+        name
+        in {
             "RequestTimeout",
             "TimeoutError",
             "CancelledError",
@@ -69,17 +83,83 @@ async def _fetch_updates(bot: PollingBot) -> list[object] | None:
             "ClientError",
             "ServerTimeoutError",
             "ClientOSError",
-        } or name.endswith("TimeoutError") or "aiohttp" in module
-        if expected:
-            logger.warning(
-                "Polling: transient fetch failure for %s: %s: %s",
-                bot.me,
-                name,
-                exc,
+        }
+        or name.endswith("TimeoutError")
+        or "aiohttp" in module
+    )
+
+
+def _record_failure(bot: PollingBot, exc: Exception) -> None:
+    """
+    Log one failed long-poll; report a sustained outage once, at ERROR.
+
+    Single failures are WARNINGs (telebot's own ERROR line for them is kept
+    out of Sentry). After ``bale_poll_outage_failures`` consecutive failures
+    or ``bale_poll_outage_seconds`` without a successful poll, one ERROR
+    reaches Sentry; recovery is logged by ``_record_success``.
+    """
+    health = _health_of(bot)
+    now = time.monotonic()
+    if health.failures == 0:
+        health.first_failure_at = now
+    health.failures += 1
+    down_for = now - health.first_failure_at
+    name = type(exc).__name__
+    if _is_transient(exc):
+        logger.warning(
+            "Polling: transient fetch failure for %s (%d in a row, %.0fs): %s: %s",
+            bot.me,
+            health.failures,
+            down_for,
+            name,
+            exc,
+        )
+    else:
+        logger.error("Polling: failed to get updates for %s", bot.me, exc_info=exc)
+    sustained = (
+        health.failures >= Settings.bale_poll_outage_failures
+        or down_for >= Settings.bale_poll_outage_seconds
+    )
+    if sustained and not health.outage_reported:
+        health.outage_reported = True
+        logger.error(
+            "Polling: Bale getUpdates outage for %s: %d consecutive failures "
+            "over %.0fs; updates are delayed until it recovers. Last error %s: %s",
+            bot.me,
+            health.failures,
+            down_for,
+            name,
+            exc,
+        )
+
+
+def _record_success(bot: PollingBot) -> None:
+    health = _health_of(bot)
+    if health.failures:
+        logger.info(
+            "Polling: recovered for %s after %d failed polls over %.0fs%s",
+            bot.me,
+            health.failures,
+            time.monotonic() - health.first_failure_at,
+            " (outage was reported)" if health.outage_reported else "",
+        )
+    _health[str(bot.me)] = _PollHealth()
+
+
+async def _fetch_updates(bot: PollingBot) -> list[object] | None:
+    offset: int | None = bot.last_update_id + 1 if bot.last_update_id is not None else 0
+    try:
+        with long_poll_scope():
+            updates = await bot.get_updates(
+                offset=offset,
+                timeout=10,
+                limit=100,
             )
-            return None
-        logger.exception("Polling: failed to get updates for %s", bot.me)
+    except Exception as exc:
+        _record_failure(bot, exc)
         return None
+    _record_success(bot)
+    return updates
 
 
 def _advance_last_update_id(bot: PollingBot, updates: list[object]) -> None:
@@ -103,10 +183,12 @@ def _update_to_payload(update: object) -> dict:
 async def _handle_update_safely(payload: dict, bot_name: str) -> None:
     from apps.bots.bale.handler import handle_bale_update
 
-    try:
-        await handle_bale_update(payload, bot_name)
-    except Exception:
-        logger.exception("Bale: failed to process update")
+    # Its own unit of work, not the poll's: one trace ID per update.
+    with work_scope("bale.update"):
+        try:
+            await handle_bale_update(payload, bot_name)
+        except Exception:
+            logger.exception("Bale: failed to process update")
 
 
 def _process_updates(bot: PollingBot, updates: list[object]) -> None:
@@ -290,10 +372,11 @@ async def _polling_loop(interval: float) -> None:
     total_slept = 0.0
     while True:
         for bot in _bale_bots():
-            try:
-                await _poll_once(bot)
-            except Exception:
-                logger.exception("Bale polling: error for %s", bot)
+            with work_scope("bale.poll"):
+                try:
+                    await _poll_once(bot)
+                except Exception:
+                    logger.exception("Bale polling: error for %s", bot)
 
         total_slept += interval
         if total_slept >= heartbeat_interval:

@@ -9,8 +9,9 @@ import time
 from apps.ai import pending_tasks, task_lifecycle
 from apps.ai.routes import _as_chat_id, _as_message_id
 from apps.ai.schemas import TaskWebhookPayload
+from utils import background
 from utils.i18n import text
-from utils.tracing import trace_scope
+from utils.work_scope import work_scope
 
 POLL_INTERVAL = 30
 # Absolute safety-net ceiling for a task the poller can no longer confirm
@@ -322,7 +323,7 @@ async def _poll_task(task: dict, now: float) -> None:
     """Check one pending task under the trace ID it was submitted with."""
     from utils.clients.toolkit import toolkit_client
 
-    with trace_scope((task.get("meta_data") or {}).get("trace_id")):
+    with work_scope("job.task_poll", (task.get("meta_data") or {}).get("trace_id")):
         submitted_at = task.get("submitted_at", now)
         if now - submitted_at > MAX_TASK_AGE_SECONDS:
             await _notify_timeout(task)
@@ -408,12 +409,15 @@ async def run_task_poller() -> None:
     )
     while True:
         await asyncio.sleep(POLL_INTERVAL)
-        await _poll_once()
+        with work_scope("job.task_poller"):
+            await _poll_once()
 
 
 def start_task_poller() -> None:
     """Start the long-running task poller without blocking app startup."""
-    task = asyncio.create_task(run_task_poller(), name="ai-task-poller")
+    task = background.track(
+        asyncio.create_task(run_task_poller(), name="ai-task-poller")
+    )
 
     def _log_result(done: asyncio.Task) -> None:
         if done.cancelled():
