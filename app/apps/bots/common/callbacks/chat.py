@@ -6,7 +6,7 @@ import logging
 
 from apps.bots.common import actions
 from apps.bots.common.callbacks.content import get_content
-from apps.bots.common.delivery import deliver_md_result
+from apps.bots.common.delivery import deliver_md_result, deliver_plain_text
 from apps.bots.common.events import CallbackEvent, MessageEvent, MessageRef
 from apps.bots.common.handler_context import (
     BotRuntimeContext,
@@ -92,12 +92,33 @@ async def _send_raw_transcript(
     user_id: str,
     locale: str,
 ) -> None:
-    """Deliver the stored transcript without invoking a model."""
+    """
+    Deliver the stored transcript without invoking a model.
+
+    Transcripts are often longer than one message (MIRZA-BOT-7): send the
+    escaped text in parts, never as raw HTML in a single message.
+    """
     content = await get_content(event, ctx, user_id=user_id)
-    await ctx.renderer.send_text(
+    if not content:
+        await ctx.renderer.send_text(
+            event.chat_id,
+            text("messages.no_content", locale=locale),
+            reply_to=event.message_id,
+        )
+        return
+    outcome = await deliver_plain_text(
+        ctx.renderer,
+        chat_id=event.chat_id,
+        message_id=event.message_id,
+        text_value=content,
+        locale=locale,
+    )
+    logger.info(
+        "raw_transcript delivered chat_id=%s message_id=%s chars=%s parts=%s",
         event.chat_id,
-        content or text("messages.no_content", locale=locale),
-        reply_to=event.message_id,
+        event.message_id,
+        len(content),
+        len(outcome.message_ids),
     )
 
 
