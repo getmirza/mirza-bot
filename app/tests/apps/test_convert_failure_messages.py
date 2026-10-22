@@ -37,7 +37,7 @@ _LOGGERS = ("apps.bots.common.callbacks.convert", "apps.bots.telegram.gateway")
 
 @pytest.fixture(autouse=True)
 def _enabled_loggers() -> Iterator[None]:
-    """dictConfig disables loggers created before it ran; re-enable ours."""
+    """Re-enable our loggers: dictConfig disabled those created before it ran."""
     previous = {name: logging.getLogger(name).disabled for name in _LOGGERS}
     for name in _LOGGERS:
         logging.getLogger(name).disabled = False

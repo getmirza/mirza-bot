@@ -32,7 +32,7 @@ SECRET = "AWSAccessKeyId=AKIDEXAMPLE&Signature=s3cr3t"
 
 @pytest.fixture(autouse=True)
 def _enabled_logger() -> Iterator[None]:
-    """dictConfig disables loggers created before it ran; re-enable ours."""
+    """Re-enable our logger: dictConfig disabled those created before it ran."""
     log = logging.getLogger("utils.clients.toolkit")
     previous, log.disabled = log.disabled, False
     yield

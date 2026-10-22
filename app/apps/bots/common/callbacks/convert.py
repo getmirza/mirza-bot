@@ -58,8 +58,7 @@ async def _notify_convert_failure(
     """
     ref = trace_ref()
     logger.error(
-        "task.convert.manual_verify convert_failed label=%s stage=%s ref=%s "
-        "cause=%s",
+        "task.convert.manual_verify convert_failed label=%s stage=%s ref=%s cause=%s",
         label,
         stage,
         ref or "-",

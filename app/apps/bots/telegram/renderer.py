@@ -265,9 +265,10 @@ class KurigramEventRenderer:
         refused with ``MessageTooLongError`` instead of an opaque API error.
         """
         chat_id = _peer_id(chat_id)
-        if text is not None and (
-            length := utf16_len(html_visible_text(text))
-        ) > TEXT_LIMIT:
+        if (
+            text is not None
+            and (length := utf16_len(html_visible_text(text))) > TEXT_LIMIT
+        ):
             raise MessageTooLongError(
                 platform=self.platform, kind="edit", length=length, limit=TEXT_LIMIT
             )
