@@ -739,35 +739,82 @@ async def test_lookahead_can_be_disabled(state_file) -> None:
     renderer.send_text.assert_not_awaited()
 
 
+class _Clock:
+    """Fake wall clock for the blog module; each ``asyncio.sleep`` advances it."""
+
+    def __init__(self, *moments: datetime) -> None:
+        self.moments = list(moments)
+        self.sleeps: list[float] = []
+
+    def patches(self) -> tuple[object, object]:
+        clock = self
+
+        class _FakeDatetime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return clock.moments[0].astimezone(tz)
+
+        async def sleep(seconds: float) -> None:
+            clock.sleeps.append(seconds)
+            clock.moments.pop(0)
+            if not clock.moments:
+                raise StopDailyLoopError
+
+        return (
+            patch.object(blog_automation, "datetime", _FakeDatetime),
+            patch.object(blog_automation.asyncio, "sleep", sleep),
+        )
+
+
+@pytest.mark.asyncio
+async def test_daily_loop_tells_admin_about_every_missing_day(
+    state_file, blog_log
+) -> None:
+    renderer = AsyncMock()
+    clock = _Clock(
+        _tehran("2026-11-18", 7), _tehran("2026-11-18", 8), _tehran("2026-11-19", 8)
+    )
+    fake_datetime, fake_sleep = clock.patches()
+    with (
+        patch.object(Settings, "admin_chat_id", "123"),
+        patch.object(blog_automation, "EDITORIAL_CALENDAR", _calendar("2026-11-17")),
+        fake_datetime,
+        fake_sleep,
+        pytest.raises(StopDailyLoopError),
+    ):
+        await blog_automation._daily_loop(renderer)
+
+    assert clock.sleeps == [3600, 86400, 86400]
+    notices = [call.args[1] for call in renderer.send_text.await_args_list]
+    assert len(notices) == 2
+    assert "2026-11-18" in notices[0]
+    assert "2026-11-19" in notices[1]
+    assert not [rec for rec in blog_log if rec[1] >= logging.ERROR]
+
+
 @pytest.mark.asyncio
 async def test_restart_after_run_time_catches_up_once_without_duplicates(
     state_file,
 ) -> None:
     state_file.write_text(json.dumps({"last_prompt_date": "2026-10-21"}), encoding="utf-8")
     renderer = AsyncMock()
-    sleeps: list[float] = []
-
-    async def stop_on_first_sleep(seconds: float) -> None:
-        sleeps.append(seconds)
-        raise StopDailyLoopError
-
+    planned = _calendar(*(f"2026-10-{day}" for day in range(22, 31)))
     with (
         patch.object(Settings, "admin_chat_id", "123"),
-        patch.object(Settings, "blog_calendar_lookahead_days", 0),
-        patch.object(blog_automation, "EDITORIAL_CALENDAR", _calendar("2026-10-22")),
+        patch.object(blog_automation, "EDITORIAL_CALENDAR", planned),
         patch.object(blog_automation, "_draft", AsyncMock(return_value={"excerpt": "e"})) as draft,
-        patch.object(blog_automation, "_now", return_value=_tehran("2026-10-22", 9)),
-        patch.object(blog_automation.asyncio, "sleep", stop_on_first_sleep),
     ):
-        with pytest.raises(StopDailyLoopError):
-            await blog_automation._daily_loop(renderer)
-        # A second restart the same day reuses the last_prompt_date guard.
-        with pytest.raises(StopDailyLoopError):
-            await blog_automation._daily_loop(renderer)
+        # The second restart on the same day reuses the last_prompt_date guard.
+        for _restart in range(2):
+            clock = _Clock(_tehran("2026-10-22", 9))
+            fake_datetime, fake_sleep = clock.patches()
+            with fake_datetime, fake_sleep, pytest.raises(StopDailyLoopError):
+                await blog_automation._daily_loop(renderer)
+            assert clock.sleeps == [23 * 3600]  # next run is tomorrow 08:00
 
     draft.assert_awaited_once()
     renderer.send_inline_text.assert_awaited_once()
-    assert sleeps == [23 * 3600, 23 * 3600]  # next run is tomorrow 08:00
+    assert "عنوان 2026-10-22" in renderer.send_inline_text.await_args.args[1]
     state = _state(state_file)
     assert state["last_prompt_date"] == "2026-10-22"
     assert [(run["trigger"], run["outcome"]) for run in state["daily_runs"]] == [
@@ -778,23 +825,19 @@ async def test_restart_after_run_time_catches_up_once_without_duplicates(
 @pytest.mark.asyncio
 async def test_start_before_run_time_waits_for_the_schedule(state_file) -> None:
     renderer = AsyncMock()
-    sleeps: list[float] = []
-
-    async def stop_on_first_sleep(seconds: float) -> None:
-        sleeps.append(seconds)
-        raise StopDailyLoopError
-
+    clock = _Clock(_tehran("2026-10-22", 7))
+    fake_datetime, fake_sleep = clock.patches()
     with (
         patch.object(Settings, "admin_chat_id", "123"),
         patch.object(blog_automation, "_draft", AsyncMock()) as draft,
-        patch.object(blog_automation, "_now", return_value=_tehran("2026-10-22", 7)),
-        patch.object(blog_automation.asyncio, "sleep", stop_on_first_sleep),
+        fake_datetime,
+        fake_sleep,
         pytest.raises(StopDailyLoopError),
     ):
         await blog_automation._daily_loop(renderer)
 
     draft.assert_not_awaited()
-    assert sleeps == [3600]
+    assert clock.sleeps == [3600]
 
 
 @pytest.mark.asyncio
