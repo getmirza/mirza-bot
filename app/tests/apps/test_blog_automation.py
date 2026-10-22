@@ -603,7 +603,8 @@ class _FingerprintHandler(logging.Handler):
         self.records: list[tuple[str, int, list[str] | None]] = []
 
     def emit(self, record: logging.LogRecord) -> None:
-        fingerprint = sentry_sdk.get_current_scope().fingerprint
+        # Scope.fingerprint is write-only; _fingerprint is what events receive.
+        fingerprint = sentry_sdk.get_current_scope()._fingerprint
         self.records.append((record.msg, record.levelno, fingerprint))
 
 
