@@ -968,7 +968,9 @@ async def _notify_admin_once_today(
     try:
         await renderer.send_text(admin_target, text)
     except Exception:
-        logger.exception("Blog admin notice could not be sent kind=%s date=%s", kind, today)
+        logger.exception(
+            "Blog admin notice could not be sent kind=%s date=%s", kind, today
+        )
 
 
 def _last_planned_date() -> str | None:
