@@ -17,6 +17,7 @@ from apps.ai.routes import (
 )
 from apps.bots.common.delivery_types import DeliveryOutcome
 from apps.bots.runtime import poller
+from utils import background
 
 
 @dataclass
@@ -162,7 +163,11 @@ class TestPollerWorkers:
 
         mock_create.assert_called_once()
         mock_create.call_args.args[0].close()
-        mock_task.add_done_callback.assert_called_once()
+        # One callback keeps the task tracked for shutdown, one logs its failure.
+        callbacks = [c.args[0] for c in mock_task.add_done_callback.call_args_list]
+        assert [getattr(cb, "__name__", "") for cb in callbacks][-1] == "_log_result"
+        assert mock_task in background._tracked
+        background._tracked.discard(mock_task)
 
     def test_start_bale_polling_creates_task(self) -> None:
         with patch("apps.bots.runtime.poller.asyncio.create_task") as mock_create:

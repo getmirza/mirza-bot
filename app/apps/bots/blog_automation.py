@@ -21,7 +21,7 @@ from apps.bots.common import keyboards as kb
 from apps.bots.common.events import CallbackEvent, MessageEvent
 from apps.bots.common.handler_context import BotRuntimeContext
 from server.config import Settings
-from utils.tracing import new_trace_id, trace_scope
+from utils.work_scope import work_scope
 
 logger = logging.getLogger(__name__)
 TEHRAN = ZoneInfo("Asia/Tehran")
@@ -1130,7 +1130,8 @@ def _record_daily_run(*, today: str, trigger: str, outcome: str, run_id: str) ->
 
 async def _run_daily_proposal(renderer: _BlogRenderer, *, trigger: str) -> str:
     """Run the daily proposal once, under its own trace, and record the outcome."""
-    with trace_scope(new_trace_id()) as run_id:
+    # Each run is its own unit of work: a new trace ID and Sentry scope.
+    with work_scope("job.blog_daily") as run_id:
         today = _now().date().isoformat()
         try:
             outcome = await _daily_outcome(renderer, today)
@@ -1185,7 +1186,7 @@ async def trigger_daily_proposal(renderer: _BlogRenderer | None = None) -> bool:
         logger.error("No admin_chat_id configured for renderer")
         return False
 
-    with trace_scope(new_trace_id()) as run_id:
+    with work_scope("job.blog_daily") as run_id:
         today = _now().date().isoformat()
         try:
             await _send_daily_proposal(r, admin_target, today)

@@ -18,8 +18,10 @@ from typing import TYPE_CHECKING, Any
 
 from apps.ai import pending_tasks, recovery
 from server.config import Settings
+from utils import background
 from utils.i18n import text
 from utils.texttools import is_phone
+from utils.work_scope import work_scope
 
 if TYPE_CHECKING:
     from apps.bots.common.models import MessageLog
@@ -446,22 +448,23 @@ async def run_unanswered_watchdog() -> None:
     except Exception:
         logger.exception("Watchdog startup recovery failed")
     while True:
-        try:
-            now = time.time()
-            threshold = float(_threshold_seconds())
-            await _scan_pending(now, threshold)
-            await _scan_message_log_silence(now, threshold)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("Watchdog tick failed")
+        with work_scope("job.unanswered_watchdog"):
+            try:
+                now = time.time()
+                threshold = float(_threshold_seconds())
+                await _scan_pending(now, threshold)
+                await _scan_message_log_silence(now, threshold)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Watchdog tick failed")
         await asyncio.sleep(WATCHDOG_INTERVAL_SECONDS)
 
 
 async def start_unanswered_watchdog() -> None:
     """Register with FastAPI init_functions (same pattern as task_poller)."""
     global _watchdog_task
-    _watchdog_task = asyncio.create_task(
-        run_unanswered_watchdog(), name="unanswered-watchdog"
+    _watchdog_task = background.track(
+        asyncio.create_task(run_unanswered_watchdog(), name="unanswered-watchdog")
     )
     await asyncio.sleep(0)

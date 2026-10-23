@@ -1,4 +1,12 @@
-"""Application entry point with graceful shutdown support."""
+"""
+Application entry point with graceful shutdown support.
+
+Uvicorn owns SIGINT/SIGTERM: on a stop signal it stops accepting connections,
+waits up to ``GRACEFUL_SHUTDOWN_SECONDS`` for in-flight requests, runs the
+lifespan shutdown (which stops the bot runtime with its own bounded wait) and
+only then returns from ``serve()``. Docker's ``stop_grace_period`` must cover
+both waits (>= 30s with the defaults).
+"""
 
 import asyncio
 import logging
@@ -11,9 +19,12 @@ from pathlib import Path
 import uvicorn
 
 from server.server import app
-from utils.version import app_version
+from utils.version import app_version, git_revision
 
 __all__ = ["app"]
+
+APP_REF = f"{Path(__file__).stem}:app"
+DEFAULT_GRACEFUL_SHUTDOWN_SECONDS = 25
 
 
 def _resolve_listen_port() -> int:
@@ -42,49 +53,68 @@ def _resolve_listen_port() -> int:
         return port
 
 
-async def main() -> None:
+def _graceful_shutdown_seconds() -> int:
+    """Seconds uvicorn waits for in-flight requests after a stop signal."""
+    raw = os.environ.get("GRACEFUL_SHUTDOWN_SECONDS", "")
+    try:
+        value = int(raw) if raw else DEFAULT_GRACEFUL_SHUTDOWN_SECONDS
+    except ValueError:
+        logging.warning(
+            "Invalid GRACEFUL_SHUTDOWN_SECONDS=%r; using %ss",
+            raw,
+            DEFAULT_GRACEFUL_SHUTDOWN_SECONDS,
+        )
+        return DEFAULT_GRACEFUL_SHUTDOWN_SECONDS
+    return max(value, 0)
+
+
+def _route_stop_signals_to(server: uvicorn.Server) -> None:
+    """
+    Make ``server.handle_exit`` the handler outside ``serve()`` as well.
+
+    While serving, uvicorn installs ``handle_exit`` itself (one call per
+    signal). Afterwards it restores the previous handler and re-raises the
+    signal; with the default disposition that kills the process before
+    "Shutdown complete." is logged and before Sentry flushes. A signal that
+    arrives just before ``serve()`` also makes the server stop right after
+    startup instead of being lost.
+    """
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, server.handle_exit)
+
+
+def build_server(port: int, app_ref: str = APP_REF) -> uvicorn.Server:
+    """Return the uvicorn server for ``app_ref`` (``module:attr``) on ``port``."""
+    config = uvicorn.Config(
+        app_ref,
+        host="0.0.0.0",  # ruff:ignore[hardcoded-bind-all-interfaces]
+        port=port,
+        access_log=True,
+        workers=1,
+        timeout_graceful_shutdown=_graceful_shutdown_seconds(),
+    )
+    return uvicorn.Server(config)
+
+
+async def main(app_ref: str = APP_REF) -> None:
+    """Serve until a stop signal, then return after the graceful shutdown."""
     if not logging.getLogger().handlers:
         logging.basicConfig(
             level=logging.INFO,
             format="[%(levelname)s] %(message)s",
         )
-    module = Path(__file__).stem
     port = _resolve_listen_port()
-    logging.info("Mirza Bot v%s starting", app_version())
-    logging.info("Uvicorn listening on port %s", port)
-    config = uvicorn.Config(
-        f"{module}:app",
-        host="0.0.0.0",  # ruff:ignore[hardcoded-bind-all-interfaces]
-        port=port,
-        access_log=True,
-        workers=1,
+    # The revision says which build runs, also when Sentry is disabled.
+    logging.info(
+        "Mirza Bot v%s starting revision=%s",
+        app_version(),
+        git_revision() or "unknown",
     )
-    server = uvicorn.Server(config)
-
-    # Setup graceful shutdown
-    loop = asyncio.get_running_loop()
-
-    stop_event = asyncio.Event()
-
-    def shutdown(sig: int) -> None:
-        logging.info("Received stop signal %d. Initiating graceful shutdown...", sig)
-        stop_event.set()
-        server.handle_exit(sig=sig, frame=None)
-
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, shutdown, sig)
-
-    # Start server in background
-    server_task = asyncio.create_task(server.serve())
-
-    # Wait for signal
-    await stop_event.wait()
-
-    # Now gracefully shutdown server
+    logging.info("Uvicorn listening on port %s", port)
+    server = build_server(port, app_ref)
+    _route_stop_signals_to(server)
+    await server.serve()
     logging.info("Shutdown complete.")
-
-    # Optional: wait for server task to finish if needed
-    server_task.cancel()
 
 
 if __name__ == "__main__":
