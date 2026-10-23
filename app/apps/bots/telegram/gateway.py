@@ -25,6 +25,7 @@ from apps.bots.common.events import (
     MessageEvent,
     PlatformCapabilities,
     Sender,
+    callback_action_name,
 )
 from apps.bots.common.handler import BotRuntimeContext
 from apps.bots.common.message_log import wrap_logging_renderer
@@ -38,16 +39,16 @@ from utils.work_scope import detach, work_scope
 
 logger = logging.getLogger(__name__)
 KURIGRAM_STARTUP_TIMEOUT_SECONDS: Final[float] = 60.0
-_CALLBACK_ACTION_MAX = 64
 
 
 def callback_action(data: object) -> str:
-    """Return the action of callback data (``action:summarize``), not its arguments."""
-    if isinstance(data, bytes):
-        data = data.decode("utf-8", "replace")
-    if not isinstance(data, str) or not data:
-        return "-"
-    return ":".join(data.split(":", 2)[:2])[:_CALLBACK_ACTION_MAX]
+    """
+    Return the action of callback data (``action:summarize``), not its arguments.
+
+    Delegates to :func:`callback_action_name`, which also drops a segment
+    that is an id or token (``buy:<uid>`` gives ``buy``).
+    """
+    return callback_action_name(data)
 
 
 def detach_pyrogram_sessions() -> None:
@@ -242,7 +243,7 @@ class KurigramGateway:
         message = callback_query.message
         chat_id = message.chat.id if message and message.chat else None
         message_id = message.id if message else None
-        action = callback_action(callback_query.data)
+        action = callback_action(getattr(callback_query, "data", None))
         with work_scope("telegram.callback"):
             logger.info(
                 "Kurigram callback received bot=%s chat_id=%s message_id=%s "

@@ -8,10 +8,10 @@ import inspect
 import logging
 from collections.abc import Callable
 from io import BytesIO
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pyrogram.enums import ChatAction, ParseMode
-from pyrogram.errors import MessageNotModified
+from pyrogram.errors import MediaCaptionTooLong, MessageNotModified, MessageTooLong
 from pyrogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -26,6 +26,16 @@ from pyrogram.types import (
 
 from apps.bots.common.events import CallbackEvent, MessageEvent
 from apps.bots.common.keyboards import InlineKeyboard, ReplyKeyboard
+from apps.bots.common.text_limits import (
+    CAPTION_LIMIT,
+    SAFE_SPLIT_LIMIT,
+    TEXT_LIMIT,
+    MessageTooLongError,
+    html_visible_text,
+    split_for_limit,
+    truncate_to_limit,
+    utf16_len,
+)
 from apps.bots.telegram.download_guard import download_media_with_idle_guard
 from server.config import Settings
 
@@ -130,6 +140,12 @@ class KurigramEventRenderer:
         reply_markup: InlineKeyboardMarkup | ReplyKeyboardMarkup | None = None,
     ) -> object | None:
         chat_id = _peer_id(chat_id)
+        # Telegram counts the limit on the rendered text (tags become entities).
+        visible = html_visible_text(text_value)
+        if utf16_len(visible) > TEXT_LIMIT:
+            return await self._send_plain_chunks(
+                chat_id, visible, reply_to, reply_markup, reason="over_limit"
+            )
         try:
             return await self.client.send_message(
                 chat_id,
@@ -139,10 +155,25 @@ class KurigramEventRenderer:
                 reply_markup=reply_markup,
                 **thread_kwargs(chat_id),
             )
+        except MessageTooLong:
+            # Telegram counted more than we did: split well below its limit,
+            # or the same oversize text would be sent (and rejected) again.
+            return await self._send_plain_chunks(
+                chat_id,
+                visible,
+                reply_to,
+                reply_markup,
+                reason="rejected",
+                limit=SAFE_SPLIT_LIMIT,
+            )
         except Exception as exc:
             if "parse" not in str(exc).lower() and "entities" not in str(exc).lower():
                 raise
             logger.warning("HTML parse failed; sending plain text: %s", exc)
+            if utf16_len(text_value) > TEXT_LIMIT:
+                return await self._send_plain_chunks(
+                    chat_id, text_value, reply_to, reply_markup, reason="unparsed"
+                )
             return await self.client.send_message(
                 chat_id,
                 text_value,
@@ -150,6 +181,45 @@ class KurigramEventRenderer:
                 reply_markup=reply_markup,
                 **thread_kwargs(chat_id),
             )
+
+    async def _send_plain_chunks(
+        self,
+        chat_id: int | str,
+        plain: str,
+        reply_to: int | str | None,
+        reply_markup: InlineKeyboardMarkup | ReplyKeyboardMarkup | None,
+        *,
+        reason: str,
+        limit: int = TEXT_LIMIT,
+    ) -> object | None:
+        """
+        Send text that is over the limit as several plain messages.
+
+        Formatting is dropped rather than cutting HTML tags apart; the text
+        itself is delivered in full, with the keyboard on the last part.
+        """
+        chunks = split_for_limit(plain, limit)
+        logger.warning(
+            "telegram.message_split reason=%s bot=%s chat_id=%s length=%s "
+            "limit=%s chunks=%s",
+            reason,
+            self.bot_name,
+            chat_id,
+            utf16_len(plain),
+            limit,
+            len(chunks),
+        )
+        sent: object | None = None
+        for index, chunk in enumerate(chunks):
+            sent = await self.client.send_message(
+                chat_id,
+                chunk,
+                parse_mode=ParseMode.DISABLED,
+                reply_to_message_id=int(reply_to) if reply_to else None,
+                reply_markup=reply_markup if index == len(chunks) - 1 else None,
+                **thread_kwargs(chat_id),
+            )
+        return sent
 
     async def send_rich_text(
         self,
@@ -198,8 +268,20 @@ class KurigramEventRenderer:
         text: str | None = None,
         inline_keyboard: InlineKeyboard | None = None,
     ) -> None:
-        """Edit an existing message text and optional keyboard."""
+        """
+        Edit an existing message text and optional keyboard.
+
+        One message cannot be edited into several, so text over the limit is
+        refused with ``MessageTooLongError`` instead of an opaque API error.
+        """
         chat_id = _peer_id(chat_id)
+        if (
+            text is not None
+            and (length := utf16_len(html_visible_text(text))) > TEXT_LIMIT
+        ):
+            raise MessageTooLongError(
+                platform=self.platform, kind="edit", length=length, limit=TEXT_LIMIT
+            )
         markup = (
             _inline_markup(inline_keyboard) if inline_keyboard is not None else None
         )
@@ -334,48 +416,54 @@ class KurigramEventRenderer:
         reply_to: int | str | None = None,
         inline_keyboard: InlineKeyboard | None = None,
     ) -> object | None:
-        """Send a document file to the chat."""
+        """
+        Send a document file to the chat.
+
+        A caption over Telegram's 1024 limit is not cut: the file goes out
+        without it and the caption follows as a reply to the file.
+        """
         chat_id = _peer_id(chat_id)
-        document = BytesIO(file_data)
         caption_text = caption or ""
-        parse_mode = ParseMode.HTML if caption else None
+        overflow: str | None = None
+        if utf16_len(html_visible_text(caption_text)) > CAPTION_LIMIT:
+            overflow, caption_text = caption_text, ""
+        kwargs: dict[str, Any] = {"file_name": file_name}
         reply_to_id = int(reply_to) if reply_to else None
-        markup = _kurigram_markup(inline_keyboard)
-        if reply_to_id is not None and markup is not None:
-            return await self.client.send_document(
-                chat_id,
-                document=document,
-                file_name=file_name,
-                caption=caption_text,
-                parse_mode=parse_mode,
-                reply_to_message_id=reply_to_id,
-                reply_markup=markup,
-            )
         if reply_to_id is not None:
-            return await self.client.send_document(
-                chat_id,
-                document=document,
-                file_name=file_name,
-                caption=caption_text,
-                parse_mode=parse_mode,
-                reply_to_message_id=reply_to_id,
-            )
+            kwargs["reply_to_message_id"] = reply_to_id
+        markup = _kurigram_markup(inline_keyboard)
         if markup is not None:
-            return await self.client.send_document(
+            kwargs["reply_markup"] = markup
+        try:
+            sent = await self.client.send_document(
                 chat_id,
-                document=document,
-                file_name=file_name,
+                document=BytesIO(file_data),
                 caption=caption_text,
-                parse_mode=parse_mode,
-                reply_markup=markup,
+                parse_mode=ParseMode.HTML if caption_text else None,
+                **kwargs,
             )
-        return await self.client.send_document(
-            chat_id,
-            document=document,
-            file_name=file_name,
-            caption=caption_text,
-            parse_mode=parse_mode,
-        )
+        except MediaCaptionTooLong:
+            overflow = caption_text
+            sent = await self.client.send_document(
+                chat_id,
+                document=BytesIO(file_data),
+                caption="",
+                parse_mode=None,
+                **kwargs,
+            )
+        if overflow:
+            logger.warning(
+                "telegram.caption_split bot=%s chat_id=%s file=%s length=%s limit=%s",
+                self.bot_name,
+                chat_id,
+                file_name,
+                utf16_len(html_visible_text(overflow)),
+                CAPTION_LIMIT,
+            )
+            await self._send_message_html(
+                chat_id, overflow, reply_to=getattr(sent, "id", None) or reply_to
+            )
+        return sent
 
     async def answer_callback(
         self,
@@ -399,12 +487,26 @@ class KurigramEventRenderer:
         *,
         raw_event: object | None = None,
     ) -> None:
-        """Answer an inline query."""
+        """
+        Answer an inline query.
+
+        An inline answer is a single message, so text over the limit is cut
+        (counted in UTF-16 units, as Telegram does) and the cut is logged.
+        """
         del raw_event
+        message_text = truncate_to_limit(text_value, TEXT_LIMIT)
+        if message_text != text_value:
+            logger.warning(
+                "telegram.inline_truncated bot=%s query_id=%s length=%s limit=%s",
+                self.bot_name,
+                query_id,
+                utf16_len(text_value),
+                TEXT_LIMIT,
+            )
         results = [
             InlineQueryResultArticle(
                 title="AI",
-                input_message_content=InputTextMessageContent(text_value[:4096]),
+                input_message_content=InputTextMessageContent(message_text),
                 reply_markup=InlineKeyboardMarkup([
                     [InlineKeyboardButton("Open", url=f"https://t.me/{self.bot_name}")]
                 ]),

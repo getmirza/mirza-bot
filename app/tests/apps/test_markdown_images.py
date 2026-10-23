@@ -49,7 +49,7 @@ async def test_inline_media_images_rewrites_media_url_to_data_uri() -> None:
         AsyncMock(return_value=png),
     ) as download:
         result, count = await inline_media_images(markdown)
-    download.assert_awaited_once_with(f"media:{uid}")
+    download.assert_awaited_once_with(f"media:{uid}", attempts=2)
     assert count == 1
     assert url not in result
     assert "data:image/png;base64," in result

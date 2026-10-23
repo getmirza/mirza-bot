@@ -95,6 +95,17 @@ def get_trace_id() -> str | None:
     return _current.get()
 
 
+def trace_ref(trace_id: str | None = None) -> str:
+    """
+    Return a short support reference: the last 8 hex digits of the trace ID.
+
+    Shown to users with an error, so support can find the request in the logs
+    by searching for it. Empty when no trace is active.
+    """
+    value = trace_id or get_trace_id() or ""
+    return value.replace("-", "")[-8:]
+
+
 def trace_headers() -> dict[str, str]:
     """Return the header that propagates the active trace ID (maybe empty)."""
     trace_id = get_trace_id()
