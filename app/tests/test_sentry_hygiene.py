@@ -110,8 +110,10 @@ def test_breadcrumbs_frames_and_values_carry_no_secrets(
             "AWSAccessKeyId=<redacted>&Signature=<redacted>&Expires=1792510130",
         ),
         (
-            "https://rfs.uln.me/test/media/u/h?Signature=c2lnbmF0dXJlZmFrZQ%3D%3D"
-            "&AWSAccessKeyId=AKIAFAKEKEY0001&Expires=1792510130",
+            (
+                "https://rfs.uln.me/test/media/u/h?Signature=c2lnbmF0dXJlZmFrZQ%3D%3D"
+                "&AWSAccessKeyId=AKIAFAKEKEY0001&Expires=1792510130"
+            ),
             "Signature=<redacted>&AWSAccessKeyId=<redacted>&Expires=1792510130",
         ),
     ],

@@ -63,8 +63,10 @@ async def test_outage_is_reported_once_and_recovery_is_logged(
         assert await poller._fetch_updates(bot) is None
     errors = _records(poller_logs, logging.ERROR)
     assert errors == [
-        "Polling: Bale getUpdates outage for mirzabenevis_bot; "
-        "updates are delayed until it recovers"
+        (
+            "Polling: Bale getUpdates outage for mirzabenevis_bot; "
+            "updates are delayed until it recovers"
+        )
     ]
     (outage,) = _outage_records(poller_logs)
     assert outage.poll_failures == 3

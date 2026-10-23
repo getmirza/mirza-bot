@@ -62,9 +62,13 @@ def sentry_dsn_for_process(
 def _remove_url_query(value: str) -> str:
     def replace(match: re.Match[str]) -> str:
         parsed = urllib.parse.urlsplit(match.group(0))
-        return urllib.parse.urlunsplit(
-            (parsed.scheme, parsed.netloc, parsed.path, "", "")
-        )
+        return urllib.parse.urlunsplit((
+            parsed.scheme,
+            parsed.netloc,
+            parsed.path,
+            "",
+            "",
+        ))
 
     return _URL_PATTERN.sub(replace, value)
 
@@ -204,7 +208,7 @@ def mark_lifespan_started(started: bool = True) -> None:
 
 
 def _event_text(event: Event) -> str:
-    """All human-readable text of an event: message, log entry, exception and frame names."""
+    """Join an event's message, log entry, exceptions and frame names."""
     parts: list[str] = []
     message = event.get("message")
     if isinstance(message, str):
@@ -232,7 +236,7 @@ def _event_text(event: Event) -> str:
 
 def event_is_lifespan_shutdown_cancel(event: Event, hint: Hint | None) -> bool:
     """
-    True for the CancelledError starlette reports when the app is torn down.
+    Detect the CancelledError starlette reports when the app is torn down.
 
     All must hold: lifespan startup had completed, the error is a
     CancelledError, and it comes from the ASGI lifespan. A cancel during
@@ -254,7 +258,7 @@ def event_is_lifespan_shutdown_cancel(event: Event, hint: Hint | None) -> bool:
 
 
 def drop_lifespan_shutdown_event(event: Event, hint: Hint) -> Event | None:
-    """Sentry event processor: drop shutdown cancellation noise, keep everything else."""
+    """Drop the shutdown-time lifespan cancel; keep everything else."""
     if event_is_lifespan_shutdown_cancel(event, hint):
         return None
     return event
@@ -344,7 +348,7 @@ EVENT_PIPELINE = (
 
 
 def before_send(event: Event, hint: Hint) -> Event | None:
-    """Drop noise, tag the app trace ID and scrub secrets (last step before transport)."""
+    """Drop noise, tag the app trace ID and scrub secrets (last step before sending)."""
     for step in EVENT_PIPELINE:
         result = step(event, hint)
         if result is None:
