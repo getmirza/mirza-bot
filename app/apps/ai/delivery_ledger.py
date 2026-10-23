@@ -16,7 +16,9 @@ from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.errors import DuplicateKeyError
 
 from apps.bots.common.models import ActionRequest, MessageLog, TaskDelivery
+from utils import background
 from utils.prom import REGISTRY, Gauge
+from utils.work_scope import work_scope
 
 logger = logging.getLogger(__name__)
 RETRY_DELAYS = (5, 30, 120)
@@ -314,10 +316,11 @@ async def recover_once() -> None:
 
 async def _run() -> None:
     while True:
-        try:
-            await recover_once()
-        except Exception:
-            logger.exception("delivery_recovery_failed")
+        with work_scope("job.delivery_recovery"):
+            try:
+                await recover_once()
+            except Exception:
+                logger.exception("delivery_recovery_failed")
         await asyncio.sleep(5)
 
 
@@ -326,6 +329,6 @@ _workers: set[asyncio.Task] = set()
 
 def start_delivery_recovery() -> None:
     """Start the supervised recovery loop in the application lifecycle."""
-    worker = asyncio.create_task(_run(), name="delivery-recovery")
+    worker = background.track(asyncio.create_task(_run(), name="delivery-recovery"))
     _workers.add(worker)
     worker.add_done_callback(_workers.discard)

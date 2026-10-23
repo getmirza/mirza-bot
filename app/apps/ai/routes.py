@@ -25,6 +25,7 @@ from server.config import Settings
 from utils.i18n import text
 from utils.tracing import adopt_trace_id
 from utils.webhook_auth import require_webhook_api_key
+from utils.work_scope import unit_of_work
 
 router = APIRouter(
     prefix="/ai",
@@ -706,6 +707,7 @@ async def _handle_delivery_status(payload: TaskWebhookPayload) -> bool:
     return False
 
 
+@unit_of_work("ai.delivery")
 async def _deliver_result(
     payload: TaskWebhookPayload, content_type: str, source: str = "webhook"
 ) -> None:

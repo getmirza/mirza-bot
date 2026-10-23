@@ -20,6 +20,7 @@ from apps.bots.common import keyboards as kb
 from apps.bots.common.events import CallbackEvent, MessageEvent
 from apps.bots.common.handler_context import BotRuntimeContext
 from server.config import Settings
+from utils.work_scope import work_scope
 
 logger = logging.getLogger(__name__)
 TEHRAN = ZoneInfo("Asia/Tehran")
@@ -825,64 +826,70 @@ async def _daily_loop(renderer: _BlogRenderer) -> None:
         if target <= now:
             target += timedelta(days=1)
         await asyncio.sleep(max(1.0, (target - now).total_seconds()))
-        today = datetime.now(TEHRAN).date().isoformat()
-        state = _read_state()
-        admin_target = _admin_chat_id_for_renderer(renderer)
-        if state.get("last_prompt_date") == today or not admin_target:
-            continue
-        try:
-            plan = EDITORIAL_CALENDAR.get(today)
-            prompt = _daily_topic_prompt(today)
-            proposal = await _draft(prompt, full=False)
-            # The calendar owns the topic. The model may write the excerpt but
-            # must not silently replace the approved editorial direction.
-            proposal["title"] = plan["title"]
-            token = secrets.token_urlsafe(9)
-            topic = plan["title"]
-            state["proposal"] = {"token": token, "topic": topic, **proposal}
-            state["last_prompt_date"] = today
-            state.pop("daily_proposal_error", None)
-            _write_state(state)
-            await renderer.send_inline_text(
-                admin_target,
-                f"<b>پیشنهاد مقاله‌ی امروز</b>\n\n<b>{proposal.get('title', 'بدون عنوان')}</b>\n{proposal.get('excerpt', '')}\n\nاگر تأیید کنید، متن کامل تولید و منتشر می‌شود.",
-                kb.InlineKeyboard(rows=[
-                    [kb.InlineButton("✅ تأیید و انتشار", callback_data=f"blog:approve:{token}")],
-                    [kb.InlineButton("❌ رد کردن", callback_data=f"blog:reject:{token}")],
-                ]),
-            )
-        except MissingEditorialPlanError:
-            logger.error("Daily blog proposal blocked: editorial plan missing for %s", today)
-            error_kind = "editorial_plan_missing"
-            should_notify = state.get("daily_proposal_error") != error_kind
-            state["daily_proposal_error"] = error_kind
-            _write_state(state)
-            if should_notify:
-                await renderer.send_text(
-                    admin_target,
-                    f"پیشنهاد مقاله ساخته نشد: برای تاریخ {today} در تقویم محتوایی موضوعی ثبت نشده است. "
-                    "تا تکمیل تقویم، موضوعی به‌صورت خودکار انتخاب نمی‌کنم.",
-                )
-        except InsufficientCreditsError:
-            logger.exception("Daily blog proposal blocked by insufficient credits")
-            error_kind = "insufficient_credits"
-            should_notify = state.get("daily_proposal_error") != error_kind
-            state["daily_proposal_error"] = error_kind
-            _write_state(state)
-            if should_notify:
-                await renderer.send_text(
-                    admin_target,
-                    "پیشنهاد مقاله ساخته نشد: اعتبار داخلی حساب اتوماسیون وبلاگ "
-                    "کافی نیست. "
-                    "پس از تأمین اعتبار، پیشنهاد در اجرای روزانه‌ی بعدی ساخته می‌شود.",
-                )
-        except Exception:
-            logger.exception("Failed to create daily blog proposal")
+        # Each daily run is its own unit of work (trace ID + Sentry scope).
+        with work_scope("job.blog_daily"):
+            await _daily_proposal_once(renderer)
+
+
+async def _daily_proposal_once(renderer: _BlogRenderer) -> None:
+    today = datetime.now(TEHRAN).date().isoformat()
+    state = _read_state()
+    admin_target = _admin_chat_id_for_renderer(renderer)
+    if state.get("last_prompt_date") == today or not admin_target:
+        return
+    try:
+        plan = EDITORIAL_CALENDAR.get(today)
+        prompt = _daily_topic_prompt(today)
+        proposal = await _draft(prompt, full=False)
+        # The calendar owns the topic. The model may write the excerpt but
+        # must not silently replace the approved editorial direction.
+        proposal["title"] = plan["title"]
+        token = secrets.token_urlsafe(9)
+        topic = plan["title"]
+        state["proposal"] = {"token": token, "topic": topic, **proposal}
+        state["last_prompt_date"] = today
+        state.pop("daily_proposal_error", None)
+        _write_state(state)
+        await renderer.send_inline_text(
+            admin_target,
+            f"<b>پیشنهاد مقاله‌ی امروز</b>\n\n<b>{proposal.get('title', 'بدون عنوان')}</b>\n{proposal.get('excerpt', '')}\n\nاگر تأیید کنید، متن کامل تولید و منتشر می‌شود.",
+            kb.InlineKeyboard(rows=[
+                [kb.InlineButton("✅ تأیید و انتشار", callback_data=f"blog:approve:{token}")],
+                [kb.InlineButton("❌ رد کردن", callback_data=f"blog:reject:{token}")],
+            ]),
+        )
+    except MissingEditorialPlanError:
+        logger.error("Daily blog proposal blocked: editorial plan missing for %s", today)
+        error_kind = "editorial_plan_missing"
+        should_notify = state.get("daily_proposal_error") != error_kind
+        state["daily_proposal_error"] = error_kind
+        _write_state(state)
+        if should_notify:
             await renderer.send_text(
                 admin_target,
-                "ساخت پیشنهاد مقاله‌ی امروز به‌دلیل یک خطای موقت انجام نشد؛ "
-                "فردا دوباره تلاش می‌کنم.",
+                f"پیشنهاد مقاله ساخته نشد: برای تاریخ {today} در تقویم محتوایی موضوعی ثبت نشده است. "
+                "تا تکمیل تقویم، موضوعی به‌صورت خودکار انتخاب نمی‌کنم.",
             )
+    except InsufficientCreditsError:
+        logger.exception("Daily blog proposal blocked by insufficient credits")
+        error_kind = "insufficient_credits"
+        should_notify = state.get("daily_proposal_error") != error_kind
+        state["daily_proposal_error"] = error_kind
+        _write_state(state)
+        if should_notify:
+            await renderer.send_text(
+                admin_target,
+                "پیشنهاد مقاله ساخته نشد: اعتبار داخلی حساب اتوماسیون وبلاگ "
+                "کافی نیست. "
+                "پس از تأمین اعتبار، پیشنهاد در اجرای روزانه‌ی بعدی ساخته می‌شود.",
+            )
+    except Exception:
+        logger.exception("Failed to create daily blog proposal")
+        await renderer.send_text(
+            admin_target,
+            "ساخت پیشنهاد مقاله‌ی امروز به‌دلیل یک خطای موقت انجام نشد؛ "
+            "فردا دوباره تلاش می‌کنم.",
+        )
 
 
 async def trigger_daily_proposal(renderer: _BlogRenderer | None = None) -> bool:

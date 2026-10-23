@@ -28,6 +28,26 @@ BaleMarkup = (
 )
 
 
+async def close_http_sessions() -> int:
+    """
+    Close telebot's shared aiohttp sessions; return how many were open.
+
+    telebot keeps one ``aiohttp.ClientSession`` per session manager (Bale
+    tokens use ``session_manager_bale``) and never closes it, so every stop
+    logged "Unclosed client session" / "Unclosed connector" at ERROR.
+    """
+    from telebot import asyncio_helper
+
+    closed = 0
+    for name in ("session_manager_bale", "session_manager"):
+        manager = getattr(asyncio_helper, name, None)
+        session = getattr(manager, "session", None)
+        if session is not None and not session.closed:
+            await session.close()
+            closed += 1
+    return closed
+
+
 def raw_bale_token(token: str | None = None) -> str:
     """Return the configured Bale token from args or environment."""
     return (token or os.getenv("BALE_BOT_TOKEN", "") or "").strip()
