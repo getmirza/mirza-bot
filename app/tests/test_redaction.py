@@ -62,11 +62,34 @@ def test_redacts_secret_and_keeps_debuggable_parts(raw: str, kept: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        (
+            f"AWSAccessKeyId={ACCESS_KEY}&Signature={SIGNATURE}&Expires=1792510130",
+            "AWSAccessKeyId=<redacted>&Signature=<redacted>&Expires=1792510130",
+        ),
+        (
+            f"Signature={SIGNATURE}&AWSAccessKeyId={ACCESS_KEY}&Expires=1792510130",
+            "Signature=<redacted>&AWSAccessKeyId=<redacted>&Expires=1792510130",
+        ),
+        (
+            f"X-Amz-Signature={SIGNATURE}&X-Amz-Credential={ACCESS_KEY}%2F20261020",
+            "X-Amz-Signature=<redacted>&X-Amz-Credential=<redacted>",
+        ),
+    ],
+)
+def test_redacts_a_bare_query_string(query: str, expected: str) -> None:
+    """Sentry's HTTP breadcrumbs store the query apart, as ``http.query``."""
+    assert redact_secrets(query) == expected
+
+
+@pytest.mark.parametrize(
     "text",
     [
         "2026-10-20 12:26:23,599 GET https://getmirza.ir/api/media/v1/f/abc 200",
         "trace 01a15441-6b25-7298-9090-43a7133b0d26 chat_id=284582551",
         "http://ai-toolkit:8000/api/ai/v1/openai/v1/chat/completions?x=1",
+        "webhook x_signature=abc123&resignature=def456&my-signature=ghi789",
     ],
 )
 def test_leaves_ordinary_text_alone(text: str) -> None:

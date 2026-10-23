@@ -8,7 +8,8 @@ Two kinds of secret reach logs and Sentry through URLs:
   in stack-frame variables);
 * presigned S3 URLs: ``?AWSAccessKeyId=...&Signature=...`` or the SigV4
   ``X-Amz-Credential`` / ``X-Amz-Signature`` / ``X-Amz-Security-Token``
-  parameters, valid for an hour.
+  parameters, valid for an hour, in a full URL or in a bare query string
+  (the ``http.query`` field of Sentry's HTTP breadcrumbs).
 
 Only the secret part is replaced, so the bot id, host, path and object key
 stay readable for debugging.
@@ -26,9 +27,13 @@ REDACTED = "<redacted>"
 
 # ``<bot id>:<secret>``; Telegram and Bale secrets are 35 url-safe characters.
 _BOT_TOKEN = re.compile(r"(?<![0-9])([0-9]{5,}):[A-Za-z0-9_-]{30,}")
+# A credential parameter anywhere in a query: after ``?``/``&`` in a full URL
+# or first in a bare query string (Sentry's httpx/stdlib breadcrumbs keep the
+# query apart, in ``data["http.query"]``). It must not be the tail of a longer
+# name (``x_signature=``); ``X-Amz-Signature`` matches as its own alternative.
 _PRESIGNED_PARAM = re.compile(
-    r"(?i)([?&](?:AWSAccessKeyId|Signature|X-Amz-Credential|X-Amz-Signature"
-    r"|X-Amz-Security-Token)=)[^&#\s'\"<>\\]+"
+    r"(?i)(?<![A-Za-z0-9_-])((?:AWSAccessKeyId|Signature|X-Amz-Credential"
+    r"|X-Amz-Signature|X-Amz-Security-Token)=)[^&#\s'\"<>\\]+"
 )
 _MAX_DEPTH = 32
 

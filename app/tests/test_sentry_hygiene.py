@@ -102,6 +102,42 @@ def test_breadcrumbs_frames_and_values_carry_no_secrets(
     assert {c.get("category") for c in crumbs} >= {"httplib", "httpx"}
 
 
+@pytest.mark.parametrize(
+    ("url", "query"),
+    [
+        (
+            PRESIGNED,
+            "AWSAccessKeyId=<redacted>&Signature=<redacted>&Expires=1792510130",
+        ),
+        (
+            "https://rfs.uln.me/test/media/u/h?Signature=c2lnbmF0dXJlZmFrZQ%3D%3D"
+            "&AWSAccessKeyId=AKIAFAKEKEY0001&Expires=1792510130",
+            "Signature=<redacted>&AWSAccessKeyId=<redacted>&Expires=1792510130",
+        ),
+    ],
+)
+def test_real_httpx_request_breadcrumb_query_is_redacted(
+    sentry_events: list[dict], enabled_loggers: None, url: str, query: str
+) -> None:
+    """MIRZA-BOT-D/F/H stored ``"http.query": "AWSAccessKeyId=<plain key>&..."``."""
+    transport = httpx.MockTransport(lambda request: httpx.Response(200))
+    with work_scope("bale.update"), httpx.Client(transport=transport) as client:
+        assert client.get(url).status_code == 200
+        sentry_sdk.capture_message("download failed")
+
+    assert len(sentry_events) == 1
+    payload = json.dumps(sentry_events[0])
+    assert "AKIAFAKEKEY0001" not in payload
+    assert "c2lnbmF0dXJlZmFrZQ" not in payload
+    crumbs = sentry_events[0]["breadcrumbs"]["values"]
+    queries = [
+        crumb["data"]["http.query"]
+        for crumb in crumbs
+        if isinstance(crumb.get("data"), dict) and "http.query" in crumb["data"]
+    ]
+    assert queries == [query], crumbs
+
+
 # ------------------------------------------------------------ trace isolation
 
 
