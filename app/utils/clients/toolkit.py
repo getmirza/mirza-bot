@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
@@ -23,6 +24,13 @@ logger = logging.getLogger(__name__)
 MEDIA_DOWNLOAD_ATTEMPTS = 5
 MEDIA_DOWNLOAD_BACKOFF_SECONDS = (0.25, 0.5, 1.0, 2.0)
 _RETRYABLE_DOWNLOAD_STATUSES = frozenset({404, 408, 425, 429, 500, 502, 503, 504})
+
+# ai-toolkit >= 0.1.86 answers a transient Media failure on /convert with 503
+# and ``Retry-After`` (artifact_content_unavailable, artifact_storage_unavailable).
+# Its 502 (Media refused for good) and 422 (renderer failed) carry no
+# Retry-After and are not retried. One retry within this wait is honoured.
+CONVERT_ATTEMPTS = 2
+CONVERT_MAX_RETRY_AFTER_SECONDS = 10.0
 
 
 class ToolkitTaskNotCompletedError(ValueError):
@@ -186,15 +194,43 @@ async def convert_artifact(
         payload["user_id"] = user_id
     if workspace_id:
         payload["workspace_id"] = workspace_id
+    subject = f"artifact_id={artifact_id} target={target_format}"
     async with toolkit_client(request_timeout=30.0) as client:
-        resp = await client.post(
-            "/convert",
-            json=payload,
-        )
-        _raise_for_toolkit_status(
-            resp, "convert", f"artifact_id={artifact_id} target={target_format}"
-        )
+        for attempt in range(1, CONVERT_ATTEMPTS + 1):
+            resp = await client.post(
+                "/convert",
+                json=payload,
+            )
+            delay = _convert_retry_delay(resp)
+            if delay is None or attempt >= CONVERT_ATTEMPTS:
+                break
+            logger.warning(
+                "toolkit.convert retry status=%s error_code=%s attempt=%s/%s "
+                "retry_in=%ss subject=%s",
+                resp.status_code,
+                _toolkit_error_code(resp),
+                attempt,
+                CONVERT_ATTEMPTS,
+                delay,
+                subject,
+            )
+            await asyncio.sleep(delay)
+        _raise_for_toolkit_status(resp, "convert", subject)
         return resp.json()
+
+
+def _convert_retry_delay(response: httpx.Response) -> float | None:
+    """Return the ``Retry-After`` wait of a retryable /convert 503, else None."""
+    if response.status_code != 503:
+        return None
+    raw = response.headers.get("retry-after")
+    try:
+        seconds = float(raw) if raw is not None else math.nan
+    except ValueError:
+        return None
+    if not 0 <= seconds <= CONVERT_MAX_RETRY_AFTER_SECONDS:
+        return None
+    return seconds
 
 
 async def _download_once(file_id: str) -> bytes:

@@ -249,3 +249,104 @@ async def test_artifact_create_error_is_typed() -> None:
 )
 def test_toolkit_error_code_extraction(kwargs: dict, expected: str) -> None:
     assert toolkit._toolkit_error_code(_error_response(502, **kwargs)) == expected
+
+
+# --- ai-toolkit 0.1.86 typed /convert errors ---------------------------------
+
+
+def _toolkit_answering(*responses: httpx.Response) -> tuple[object, AsyncMock]:
+    client = AsyncMock()
+    client.post = AsyncMock(side_effect=list(responses))
+
+    @asynccontextmanager
+    async def fake_toolkit_client(**_: object) -> AsyncIterator[AsyncMock]:
+        yield client
+
+    return fake_toolkit_client, client
+
+
+def _converted() -> httpx.Response:
+    return _error_response(200, json={"uid": "docx-1", "storage_uri": "media:f1"})
+
+
+def _toolkit_error(status: int, code: str, retry_after: str | None) -> httpx.Response:
+    # The body shape of fastapi-mongo-base's BaseHTTPException handler.
+    headers = {"Retry-After": retry_after} if retry_after is not None else {}
+    return _error_response(
+        status,
+        headers=headers,
+        json={
+            "message": "The file is not ready yet.",
+            "error_code": code,
+            "detail": f"Content of artifact a1 could not be read ({SECRET})",
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_convert_honours_retry_after_on_a_transient_503(caplog) -> None:
+    busy = _toolkit_error(503, "artifact_content_unavailable", "5")
+    fake, client = _toolkit_answering(busy, _converted())
+    with (
+        patch("utils.clients.toolkit.toolkit_client", fake),
+        patch("utils.clients.toolkit.asyncio.sleep", AsyncMock()) as sleep,
+        caplog.at_level(logging.WARNING),
+    ):
+        result = await convert_artifact("a1", "docx")
+
+    assert result["storage_uri"] == "media:f1"
+    assert client.post.await_count == 2
+    sleep.assert_awaited_once_with(5.0)
+    assert (
+        "toolkit.convert retry status=503 error_code=artifact_content_unavailable "
+        "attempt=1/2 retry_in=5.0s subject=artifact_id=a1 target=docx"
+    ) in caplog.text
+    assert "Signature" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_convert_gives_up_after_one_retry_with_the_typed_code() -> None:
+    busy = _toolkit_error(503, "artifact_storage_unavailable", "5")
+    fake, client = _toolkit_answering(busy, busy)
+    with (
+        patch("utils.clients.toolkit.toolkit_client", fake),
+        patch("utils.clients.toolkit.asyncio.sleep", AsyncMock()) as sleep,
+        pytest.raises(ToolkitRequestError) as excinfo,
+    ):
+        await convert_artifact("a1", "pdf")
+
+    assert (excinfo.value.status, excinfo.value.error_code) == (
+        503,
+        "artifact_storage_unavailable",
+    )
+    assert client.post.await_count == 2
+    sleep.assert_awaited_once_with(5.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "code", "retry_after"),
+    [
+        (502, "artifact_content_unreadable", None),
+        (502, "artifact_storage_rejected", None),
+        (422, "conversion_failed", None),
+        (503, "artifact_content_unavailable", None),
+        (503, "artifact_content_unavailable", "120"),
+        (503, "artifact_content_unavailable", "soon"),
+        (503, "artifact_content_unavailable", "-1"),
+    ],
+)
+async def test_convert_does_not_retry_permanent_or_long_waits(
+    status: int, code: str, retry_after: str | None
+) -> None:
+    fake, client = _toolkit_answering(_toolkit_error(status, code, retry_after))
+    with (
+        patch("utils.clients.toolkit.toolkit_client", fake),
+        patch("utils.clients.toolkit.asyncio.sleep", AsyncMock()) as sleep,
+        pytest.raises(ToolkitRequestError) as excinfo,
+    ):
+        await convert_artifact("a1", "docx")
+
+    assert (excinfo.value.status, excinfo.value.error_code) == (status, code)
+    assert client.post.await_count == 1
+    sleep.assert_not_awaited()
