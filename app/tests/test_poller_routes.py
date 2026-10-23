@@ -17,6 +17,7 @@ from apps.ai.routes import (
 )
 from apps.bots.common.delivery_types import DeliveryOutcome
 from apps.bots.runtime import poller
+from utils import background
 
 
 @dataclass
@@ -162,13 +163,117 @@ class TestPollerWorkers:
 
         mock_create.assert_called_once()
         mock_create.call_args.args[0].close()
-        mock_task.add_done_callback.assert_called_once()
+        # One callback keeps the task tracked for shutdown, one logs its failure.
+        callbacks = [c.args[0] for c in mock_task.add_done_callback.call_args_list]
+        assert [getattr(cb, "__name__", "") for cb in callbacks][-1] == "_log_result"
+        assert mock_task in background._tracked
+        background._tracked.discard(mock_task)
 
     def test_start_bale_polling_creates_task(self) -> None:
         with patch("apps.bots.runtime.poller.asyncio.create_task") as mock_create:
             poller.start_bale_polling(5.0)
             mock_create.assert_called_once()
             mock_create.call_args.args[0].close()
+
+
+class TestTranscriptionPhaseProgress:
+    @pytest.mark.asyncio
+    async def test_durable_phase_compare_and_set_excludes_terminal_delivery(self) -> None:
+        from apps.ai import delivery_ledger
+
+        collection = MagicMock()
+        collection.update_one = AsyncMock(return_value=SimpleNamespace(modified_count=1))
+        with patch.object(delivery_ledger, "collection", return_value=collection):
+            assert await delivery_ledger.advance_progress("t-phase", "soniox_transcription")
+        query = collection.update_one.await_args.args[0]
+        assert query["delivery_state"] == "pending"
+        assert {"processing_phase_rank": {"$lt": 30}} in query["$or"]
+
+    @pytest.mark.asyncio
+    async def test_webhook_phase_is_ignored_in_favor_of_current_task_poll(self) -> None:
+        payload = TaskWebhookPayload(
+            uid="t-phase", task_status="processing", processing_phase="queued"
+        )
+        with patch("apps.ai.routes._notify_task_progress", AsyncMock()) as notify:
+            from apps.ai.routes import _handle_non_completed_status
+
+            await _handle_non_completed_status(payload)
+        notify.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_poller_edits_only_for_a_new_authoritative_phase(self) -> None:
+        renderer = AsyncMock()
+        task = {
+            "task_uid": "t-phase",
+            "task_type": "transcribe",
+            "processing_phase": "soniox_transcription",
+            "meta_data": {
+                "chat_id": 1, "message_id": 2, "bot_name": "b", "locale": "en",
+                "estimate_line": "Estimated time: about 2 min",
+                "eta_line": "ETA: about 4 minutes",
+            },
+        }
+        with (
+            patch("apps.bots.common.renderer_registry.get_renderer", return_value=renderer),
+            patch("apps.ai.delivery_ledger.advance_progress", AsyncMock(return_value=True)) as advance,
+            patch("apps.ai.pending_tasks.mark_progress_notified", AsyncMock()),
+        ):
+            await task_poller._notify_progress(task, 0)
+            advance.assert_awaited_once_with("t-phase", "soniox_transcription")
+        assert "transcrib" in renderer.edit_message.await_args.args[2].lower()
+        assert "about 2 min" in renderer.edit_message.await_args.args[2]
+        assert "ETA: about 4 minutes" in renderer.edit_message.await_args.args[2]
+        assert "0 min" not in renderer.edit_message.await_args.args[2]
+
+    @pytest.mark.asyncio
+    async def test_duplicate_or_regressed_phase_does_not_edit(self) -> None:
+        renderer = AsyncMock()
+        task = {
+            "task_uid": "t-phase", "task_type": "transcribe",
+            "processing_phase": "queued",
+            "meta_data": {"chat_id": 1, "message_id": 2, "bot_name": "b"},
+        }
+        with (
+            patch("apps.bots.common.renderer_registry.get_renderer", return_value=renderer),
+            patch("apps.ai.delivery_ledger.advance_progress", AsyncMock(return_value=False)),
+        ):
+            await task_poller._notify_progress(task, 999999)
+        renderer.edit_message.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_unknown_phase_eta_is_omitted_and_edit_failure_is_best_effort(self) -> None:
+        renderer = AsyncMock()
+        renderer.edit_message.side_effect = RuntimeError("messenger unavailable")
+        task = {
+            "task_uid": "t-phase", "task_type": "transcribe",
+            "processing_phase": "video_audio_extraction",
+            "meta_data": {"chat_id": 1, "message_id": 2, "bot_name": "b"},
+        }
+        with (
+            patch("apps.bots.common.renderer_registry.get_renderer", return_value=renderer),
+            patch("apps.ai.delivery_ledger.advance_progress", AsyncMock(return_value=True)),
+            patch("apps.ai.pending_tasks.mark_progress_notified", AsyncMock()),
+        ):
+            await task_poller._notify_progress(task, 0)
+        assert "about" not in renderer.edit_message.await_args.args[2]
+
+    @pytest.mark.asyncio
+    async def test_terminal_task_rejects_late_phase_callback(self) -> None:
+        renderer = AsyncMock()
+        payload = TaskWebhookPayload(
+            uid="t-terminal", task_status="processing", processing_phase="queued"
+        )
+        with (
+            patch("apps.ai.routes._resolve_delivery_meta", AsyncMock(return_value={
+                "chat_id": 1, "message_id": 2, "bot_name": "b"
+            })),
+            patch("apps.ai.routes.get_renderer", return_value=renderer),
+            patch("apps.ai.delivery_ledger.advance_progress", AsyncMock(return_value=False)),
+        ):
+            from apps.ai.routes import _notify_task_progress
+
+            await _notify_task_progress(payload)
+        renderer.edit_message.assert_not_awaited()
 
 
 class TestAiWebhooks:
@@ -218,6 +323,7 @@ class TestAiWebhooks:
 
     @pytest.mark.asyncio
     async def test_ocr_webhook_missing_meta_returns(self) -> None:
+        """Reject callbacks without a trusted pending record without side effects."""
         payload = TaskWebhookPayload(
             uid="ocr-2", task_status="completed", result="text"
         )
@@ -225,9 +331,14 @@ class TestAiWebhooks:
         with (
             patch("apps.ai.pending_tasks.get", AsyncMock(return_value={})),
             patch("apps.ai.pending_tasks.remove", AsyncMock()) as remove_mock,
+            patch(
+                "apps.ai.routes.deliver_md_result",
+                AsyncMock(return_value=DeliveryOutcome(message_id=77)),
+            ) as deliver_mock,
         ):
             await _process_ocr_webhook(payload)
-        remove_mock.assert_awaited_once()
+        deliver_mock.assert_not_awaited()
+        remove_mock.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_ocr_webhook_completes_full_flow(self) -> None:
@@ -404,6 +515,7 @@ class TestAiWebhooks:
 
     @pytest.mark.asyncio
     async def test_ocr_webhook_rejects_payload_meta_without_pending(self) -> None:
+        """Payload metadata cannot authorize delivery or pending-task removal."""
         payload_meta = {
             "chat_id": 100,
             "bot_name": "test_bot",
@@ -429,4 +541,4 @@ class TestAiWebhooks:
             await _process_ocr_webhook(payload)
 
         deliver_mock.assert_not_awaited()
-        remove_mock.assert_awaited_once()
+        remove_mock.assert_not_awaited()

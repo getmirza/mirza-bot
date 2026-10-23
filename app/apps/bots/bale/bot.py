@@ -28,6 +28,26 @@ BaleMarkup = (
 )
 
 
+async def close_http_sessions() -> int:
+    """
+    Close telebot's shared aiohttp sessions; return how many were open.
+
+    telebot keeps one ``aiohttp.ClientSession`` per session manager (Bale
+    tokens use ``session_manager_bale``) and never closes it, so every stop
+    logged "Unclosed client session" / "Unclosed connector" at ERROR.
+    """
+    from telebot import asyncio_helper
+
+    closed = 0
+    for name in ("session_manager_bale", "session_manager"):
+        manager = getattr(asyncio_helper, name, None)
+        session = getattr(manager, "session", None)
+        if session is not None and not session.closed:
+            await session.close()
+            closed += 1
+    return closed
+
+
 def raw_bale_token(token: str | None = None) -> str:
     """Return the configured Bale token from args or environment."""
     return (token or os.getenv("BALE_BOT_TOKEN", "") or "").strip()
@@ -288,7 +308,9 @@ class BaleBot(metaclass=singleton.Singleton):
             if "MESSAGE_TOO_LONG" in str(e):
                 logging.warning("send_message error: %s", e)
             elif "can't parse entities" in str(e):
-                await self.send_message(
+                # Return the plain resend's receipt: callers treat None as
+                # "not delivered" and stop sending the remaining parts.
+                sent = await self.send_message(
                     chat_id,
                     text,
                     reply_to_message_id=reply_to_message_id,

@@ -164,6 +164,7 @@ def toolkit_task_meta(
     file_name_hint: str | None = None,
     user_prompt: str | None = None,
     caption_metadata: str | None = None,
+    eta_line: str | None = None,
 ) -> dict:
     """Build trace metadata for AI Toolkit tasks."""
     from apps.bots.common.pricing import processing_estimate_line
@@ -172,6 +173,7 @@ def toolkit_task_meta(
     estimate_line = processing_estimate_line(event.file, locale)
     return stamp_meta({
         **({"estimate_line": estimate_line} if estimate_line else {}),
+        **({"eta_line": eta_line} if eta_line else {}),
         "platform": event.platform,
         "message_thread_id": event.metadata.get("message_thread_id"),
         "source": "mirza-bot",
@@ -472,6 +474,7 @@ async def submit_file_bytes(
     user_prompt: str | None = None,
     caption_metadata: str | None = None,
     workspace_id: str | None = None,
+    eta_line: str | None = None,
 ) -> str | None:
     """Upload bytes and dispatch OCR or transcribe."""
     from apps.bots.common.attachment_kind import classify_document_kind
@@ -496,6 +499,7 @@ async def submit_file_bytes(
         file_name_hint=hint,
         user_prompt=user_prompt,
         caption_metadata=caption_metadata,
+        eta_line=eta_line,
     )
     meta["source_type"] = detailed_source_type(
         effective_type,

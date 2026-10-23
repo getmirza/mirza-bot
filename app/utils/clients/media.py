@@ -66,13 +66,14 @@ class MediaClient:
             # background storage write finishes. A HEAD probe only verifies
             # that metadata, so downstream OCR can race the object becoming
             # readable and receive a 404. Wait for the write before exposing
-            # the URL to consumers.
-            data = {"filename": filename, "blocking": "true"}
-            data["user_id"] = user_id
+            # the URL to consumers. Media reads ``blocking`` only from the
+            # query string; a form field of that name is silently dropped.
+            data = {"filename": filename, "user_id": user_id}
             if workspace_id:
                 data["workspace_id"] = workspace_id
             upload_resp = await c.post(
                 "/f/upload",
+                params={"blocking": "true"},
                 files={"file": (filename, file_bytes)},
                 data=data,
             )

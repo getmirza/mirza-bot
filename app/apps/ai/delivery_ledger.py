@@ -16,7 +16,9 @@ from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.errors import DuplicateKeyError
 
 from apps.bots.common.models import ActionRequest, MessageLog, TaskDelivery
+from utils import background
 from utils.prom import REGISTRY, Gauge
+from utils.work_scope import work_scope
 
 logger = logging.getLogger(__name__)
 RETRY_DELAYS = (5, 30, 120)
@@ -39,6 +41,14 @@ OVERDUE = REGISTRY.register(
     Gauge("mirza_bot_delivery_overdue", "Tasks beyond their absolute deadline.", {})
 )
 
+_PROGRESS_PHASE_RANK = {
+    "queued": 10,
+    "video_audio_extraction": 20,
+    "soniox_transcription": 30,
+    "structuring": 40,
+    "delivery": 50,
+}
+
 
 def collection() -> AsyncCollection:
     """Return the initialized durable ledger collection."""
@@ -48,6 +58,25 @@ def collection() -> AsyncCollection:
 async def get(task_uid: str) -> dict | None:
     """Read one task without trusting callback metadata."""
     return await collection().find_one({"task_uid": task_uid})
+
+
+async def advance_progress(task_uid: str, phase: str) -> bool:
+    """Persist one strictly-forward phase while final delivery is still pending."""
+    rank = _PROGRESS_PHASE_RANK.get(phase)
+    if rank is None:
+        return False
+    result = await collection().update_one(
+        {
+            "task_uid": task_uid,
+            "delivery_state": "sending" if phase == "delivery" else "pending",
+            "$or": [
+                {"processing_phase_rank": {"$lt": rank}},
+                {"processing_phase_rank": {"$exists": False}},
+            ],
+        },
+        {"$set": {"processing_phase": phase, "processing_phase_rank": rank}},
+    )
+    return result.modified_count == 1
 
 
 async def register(task_uid: str, task_type: str, user_id: str, meta: dict) -> None:
@@ -287,10 +316,11 @@ async def recover_once() -> None:
 
 async def _run() -> None:
     while True:
-        try:
-            await recover_once()
-        except Exception:
-            logger.exception("delivery_recovery_failed")
+        with work_scope("job.delivery_recovery"):
+            try:
+                await recover_once()
+            except Exception:
+                logger.exception("delivery_recovery_failed")
         await asyncio.sleep(5)
 
 
@@ -299,6 +329,6 @@ _workers: set[asyncio.Task] = set()
 
 def start_delivery_recovery() -> None:
     """Start the supervised recovery loop in the application lifecycle."""
-    worker = asyncio.create_task(_run(), name="delivery-recovery")
+    worker = background.track(asyncio.create_task(_run(), name="delivery-recovery"))
     _workers.add(worker)
     worker.add_done_callback(_workers.discard)

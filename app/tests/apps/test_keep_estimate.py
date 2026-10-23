@@ -46,6 +46,25 @@ def test_task_meta_carries_the_estimate_for_audio_with_duration() -> None:
     assert meta["estimate_line"] == processing_estimate_line(ref, "fa") == LINE
 
 
+def test_task_meta_preserves_the_original_approximate_eta() -> None:
+    ref = FileRef("f", "a.ogg", metadata={"audio_duration_seconds": 60})
+    meta = toolkit_task_meta(
+        event=_event(ref), bot_name="b", response_message_id=9,
+        content_type="voice", user_id="u1", eta_line="ETA: about 1 min",
+    )
+    assert meta["eta_line"] == "ETA: about 1 min"
+
+
+@pytest.mark.asyncio
+async def test_unknown_audio_duration_has_no_time_eta() -> None:
+    from apps.bots.common.pricing import processing_eta_line
+
+    ref = FileRef("f", "unknown.ogg")
+    with patch("apps.ai.clients.TranscribeClient.estimate_seconds", AsyncMock()) as estimate:
+        assert await processing_eta_line(ref, "en") is None
+    estimate.assert_not_awaited()
+
+
 def test_task_meta_has_no_estimate_key_without_a_duration() -> None:
     meta = toolkit_task_meta(
         event=_event(FileRef("f", "a.pdf")), bot_name="b", response_message_id=9,
@@ -68,6 +87,7 @@ async def test_poller_progress_keeps_the_estimate() -> None:
         "meta_data": {
             "chat_id": 1, "message_id": 2, "bot_name": "b", "locale": "fa",
             "estimate_line": LINE,
+            "eta_line": "⏳ زمان تقریبی: حدود ۲ دقیقه",
         },
     }
     with (
@@ -76,7 +96,8 @@ async def test_poller_progress_keeps_the_estimate() -> None:
     ):
         await task_poller._notify_progress(task, time.time())
     edited = renderer.edit_message.await_args.args[2]
-    assert edited.endswith(f"\n{LINE}") and "دقیقه گذشته" in edited
+    assert edited.endswith(f"\n{LINE}\n⏳ زمان تقریبی: حدود ۲ دقیقه")
+    assert "دقیقه گذشته" in edited
 
 
 @pytest.mark.asyncio

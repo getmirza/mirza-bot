@@ -26,6 +26,7 @@ async def _download_attached(
     ctx: BotRuntimeContext,
     locale: str,
     status_message_id: int | str,
+    eta_line: str | None = None,
 ) -> tuple[bytes, str] | None:
     """Download the attachment while keeping the status message alive."""
     return await await_with_status_heartbeat(
@@ -36,7 +37,9 @@ async def _download_attached(
         locale=locale,
         status_key="messages.receiving_file",
         timeout_key="messages.receiving_file_timeout",
-        keep_line=processing_estimate_line(event.file, locale),
+        keep_line=with_estimate(
+            "", processing_estimate_line(event.file, locale), eta_line
+        ).strip(),
     )
 
 
@@ -50,6 +53,7 @@ async def handle_file_event(  # ruff: ignore[complex-structure]
     user_prompt: str | None = None,
     caption_metadata: str | None = None,
     workspace_id: str | None = None,
+    eta_line: str | None = None,
 ) -> None:
     """Process an attached file (text ingest or async OCR/transcribe)."""
     if not event.file:
@@ -63,6 +67,7 @@ async def handle_file_event(  # ruff: ignore[complex-structure]
             ctx=ctx,
             locale=locale,
             status_message_id=response_message_id,
+            eta_line=eta_line,
         )
         if downloaded:
             try:
@@ -162,6 +167,7 @@ async def handle_file_event(  # ruff: ignore[complex-structure]
         ctx=ctx,
         locale=locale,
         status_message_id=response_message_id,
+        eta_line=eta_line,
     )
     if not downloaded:
         raise RuntimeError("Could not download attached file")
@@ -174,6 +180,7 @@ async def handle_file_event(  # ruff: ignore[complex-structure]
             with_estimate(
                 text("messages.processing", locale=locale),
                 processing_estimate_line(event.file, locale),
+                eta_line,
             ),
         )
     except Exception:
@@ -191,6 +198,7 @@ async def handle_file_event(  # ruff: ignore[complex-structure]
         user_prompt=user_prompt,
         caption_metadata=caption_metadata,
         workspace_id=workspace_id,
+        eta_line=eta_line,
     )
     if not task_uid:
         raise RuntimeError("AI Toolkit did not return a task identifier")

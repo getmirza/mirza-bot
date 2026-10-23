@@ -748,8 +748,8 @@ class TestBale:
         }
         scheduled: list[asyncio.Task] = []
 
-        def schedule(coro: object) -> asyncio.Task:
-            task = asyncio.get_running_loop().create_task(coro)
+        def schedule(coro: object, **kwargs: object) -> asyncio.Task:
+            task = asyncio.get_running_loop().create_task(coro, **kwargs)
             scheduled.append(task)
             return task
 

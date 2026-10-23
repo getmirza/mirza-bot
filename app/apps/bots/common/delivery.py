@@ -9,6 +9,7 @@ from html import escape
 from apps.bots.common import keyboards as kb
 from apps.bots.common.delivery_types import DeliveryOutcome
 from apps.bots.common.renderer_registry import BotRenderer
+from apps.bots.common.text_limits import SAFE_SPLIT_LIMIT, split_for_limit, utf16_len
 from server.config import Settings
 from utils.clients.media import MediaClient
 from utils.i18n import text
@@ -374,11 +375,17 @@ async def _deliver_chat_chunks(
     locale: str,
     audio_button: bool,
     free_fallback: bool = False,
+    chunks: list[str] | None = None,
 ) -> DeliveryOutcome:
-    """Keep every Telegram result readable in chat, including rich fallback."""
+    """
+    Keep every Telegram result readable in chat, including rich fallback.
+
+    ``chunks`` overrides the default fixed-size split of ``result``.
+    """
     from apps.ai.delivery_ledger import note_receipt
 
-    chunks = chat_chunks(result)
+    if chunks is None:
+        chunks = chat_chunks(result)
     ids: list[int | str] = []
     keyboard = _result_keyboard(
         kb.md_result_keyboard(content_type, audio_button=audio_button)
@@ -404,6 +411,36 @@ async def _deliver_chat_chunks(
     await _try_delete(renderer, chat_id, processing_message_id)
     return DeliveryOutcome(
         message_id=ids[-1] if ids else None, message_ids=ids, current_format="text"
+    )
+
+
+async def deliver_plain_text(
+    renderer: BotRenderer,
+    *,
+    chat_id: int | str,
+    message_id: int | str,
+    text_value: str,
+    locale: str = "fa",
+) -> DeliveryOutcome:
+    """
+    Send stored text exactly as stored, in as many messages as it needs.
+
+    The text is HTML-escaped and split below the platform limit, at a line
+    break or space where possible so words stay whole. It never goes through
+    rich Markdown or DOCX conversion, so what the user gets does not depend
+    on the converter being up.
+    """
+    return await _deliver_chat_chunks(
+        renderer,
+        chat_id=chat_id,
+        message_id=message_id,
+        result=text_value,
+        chunks=split_for_limit(text_value, SAFE_SPLIT_LIMIT),
+        content_type="text",
+        include_actions=False,
+        processing_message_id=None,
+        locale=locale,
+        audio_button=False,
     )
 
 
@@ -518,9 +555,12 @@ async def deliver_result(
     if free_fallback:
         # The notice rides in the same message, so it counts toward the limit.
         rendered_result += _free_fallback_suffix(locale)
-    needs_file_delivery = (
-        len(result) > FILE_THRESHOLD or len(rendered_result) > TEXT_CHUNK_LIMIT
+    # Messengers count UTF-16 units; len() undercounts emoji-dense text.
+    fits_one_message = (
+        utf16_len(result) <= FILE_THRESHOLD
+        and utf16_len(rendered_result) <= TEXT_CHUNK_LIMIT
     )
+    needs_file_delivery = not fits_one_message
     should_deliver_docx = (
         force_docx
         if force_docx is not None
@@ -568,7 +608,7 @@ async def deliver_result(
         free_fallback,
         locale,
     )
-    if len(result) <= FILE_THRESHOLD and len(rendered_result) <= TEXT_CHUNK_LIMIT:
+    if fits_one_message:
         media_url: str | None = None
         media_file_id: str | None = None
         if include_actions and user_id:
@@ -760,8 +800,17 @@ async def deliver_docx_first_result(
 
         try:
             docx_bytes = await convert_markdown_to_docx(result, title=docx_title)
-        except Exception:
-            logger.exception("DOCX conversion failed, falling back to Markdown")
+        except Exception as exc:
+            # The user still gets the result (as Markdown), so this is a
+            # degraded delivery, not a lost one: WARNING with the real cause.
+            logger.warning(
+                "DOCX conversion failed, falling back to Markdown "
+                "chat_id=%s content_type=%s cause=%s",
+                chat_id,
+                content_type,
+                f"{type(exc).__name__}: {exc}"[:300],
+                exc_info=True,
+            )
             return await deliver_result(
                 renderer,
                 chat_id=chat_id,

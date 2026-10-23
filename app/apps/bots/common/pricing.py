@@ -60,15 +60,21 @@ def _known_audio_seconds(file_ref: FileRef | None) -> float | None:
     return float(seconds) if seconds > 0 else None
 
 
-def with_estimate(status_text: str, estimate_line: object) -> str:
-    """Keep the upfront duration/cost line under a status text that changes.
-
-    The first message shows that line; every later status edit (download done,
-    "still processing", page progress) must keep it instead of replacing it.
+def with_estimate(
+    status_text: str, estimate_line: object, eta_line: object = None
+) -> str:
     """
-    if isinstance(estimate_line, str) and estimate_line.strip():
-        return f"{status_text}\n{estimate_line}"
-    return status_text
+    Keep original duration/cost and approximate ETA under changing status.
+
+    The first message shows these lines; every later status edit keeps them
+    instead of replacing them or recalculating the original approximate ETA.
+    """
+    details = [
+        line
+        for line in (estimate_line, eta_line)
+        if isinstance(line, str) and line.strip()
+    ]
+    return "\n".join([status_text, *details]) if details else status_text
 
 
 def processing_estimate_line(file_ref: FileRef | None, locale: str) -> str | None:
