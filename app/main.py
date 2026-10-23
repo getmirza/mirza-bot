@@ -19,7 +19,7 @@ from pathlib import Path
 import uvicorn
 
 from server.server import app
-from utils.version import app_version
+from utils.version import app_version, git_revision
 
 __all__ = ["app"]
 
@@ -104,7 +104,12 @@ async def main(app_ref: str = APP_REF) -> None:
             format="[%(levelname)s] %(message)s",
         )
     port = _resolve_listen_port()
-    logging.info("Mirza Bot v%s starting", app_version())
+    # The revision says which build runs, also when Sentry is disabled.
+    logging.info(
+        "Mirza Bot v%s starting revision=%s",
+        app_version(),
+        git_revision() or "unknown",
+    )
     logging.info("Uvicorn listening on port %s", port)
     server = build_server(port, app_ref)
     _route_stop_signals_to(server)

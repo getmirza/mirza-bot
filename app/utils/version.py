@@ -23,6 +23,12 @@ def app_version() -> str:
         return str(project["version"])
 
 
+def git_revision() -> str | None:
+    """Return the build commit (first 12 hex digits of ``GIT_SHA``), if valid."""
+    sha = (os.getenv(GIT_SHA_ENV) or "").strip().lower()
+    return sha[:12] if _SHA.fullmatch(sha) else None
+
+
 def release_label() -> str:
     """
     Return the error-tracking release: the code version, plus the commit if known.
@@ -31,7 +37,5 @@ def release_label() -> str:
     drifts from what is deployed (0.2.49 was reported while 0.2.50 ran).
     """
     version = app_version()
-    sha = (os.getenv(GIT_SHA_ENV) or "").strip().lower()
-    if _SHA.fullmatch(sha):
-        return f"{version}+{sha[:12]}"
-    return version
+    revision = git_revision()
+    return f"{version}+{revision}" if revision else version

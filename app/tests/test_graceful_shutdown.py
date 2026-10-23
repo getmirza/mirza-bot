@@ -199,6 +199,37 @@ async def test_main_logs_shutdown_complete_after_serve_returns(
     assert order[-3:] == ["signals", "served", "Shutdown complete."]
 
 
+@pytest.mark.parametrize(
+    ("git_sha", "revision"),
+    [
+        ("CD94CE5F00DFEEDBEEF", "cd94ce5f00df"),
+        ("not a sha", "unknown"),
+        (None, "unknown"),
+    ],
+)
+async def test_main_logs_version_and_revision_at_startup(
+    monkeypatch: pytest.MonkeyPatch, git_sha: str | None, revision: str
+) -> None:
+    import main
+    from utils.version import app_version
+
+    if git_sha is None:
+        monkeypatch.delenv("GIT_SHA", raising=False)
+    else:
+        monkeypatch.setenv("GIT_SHA", git_sha)
+    lines: list[str] = []
+    server = MagicMock()
+    server.serve = AsyncMock()
+    monkeypatch.setattr(main, "build_server", lambda port, app_ref: server)
+    monkeypatch.setattr(main, "_route_stop_signals_to", lambda s: None)
+    monkeypatch.setattr(main, "_resolve_listen_port", lambda: 8126)
+    monkeypatch.setattr(
+        main.logging, "info", lambda msg, *a: lines.append(msg % a if a else msg)
+    )
+    await main.main("x:app")
+    assert f"Mirza Bot v{app_version()} starting revision={revision}" in lines
+
+
 # ------------------------------------------------------------- lifespan
 
 
