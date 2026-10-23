@@ -46,10 +46,17 @@ class Settings(config.Settings):
         "BLOG_AUTOMATION_URL", "http://mirza-blog:4321/blog/api/automation/publish"
     )
     blog_automation_token: str | None = os.getenv("BLOG_AUTOMATION_TOKEN")
-    blog_image_model: str = os.getenv(
-        "BLOG_IMAGE_MODEL", "openai/gpt-5-image-mini"
+    # Must be an id from AI Toolkit's GET /openai/v1/models?capability=image
+    # ("<provider>/<source id>"). The OpenRouter route is used because the
+    # direct-OpenAI image models depend on a separate provider key.
+    blog_image_model: str = (
+        os.getenv("BLOG_IMAGE_MODEL") or "openrouter/openai/gpt-5-image-mini"
     )
     blog_image_user_id: str = os.getenv("BLOG_IMAGE_USER_ID", "blog-automation")
+    # Warn the admin this many days before the editorial calendar has a gap.
+    blog_calendar_lookahead_days: int = int(
+        os.getenv("BLOG_CALENDAR_LOOKAHEAD_DAYS") or "7"
+    )
 
     # Unified AI Toolkit API. It owns AI task execution and AI usage billing.
     ai_toolkit_base_url: str = os.getenv(
