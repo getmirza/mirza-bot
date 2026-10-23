@@ -33,7 +33,13 @@ LANGUAGES: list[dict[str, str]] = [
     {"code": "en", "label": "🇬🇧 English"},
 ]
 
+# The router's "mirza-chat" combo fails over across several models and
+# accounts. A single-account model such as codex/gpt-6.1-sol answers 429 for
+# hours while that account cools down, so it is only an explicit choice.
+DEFAULT_MODEL = "mirza-chat"
+
 AVAILABLE_MODELS = [
+    DEFAULT_MODEL,
     "codex/gpt-6.1-sol",
     "google/gemini-3.5-flash",
     "google/gemini-2.5-pro-preview-05-06",
@@ -43,8 +49,6 @@ AVAILABLE_MODELS = [
     "deepseek/deepseek-v4-pro",
     "deepseek/deepseek-v4-flash",
 ]
-
-DEFAULT_MODEL = "codex/gpt-6.1-sol"
 
 
 def is_allowed_model(model: str) -> bool:

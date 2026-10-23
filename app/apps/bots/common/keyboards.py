@@ -104,9 +104,16 @@ def settings_language_keyboard(current_lang: str = "fa") -> InlineKeyboard:
 
 
 def settings_model_keyboard(current_model: str) -> InlineKeyboard:
-    """Build model selection inline keyboard."""
-    from apps.bots.common.settings import AVAILABLE_MODELS
+    """
+    Build model selection inline keyboard.
 
+    A stored model that left the allowlist is served as the default model,
+    so the default is the one marked current.
+    """
+    from apps.bots.common.settings import AVAILABLE_MODELS, DEFAULT_MODEL
+
+    if current_model not in AVAILABLE_MODELS:
+        current_model = DEFAULT_MODEL
     rows: list[list[InlineButton]] = []
     for model in AVAILABLE_MODELS:
         label = f"{'✅ ' if model == current_model else ''}{model}"

@@ -9,6 +9,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
+import time
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any, Protocol
 
 import httpx
@@ -20,7 +25,7 @@ from utils.clients.toolkit import (
     completed_result_or_raise,
     toolkit_client,
 )
-from utils.tracing import stamp_meta
+from utils.tracing import get_trace_id, stamp_meta, trace_scope
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +40,30 @@ class OpenRouterCreditsExhaustedError(RuntimeError):
 
 class ContextLimitExceededError(RuntimeError):
     """Raised when the model rejects the request for exceeding context length."""
+
+
+class AIRateLimitedError(RuntimeError):
+    """The AI router answered HTTP 429 and no short retry was possible."""
+
+    status_code = 429
+
+    def __init__(
+        self,
+        *,
+        model: str | None,
+        retry_after: float | None,
+        detail: str,
+        trace_id: str | None,
+    ) -> None:
+        """Keep what support needs to find the rejected request."""
+        super().__init__(
+            f"AI router busy (HTTP 429) model={model} "
+            f"retry_after={retry_after} detail={detail}"
+        )
+        self.model = model
+        self.retry_after = retry_after
+        self.detail = detail
+        self.trace_id = trace_id
 
 
 _OPENROUTER_CREDIT_ERROR_CODES = frozenset({
@@ -467,15 +496,35 @@ class PrompticClient:
 
 
 class ChatReply(str):
-    """Assistant text that remembers whether it ran on the grace (free) tier."""
+    """
+    Assistant text plus delivery markers.
+
+    ``free_fallback`` says the answer ran on the grace (free) tier.
+    ``error_kind`` marks a user-facing failure notice (busy, error, credits)
+    that is shown to the user but must never be replayed as model context.
+    """
 
     free_fallback: bool = False
+    error_kind: str | None = None
 
-    def __new__(cls, content: str, *, free_fallback: bool = False) -> ChatReply:
-        """Build the reply text with its grace-tier marker."""
+    def __new__(
+        cls,
+        content: str,
+        *,
+        free_fallback: bool = False,
+        error_kind: str | None = None,
+    ) -> ChatReply:
+        """Build the reply text with its grace-tier and failure markers."""
         obj = super().__new__(cls, content)
         obj.free_fallback = free_fallback
+        obj.error_kind = error_kind
         return obj
+
+
+def failure_kind(value: object) -> str | None:
+    """Return the failure marker of a reply, or None for a real answer."""
+    kind = getattr(value, "error_kind", None)
+    return kind if isinstance(kind, str) and kind else None
 
 
 def _ran_on_free_fallback(resp: httpx.Response, data: dict) -> bool:
@@ -488,6 +537,235 @@ def _ran_on_free_fallback(resp: httpx.Response, data: dict) -> bool:
         or str(headers.get("x-mirza-free-fallback", "")).lower() == "true"
         or headers.get("x-mirza-fallback-tier") == "grace"
     )
+
+
+# ai-toolkit mounts its OpenAI-compatible router under /openai/v1
+# (apps/openai_compat/routes.py), not at the bare toolkit base URL.
+_COMPLETION_PATH = "/openai/v1/chat/completions"
+_COMPLETION_MAX_ATTEMPTS = 3
+# 401 often means USSO /apikeys/verify briefly 5xx'd and ai-toolkit mapped it
+# to Unauthorized; 5xx means ai-toolkit or the router failed transiently.
+_COMPLETION_RETRY_STATUSES = frozenset({401, 500, 502, 503, 504})
+# A 429 that asks for a few seconds is a burst worth absorbing. A longer wait
+# (router account cooldowns last hours) is reported to the user as busy.
+_MAX_RETRY_AFTER_SECONDS = 5.0
+_ERROR_DETAIL_CHARS = 300
+# Request-validation bodies can echo the user's messages; never log those.
+_PROMPT_ECHO_STATUSES = frozenset({400, 413, 422})
+
+
+def _backoff_delay(attempt: int) -> float:
+    return 0.8 * (2 ** (attempt - 1))
+
+
+def _retry_after_seconds(resp: httpx.Response) -> float | None:
+    """Parse ``Retry-After`` (delta-seconds or HTTP date); None when absent."""
+    headers = getattr(resp, "headers", None)
+    raw = headers.get("retry-after") if headers is not None else None
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    value = raw.strip()
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            when = parsedate_to_datetime(value)
+        except (TypeError, ValueError):
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=UTC)
+        seconds = (when - datetime.now(UTC)).total_seconds()
+    return max(0.0, seconds) if math.isfinite(seconds) else None
+
+
+def _completion_retry_delay(resp: httpx.Response, attempt: int) -> float | None:
+    """Seconds to wait before retrying this response, or None to stop."""
+    if resp.status_code == 429:
+        retry_after = _retry_after_seconds(resp)
+        if retry_after is not None and retry_after <= _MAX_RETRY_AFTER_SECONDS:
+            return retry_after
+        return None
+    if resp.status_code in _COMPLETION_RETRY_STATUSES:
+        return _backoff_delay(attempt)
+    return None
+
+
+def _error_detail(resp: httpx.Response) -> str:
+    """Return the start of an error body on one line, for logs."""
+    # A 2xx body is model output (it may quote the user); a validation body
+    # may echo the prompt. Only router/toolkit error bodies are logged.
+    if resp.status_code < 400 or resp.status_code in _PROMPT_ECHO_STATUSES:
+        return ""
+    try:
+        body = resp.text
+    except Exception:
+        return ""
+    if not isinstance(body, str):
+        return ""
+    return " ".join(body.split())[:_ERROR_DETAIL_CHARS]
+
+
+@dataclass
+class _CompletionCall:
+    """One ``CompletionClient.complete`` call, logged once when it ends."""
+
+    source: str
+    model: str | None
+    user_id: str | None
+    workspace_id: str | None
+    message_count: int
+    total_chars: int
+    trace_id: str | None = None
+    started: float = 0.0
+    attempt: int = 0
+    response: httpx.Response | None = None
+
+    def __post_init__(self) -> None:
+        """Capture the request's trace ID and start the latency clock."""
+        self.trace_id = get_trace_id()
+        self.started = time.monotonic()
+
+    def _latency_ms(self) -> int:
+        return int((time.monotonic() - self.started) * 1000)
+
+    def log_success(self) -> None:
+        """Log the single outcome line of a completion that answered."""
+        logger.info(
+            "completion_attribution completed source=%s trace_id=%s model=%s "
+            "status_code=%s latency_ms=%s attempt=%s/%s user_id=%s workspace_id=%s",
+            self.source,
+            self.trace_id,
+            self.model or "toolkit-default",
+            getattr(self.response, "status_code", None),
+            self._latency_ms(),
+            self.attempt,
+            _COMPLETION_MAX_ATTEMPTS,
+            self.user_id,
+            self.workspace_id,
+        )
+
+    def log_failure(self, exc: Exception) -> None:
+        """Log the single outcome line of a completion that failed."""
+        resp = self.response
+        logger.warning(
+            "completion_attribution failed source=%s trace_id=%s model=%s "
+            "status_code=%s error=%s latency_ms=%s attempt=%s/%s user_id=%s "
+            "workspace_id=%s detail=%s",
+            self.source,
+            self.trace_id,
+            self.model or "toolkit-default",
+            getattr(resp, "status_code", None),
+            type(exc).__name__,
+            self._latency_ms(),
+            self.attempt,
+            _COMPLETION_MAX_ATTEMPTS,
+            self.user_id,
+            self.workspace_id,
+            _error_detail(resp) if resp is not None else "",
+        )
+
+
+async def _post_completion_with_retry(
+    client: httpx.AsyncClient,
+    body: dict[str, Any],
+    call: _CompletionCall,
+) -> httpx.Response:
+    """POST a completion, retrying transport errors, 401/5xx and short 429s."""
+    max_attempts = _COMPLETION_MAX_ATTEMPTS
+    for attempt in range(1, max_attempts + 1):
+        call.attempt = attempt
+        call.response = None
+        try:
+            resp = await client.post(_COMPLETION_PATH, json=body)
+        except (httpx.TimeoutException, httpx.ConnectError) as exc:
+            if attempt >= max_attempts:
+                raise
+            delay = _backoff_delay(attempt)
+            logger.warning(
+                "completion_attribution retry source=%s attempt=%s/%s "
+                "error=%s delay=%.1fs",
+                call.source,
+                attempt,
+                max_attempts,
+                type(exc).__name__,
+                delay,
+            )
+            await asyncio.sleep(delay)
+            continue
+
+        call.response = resp
+        retry_delay = _completion_retry_delay(resp, attempt)
+        if retry_delay is None or attempt >= max_attempts:
+            return resp
+        logger.warning(
+            "completion_attribution retry source=%s attempt=%s/%s "
+            "status_code=%s delay=%.1fs detail=%s",
+            call.source,
+            attempt,
+            max_attempts,
+            resp.status_code,
+            retry_delay,
+            _error_detail(resp),
+        )
+        await asyncio.sleep(retry_delay)
+    raise RuntimeError("Completion request exhausted retries without a response")
+
+
+def _raise_for_completion_credits(
+    resp: httpx.Response,
+    call: _CompletionCall,
+) -> None:
+    """Map a 402 into the user-coin or upstream-credit error."""
+    error_code = ""
+    try:
+        body_json = resp.json()
+        if isinstance(body_json, dict):
+            error_code = str(body_json.get("error_code") or "")
+    except Exception:
+        error_code = ""
+    logger.warning(
+        "completion_attribution rejected source=%s user_id=%s "
+        "workspace_id=%s status_code=402 error_code=%s",
+        call.source,
+        call.user_id,
+        call.workspace_id,
+        error_code or "unknown",
+    )
+    _raise_for_credits_status(resp)
+
+
+def _completion_reply(resp: httpx.Response, call: _CompletionCall) -> ChatReply:
+    """Turn the final toolkit response into a reply or a typed error."""
+    if resp.status_code == 402:
+        _raise_for_completion_credits(resp, call)
+    if resp.status_code == 429:
+        raise AIRateLimitedError(
+            model=call.model,
+            retry_after=_retry_after_seconds(resp),
+            detail=_error_detail(resp),
+            trace_id=call.trace_id,
+        )
+    try:
+        _raise_for_context_limit(resp)
+    except ContextLimitExceededError:
+        logger.warning(
+            "task.4_1.manual_verify context_limit_exceeded source=%s "
+            "message_count=%s total_chars=%s user_id=%s workspace_id=%s",
+            call.source,
+            call.message_count,
+            call.total_chars,
+            call.user_id,
+            call.workspace_id,
+        )
+        raise
+    resp.raise_for_status()
+    data = resp.json()
+    grace = _ran_on_free_fallback(resp, data)
+    choices = data.get("choices") or []
+    if not choices:
+        return ChatReply("", free_fallback=grace)
+    message = choices[0].get("message") or {}
+    return ChatReply(message.get("content") or "", free_fallback=grace)
 
 
 class CompletionClient:
@@ -516,115 +794,48 @@ class CompletionClient:
         if workspace_id:
             body["workspace_id"] = workspace_id
 
-        logger.info(
-            "completion_attribution started source=%s user_id=%s workspace_id=%s "
-            "message_count=%d",
-            audit_source,
-            user_id,
-            workspace_id,
-            len(messages),
-        )
-        total_chars = sum(len(str(m.get("content") or "")) for m in messages)
-        logger.info(
-            "task.4_1.manual_verify context_sent source=%s message_count=%s "
-            "total_chars=%s user_id=%s workspace_id=%s",
-            audit_source,
-            len(messages),
-            total_chars,
-            user_id,
-            workspace_id,
-        )
-        async with toolkit_client(request_timeout=120.0) as c:
-            # ai-toolkit mounts its OpenAI-compatible router under /openai/v1
-            # (apps/openai_compat/routes.py), not at the bare toolkit base URL.
-            resp: httpx.Response | None = None
-            max_attempts = 3
-            for attempt in range(1, max_attempts + 1):
-                try:
-                    resp = await c.post("/openai/v1/chat/completions", json=body)
-                except (httpx.TimeoutException, httpx.ConnectError) as exc:
-                    if attempt >= max_attempts:
-                        raise
-                    delay = 0.8 * (2 ** (attempt - 1))
-                    logger.warning(
-                        "completion_attribution retry source=%s attempt=%s/%s "
-                        "error=%s delay=%.1fs",
-                        audit_source,
-                        attempt,
-                        max_attempts,
-                        type(exc).__name__,
-                        delay,
-                    )
-                    await asyncio.sleep(delay)
-                    continue
-
-                # 401 often means USSO /apikeys/verify briefly 5xx'd; toolkit
-                # maps that to Unauthorized. Retry a couple times before failing.
-                if resp.status_code in {401, 502, 503, 504} and attempt < max_attempts:
-                    delay = 0.8 * (2 ** (attempt - 1))
-                    logger.warning(
-                        "completion_attribution retry source=%s attempt=%s/%s "
-                        "status_code=%s delay=%.1fs",
-                        audit_source,
-                        attempt,
-                        max_attempts,
-                        resp.status_code,
-                        delay,
-                    )
-                    await asyncio.sleep(delay)
-                    continue
-                break
-
-            assert resp is not None
-            if resp.status_code == 402:
-                error_code = ""
-                try:
-                    body_json = resp.json()
-                    if isinstance(body_json, dict):
-                        error_code = str(body_json.get("error_code") or "")
-                except Exception:
-                    error_code = ""
-                logger.warning(
-                    "completion_attribution rejected source=%s user_id=%s "
-                    "workspace_id=%s status_code=402 error_code=%s",
-                    audit_source,
-                    user_id,
-                    workspace_id,
-                    error_code or "unknown",
-                )
-                _raise_for_credits_status(resp)
-            try:
-                _raise_for_context_limit(resp)
-            except ContextLimitExceededError:
-                logger.warning(
-                    "task.4_1.manual_verify context_limit_exceeded source=%s "
-                    "message_count=%s total_chars=%s user_id=%s workspace_id=%s",
-                    audit_source,
-                    len(messages),
-                    total_chars,
-                    user_id,
-                    workspace_id,
-                )
-                raise
-            resp.raise_for_status()
+        # One trace ID for these log lines, the toolkit request header and the
+        # user's reference code, even outside a request or bot event scope.
+        with trace_scope():
             logger.info(
-                "completion_attribution completed source=%s user_id=%s "
-                "workspace_id=%s status_code=%s",
+                "completion_attribution started source=%s user_id=%s "
+                "workspace_id=%s message_count=%d",
                 audit_source,
                 user_id,
                 workspace_id,
-                resp.status_code,
+                len(messages),
             )
-            data = resp.json()
-            grace = _ran_on_free_fallback(resp, data)
-            choices = data.get("choices") or []
-            if not choices:
-                return ChatReply("", free_fallback=grace)
-            message = choices[0].get("message") or {}
-            return ChatReply(message.get("content") or "", free_fallback=grace)
+            total_chars = sum(len(str(m.get("content") or "")) for m in messages)
+            logger.info(
+                "task.4_1.manual_verify context_sent source=%s message_count=%s "
+                "total_chars=%s user_id=%s workspace_id=%s",
+                audit_source,
+                len(messages),
+                total_chars,
+                user_id,
+                workspace_id,
+            )
+            call = _CompletionCall(
+                source=audit_source,
+                model=model,
+                user_id=user_id,
+                workspace_id=workspace_id,
+                message_count=len(messages),
+                total_chars=total_chars,
+            )
+            try:
+                async with toolkit_client(request_timeout=120.0) as c:
+                    resp = await _post_completion_with_retry(c, body, call)
+                reply = _completion_reply(resp, call)
+            except Exception as exc:
+                call.log_failure(exc)
+                raise
+            call.log_success()
+            return reply
 
 
 __all__ = [
+    "AIRateLimitedError",
     "ChatReply",
     "CompletionClient",
     "ContextLimitExceededError",
@@ -637,5 +848,6 @@ __all__ = [
     "WebpageClient",
     "YoutubeClient",
     "completed_result_or_raise",
+    "failure_kind",
     "toolkit_client",
 ]

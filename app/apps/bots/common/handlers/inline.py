@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 
 from apps.ai.clients import (
+    AIRateLimitedError,
     CompletionClient,
     ContextLimitExceededError,
     InsufficientCreditsError,
@@ -64,6 +65,10 @@ async def handle_inline_query_event(
                 chat_id=0,
                 locale=locale,
             )
+        except AIRateLimitedError as exc:
+            from apps.bots.common.context import busy_reply
+
+            response = busy_reply(exc, locale=locale, source="telegram_inline")
         except ContextLimitExceededError:
             response = text("messages.context_limit_exceeded", locale=locale)
         except Exception:
