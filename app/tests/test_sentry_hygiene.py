@@ -263,6 +263,9 @@ def test_other_request_handler_errors_are_kept(
         (["main.py"], True),
         (["/app/main.py"], True),
         (["/usr/local/bin/uvicorn", "main:app"], True),
+        (["/usr/local/lib/python3.13/site-packages/uvicorn/__main__.py"], True),
+        (["/usr/local/lib/python3.13/site-packages/pytest/__main__.py"], False),
+        (["/app/__main__.py"], False),
         (["-c"], False),
         ([""], False),
         ([], False),
@@ -375,5 +378,10 @@ async def test_sustained_poll_outage_reaches_sentry_once(
     assert errors[0]["logentry"]["message"].startswith(
         "Polling: Bale getUpdates outage for %s"
     )
-    assert errors[0]["logentry"]["params"][:2] == ["mirzabenevis_bot", 3]
+    # Only the bot in the message (one issue per bot), the counts in extra.
+    assert errors[0]["logentry"]["params"] == ["mirzabenevis_bot"]
+    assert errors[0]["extra"]["poll_failures"] == 3
+    assert errors[0]["extra"]["poll_last_error"].startswith(
+        "RequestTimeout: Request timeout"
+    )
     poller._health.clear()

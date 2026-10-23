@@ -122,14 +122,18 @@ def _record_failure(bot: PollingBot, exc: Exception) -> None:
     )
     if sustained and not health.outage_reported:
         health.outage_reported = True
+        # A fixed message, so every outage of a bot is one GlitchTip issue
+        # (it groups by the formatted text); the WARNING just above and the
+        # event's extra data carry the counts and the last error.
         logger.error(
-            "Polling: Bale getUpdates outage for %s: %d consecutive failures "
-            "over %.0fs; updates are delayed until it recovers. Last error %s: %s",
+            "Polling: Bale getUpdates outage for %s; updates are delayed "
+            "until it recovers",
             bot.me,
-            health.failures,
-            down_for,
-            name,
-            exc,
+            extra={
+                "poll_failures": health.failures,
+                "poll_down_seconds": round(down_for),
+                "poll_last_error": f"{name}: {exc}",
+            },
         )
 
 
@@ -187,6 +191,15 @@ async def _handle_update_safely(payload: dict, bot_name: str) -> None:
     with work_scope("bale.update"):
         try:
             await handle_bale_update(payload, bot_name)
+        except asyncio.CancelledError:
+            # Only the shutdown drain cancels updates; log inside the unit so
+            # the lost update can be found by its trace ID.
+            task = asyncio.current_task()
+            logger.warning(
+                "Bale: update cut by shutdown (%s)",
+                task.get_name() if task else "?",
+            )
+            raise
         except Exception:
             logger.exception("Bale: failed to process update")
 
@@ -197,7 +210,12 @@ def _process_updates(bot: PollingBot, updates: list[object]) -> None:
         payload = _update_to_payload(update)
         if not payload:
             continue
-        task = asyncio.create_task(_handle_update_safely(payload, bot_name))
+        # Named, so a shutdown that cuts it logs which update was lost.
+        update_id = getattr(update, "update_id", "?")
+        task = asyncio.create_task(
+            _handle_update_safely(payload, bot_name),
+            name=f"bale-update-{bot_name}-{update_id}",
+        )
         _background_tasks.add(task)
         task.add_done_callback(_background_tasks.discard)
 

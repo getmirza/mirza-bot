@@ -396,7 +396,7 @@ async def test_tracked_loops_are_cancelled_and_stubborn_ones_named(
         try:
             await asyncio.sleep(3600)
         except asyncio.CancelledError:
-            await asyncio.sleep(0.3)  # slow cleanup
+            await asyncio.sleep(background.CANCEL_GRACE_SECONDS + 0.3)  # slow cleanup
 
     task = asyncio.create_task(stubborn(), name="slow-cleanup")
     await asyncio.sleep(0)
@@ -405,3 +405,25 @@ async def test_tracked_loops_are_cancelled_and_stubborn_ones_named(
     assert "slow-cleanup" in caplog.text
     await task
     assert await background.drain_tasks([task], within=0.1, label="x") == set()
+
+
+async def test_cancel_with_no_budget_left_is_not_reported_as_stuck(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """stop_runtime passes ``within=0`` once the bot shutdown used the budget."""
+    monkeypatch.setattr(logging.getLogger(background.__name__), "disabled", False)
+
+    async def loop_with_cleanup() -> None:
+        try:
+            await asyncio.sleep(3600)
+        finally:
+            await asyncio.sleep(0.01)  # e.g. closing a client
+
+    task = background.track(
+        asyncio.create_task(loop_with_cleanup(), name="ai-task-poller")
+    )
+    await asyncio.sleep(0)
+    with caplog.at_level(logging.WARNING, logger=background.__name__):
+        assert await background.stop_tracked(0.0) == set()
+    assert task.cancelled()
+    assert "still running" not in caplog.text

@@ -285,3 +285,40 @@ async def test_bale_poll_updates_get_their_own_trace() -> None:
         await poller._handle_update_safely({"message": {}}, "b")
     assert len(set(seen)) == 2
     assert poll_trace not in seen
+
+
+async def test_an_update_cut_by_shutdown_is_named_and_logged_in_its_trace(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apps.bots.runtime import poller
+    from utils import background
+
+    started = asyncio.Event()
+    seen: dict[str, str | None] = {}
+
+    async def slow(payload: dict, bot_name: str) -> None:
+        seen["trace"] = get_trace_id()
+        started.set()
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(poller, "_background_tasks", set())
+    monkeypatch.setattr(logging.getLogger(poller.__name__), "disabled", False)
+    bot = SimpleNamespace(me="mirzabenevis_bot")
+    update = SimpleNamespace(update_id=4242, message=SimpleNamespace(message_id=1))
+    with (
+        patch("apps.bots.bale.handler.handle_bale_update", slow),
+        caplog.at_level(logging.WARNING, logger=poller.__name__),
+    ):
+        poller._process_updates(bot, [update])
+        (task,) = poller._background_tasks
+        await started.wait()
+        cut = await background.drain_tasks({task}, within=0.0, label="updates")
+
+    assert cut == {task}
+    assert task.get_name() == "bale-update-mirzabenevis_bot-4242"
+    (record,) = [
+        r for r in caplog.records if r.getMessage().startswith("Bale: update cut")
+    ]
+    assert "bale-update-mirzabenevis_bot-4242" in record.getMessage()
+    assert seen["trace"] is not None
+    assert record.trace_id == seen["trace"]

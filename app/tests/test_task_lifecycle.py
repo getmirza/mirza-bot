@@ -355,7 +355,10 @@ async def test_exposition_is_bounded_and_free_of_ids_and_content(
     # Delivery is its own unit of work, so the stored task trace is adopted over
     # an ingress ID and that link is logged on purpose (as for every production
     # webhook). Every other line must stay free of IDs and content.
-    logged = "\n".join(r.getMessage() for r in caplog.records if r.name != "utils.tracing")
+    adopted = ("utils.tracing", "trace adopted: ingress=%s task=%s")
+    logged = "\n".join(
+        r.getMessage() for r in caplog.records if (r.name, r.msg) != adopted
+    )
     for forbidden in ("secret-task-uid", SECRET_TEXT, "0192f3a4", "user-4242", "evil.example", "chat-1"):
         assert forbidden not in body
         assert forbidden not in logged

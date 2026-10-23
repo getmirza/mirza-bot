@@ -22,6 +22,13 @@ async def _handle_webhook_update(payload: dict, bot_name: str) -> None:
     with work_scope("bale.webhook", inherit=True):
         try:
             await handle_bale_update(payload, bot_name)
+        except asyncio.CancelledError:
+            task = asyncio.current_task()
+            logger.warning(
+                "Bale: webhook update cut by shutdown (%s)",
+                task.get_name() if task else "?",
+            )
+            raise
         except Exception:
             logger.exception("Bale: failed to process webhook update")
 
@@ -30,7 +37,11 @@ async def _handle_webhook_update(payload: dict, bot_name: str) -> None:
 async def bale_webhook(bot_name: str, request: Request) -> dict[str, str]:
     """Receive Bale webhook updates and dispatch to shared handlers."""
     payload = await request.json()
-    task = asyncio.create_task(_handle_webhook_update(payload, bot_name))
+    update_id = payload.get("update_id", "?") if isinstance(payload, dict) else "?"
+    task = asyncio.create_task(
+        _handle_webhook_update(payload, bot_name),
+        name=f"bale-webhook-{bot_name}-{update_id}",
+    )
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
     return {"status": "ok"}

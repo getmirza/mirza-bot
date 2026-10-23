@@ -16,6 +16,10 @@ from collections.abc import Iterable
 logger = logging.getLogger(__name__)
 
 _tracked: set[asyncio.Task] = set()
+# A cancelled task still needs a few loop turns (its cleanup awaits) to end.
+# With the shutdown budget used up, a zero wait would report every loop as
+# stuck, so a cancel always gets at least this long.
+CANCEL_GRACE_SECONDS = 0.5
 
 
 def track(task: asyncio.Task) -> asyncio.Task:
@@ -37,19 +41,24 @@ def _names(tasks: Iterable[asyncio.Task]) -> str:
 async def cancel_tasks(
     tasks: Iterable[asyncio.Task], *, within: float, label: str
 ) -> set[asyncio.Task]:
-    """Cancel ``tasks``, wait up to ``within`` seconds; return those still running."""
+    """
+    Cancel ``tasks``, wait up to ``within`` seconds; return those still running.
+
+    The wait is never shorter than ``CANCEL_GRACE_SECONDS``.
+    """
     pending = {task for task in tasks if not task.done()}
     if not pending:
         return set()
     for task in pending:
         task.cancel()
-    _, still = await asyncio.wait(pending, timeout=max(within, 0.0))
+    wait = max(within, CANCEL_GRACE_SECONDS)
+    _, still = await asyncio.wait(pending, timeout=wait)
     if still:
         logger.warning(
             "Shutdown: %d %s still running after %.1fs: %s",
             len(still),
             label,
-            within,
+            wait,
             _names(still),
         )
     return still

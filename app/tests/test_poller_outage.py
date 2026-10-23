@@ -36,6 +36,14 @@ def _records(caplog: pytest.LogCaptureFixture, level: int) -> list[str]:
     ]
 
 
+def _outage_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [
+        r
+        for r in caplog.records
+        if r.name == poller.__name__ and r.levelno == logging.ERROR
+    ]
+
+
 def _bot(**kwargs: object) -> SimpleNamespace:
     return SimpleNamespace(me="mirzabenevis_bot", last_update_id=None, **kwargs)
 
@@ -54,11 +62,13 @@ async def test_outage_is_reported_once_and_recovery_is_logged(
     for _ in range(2):
         assert await poller._fetch_updates(bot) is None
     errors = _records(poller_logs, logging.ERROR)
-    assert len(errors) == 1
-    assert errors[0].startswith(
-        "Polling: Bale getUpdates outage for mirzabenevis_bot: 3 consecutive failures"
-    )
-    assert "ClientConnectorError: dns timeout" in errors[0]
+    assert errors == [
+        "Polling: Bale getUpdates outage for mirzabenevis_bot; "
+        "updates are delayed until it recovers"
+    ]
+    (outage,) = _outage_records(poller_logs)
+    assert outage.poll_failures == 3
+    assert outage.poll_last_error == "ClientConnectorError: dns timeout"
     warnings = _records(poller_logs, logging.WARNING)
     assert len(warnings) == 4
     assert "(4 in a row" in warnings[-1]
@@ -88,8 +98,8 @@ async def test_outage_is_reported_after_the_time_threshold(
     assert _records(poller_logs, logging.ERROR) == []
     poller._health["mirzabenevis_bot"].first_failure_at -= 130  # down since 130s
     await poller._fetch_updates(bot)
-    (error,) = _records(poller_logs, logging.ERROR)
-    assert "2 consecutive failures over 130s" in error
+    (outage,) = _outage_records(poller_logs)
+    assert (outage.poll_failures, outage.poll_down_seconds) == (2, 130)
 
     bot.get_updates = AsyncMock(return_value=[SimpleNamespace(update_id=1)])
     assert await poller._fetch_updates(bot)

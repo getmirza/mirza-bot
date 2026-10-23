@@ -30,7 +30,8 @@ from utils.work_scope import APP_TRACE_TAG
 _HTTP_402 = 402
 _URL_PATTERN = re.compile(r"https?://[^\s'\"<>]+")
 
-# ``python main.py`` (Dockerfile CMD) or a uvicorn/gunicorn/fastapi CLI.
+# ``python main.py`` (Dockerfile CMD) or a uvicorn/gunicorn/fastapi CLI
+# (also run as ``python -m <cli>``).
 SERVER_ENTRYPOINTS = frozenset({"main.py", "uvicorn", "gunicorn", "fastapi"})
 
 
@@ -42,7 +43,10 @@ def is_server_process(argv: Sequence[str] | None = None) -> bool:
     args = sys.argv if argv is None else argv
     if not args or not args[0]:
         return False  # interactive interpreter
-    return Path(args[0]).name in SERVER_ENTRYPOINTS
+    entry = Path(args[0])
+    if entry.name == "__main__.py":  # ``python -m uvicorn main:app``
+        return entry.parent.name in SERVER_ENTRYPOINTS
+    return entry.name in SERVER_ENTRYPOINTS
 
 
 def sentry_dsn_for_process(
