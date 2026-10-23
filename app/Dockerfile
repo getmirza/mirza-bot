@@ -31,6 +31,9 @@ RUN addgroup --system --gid 1000 user \
     && chown -R user:user /app/logs
 
 USER user
+# Commit of the code, added to the Sentry release (optional build arg).
+ARG GIT_SHA=""
+ENV GIT_SHA=${GIT_SHA}
 # Copy application code
 COPY --chown=user:user . .
 

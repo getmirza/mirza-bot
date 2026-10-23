@@ -21,6 +21,8 @@ from apps.bots.common.feedback import is_feedback_text
 from apps.bots.common.menu import MENU_ACTIONS
 from apps.bots.common.models import MessageLog
 from server.config import Settings
+from utils import background
+from utils.work_scope import work_scope
 
 logger = logging.getLogger(__name__)
 
@@ -714,17 +716,18 @@ async def run_needs_assurance_loop() -> None:
     # a full interval — but wait a bit for renderers to register.
     await asyncio.sleep(45)
     while True:
-        try:
-            await run_needs_digest_once()
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("needs assurance tick failed")
+        with work_scope("job.needs_digest"):
+            try:
+                await run_needs_digest_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("needs assurance tick failed")
         await asyncio.sleep(interval)
 
 
 def start_needs_assurance() -> asyncio.Task[None]:
     """Start the periodic user-needs digest as a tracked background task."""
-    return asyncio.create_task(
-        run_needs_assurance_loop(), name="user-needs-assurance"
+    return background.track(
+        asyncio.create_task(run_needs_assurance_loop(), name="user-needs-assurance")
     )

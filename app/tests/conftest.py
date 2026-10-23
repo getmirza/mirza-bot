@@ -108,3 +108,38 @@ async def authenticated_client(
         headers={"x-api-key": os.getenv("API_KEY") or ""},
     ) as ac:
         yield ac
+
+
+@pytest.fixture
+def sentry_events() -> Generator[list[dict]]:
+    """
+    Run with a real Sentry client and the bot's hooks; record events, no network.
+
+    Events are serialised payloads exactly as they would leave the process.
+    """
+    import sentry_sdk
+    from sentry_sdk.transport import Transport
+
+    from utils import sentry_filters
+
+    events: list[dict] = []
+
+    class _Capture(Transport):
+        def capture_envelope(self, envelope: object) -> None:
+            event = envelope.get_event()  # type: ignore[attr-defined]
+            if event is not None:
+                events.append(event)
+
+    sentry_sdk.init(
+        dsn="https://public@sentry.invalid/1",
+        transport=_Capture(),
+        release="test",
+        before_send=sentry_filters.before_send,
+        before_send_transaction=sentry_filters.before_send_transaction,
+        before_breadcrumb=sentry_filters.before_breadcrumb,
+    )
+    try:
+        yield events
+    finally:
+        sentry_sdk.get_global_scope().set_client(None)
+        sentry_sdk.get_isolation_scope().clear_breadcrumbs()

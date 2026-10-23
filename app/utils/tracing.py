@@ -34,7 +34,7 @@ import re
 import secrets
 import time
 import uuid
-from collections.abc import Callable, Iterator, MutableMapping
+from collections.abc import Callable, Generator, Iterator, MutableMapping
 from contextvars import ContextVar, Token
 from typing import Any
 
@@ -134,6 +134,22 @@ def trace_scope(stored: object = None) -> Iterator[str]:
     token = _current.set(trace_id)
     try:
         yield trace_id
+    finally:
+        _current.reset(token)
+
+
+@contextlib.contextmanager
+def detached_trace() -> Generator[None]:
+    """
+    Run a block with no active trace ID.
+
+    For long-lived machinery that a request merely happens to start (client
+    sessions and their reconnect tasks): tasks it creates must not keep that
+    request's ID for the rest of the process lifetime.
+    """
+    token = _current.set(None)
+    try:
+        yield
     finally:
         _current.reset(token)
 

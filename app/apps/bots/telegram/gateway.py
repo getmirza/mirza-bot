@@ -35,9 +35,36 @@ from apps.bots.telegram.normalizer import (
     normalize_kurigram_message,
 )
 from apps.bots.telegram.renderer import KurigramEventRenderer
+from utils.work_scope import detach, work_scope
 
 logger = logging.getLogger(__name__)
 KURIGRAM_STARTUP_TIMEOUT_SECONDS: Final[float] = 60.0
+
+
+def callback_action(data: object) -> str:
+    """
+    Return the action of callback data (``action:summarize``), not its arguments.
+
+    Delegates to :func:`callback_action_name`, which also drops a segment
+    that is an id or token (``buy:<uid>`` gives ``buy``).
+    """
+    return callback_action_name(data)
+
+
+def detach_pyrogram_sessions() -> None:
+    """
+    Start every pyrogram session outside the current unit of work (idempotent).
+
+    A media session is started lazily by the first download inside a handler.
+    Its receive, ping and reconnect tasks copy that context, so they logged
+    under one user's trace ID (and Sentry scope) for hours.
+    """
+    from pyrogram.session import Session
+
+    Session.start = detach(Session.start)  # type: ignore[method-assign]
+
+
+detach_pyrogram_sessions()
 
 MessageHandlerFn = Callable[[MessageEvent, Client], Awaitable[None]]
 CallbackHandlerFn = Callable[[CallbackEvent, Client], Awaitable[None]]
@@ -146,8 +173,28 @@ class KurigramGateway:
         ) == str(self._bot_user_id)
 
     async def _dispatch_message(self, _client: Client, message: Message) -> None:
-        if not self._message_handler:
+        handler = self._message_handler
+        if not handler:
             return
+        # One update = one unit of work (trace ID + Sentry scope). The handler
+        # worker task lives as long as the client, so it must never lend its
+        # context to an update. A failure is recorded here, inside the scope;
+        # pyrogram would log it after the scope with no trace ID.
+        with work_scope("telegram.message"):
+            try:
+                await self._handle_message(message, handler)
+            except Exception:
+                logger.exception(
+                    "Kurigram message handler failed bot=%s chat_id=%s "
+                    "message_id=%s",
+                    self.bot_name,
+                    message.chat.id if message.chat else None,
+                    message.id,
+                )
+
+    async def _handle_message(
+        self, message: Message, handler: MessageHandlerFn
+    ) -> None:
         # Kurigram/Pyrogram can deliver the bot's own send_message back into
         # MessageHandler (outgoing=True). Treating that as inbound used to
         # re-run /start and other user flows after every proactive reply.
@@ -185,33 +232,60 @@ class KurigramGateway:
         client = self._client
         if client is None:
             return
-        await self._message_handler(event, client)
+        await handler(event, client)
 
     async def _dispatch_callback(
         self, _client: Client, callback_query: CallbackQuery
     ) -> None:
-        if not self._callback_handler:
+        handler = self._callback_handler
+        if not handler:
             return
-        logger.info(
-            "Kurigram callback received bot=%s chat_id=%s message_id=%s action=%s",
-            self.bot_name,
-            callback_query.message.chat.id
-            if callback_query.message and callback_query.message.chat
-            else None,
-            callback_query.message.id if callback_query.message else None,
-            callback_action_name(getattr(callback_query, "data", None)),
-        )
-        event = normalize_kurigram_callback(callback_query, self.bot_name)
-        client = self._client
-        if client is None:
-            return
-        await self._callback_handler(event, client)
+        message = callback_query.message
+        chat_id = message.chat.id if message and message.chat else None
+        message_id = message.id if message else None
+        action = callback_action(getattr(callback_query, "data", None))
+        with work_scope("telegram.callback"):
+            logger.info(
+                "Kurigram callback received bot=%s chat_id=%s message_id=%s "
+                "action=%s",
+                self.bot_name,
+                chat_id,
+                message_id,
+                action,
+            )
+            try:
+                event = normalize_kurigram_callback(callback_query, self.bot_name)
+                client = self._client
+                if client is None:
+                    return
+                await handler(event, client)
+            except Exception:
+                logger.exception(
+                    "Kurigram callback handler failed bot=%s chat_id=%s "
+                    "message_id=%s action=%s",
+                    self.bot_name,
+                    chat_id,
+                    message_id,
+                    action,
+                )
 
     async def _dispatch_inline_query(
         self, _client: Client, inline_query: InlineQuery
     ) -> None:
-        if not self._inline_query_handler:
+        handler = self._inline_query_handler
+        if not handler:
             return
+        with work_scope("telegram.inline_query"):
+            try:
+                await self._handle_inline_query(inline_query, handler)
+            except Exception:
+                logger.exception(
+                    "Kurigram inline query handler failed bot=%s", self.bot_name
+                )
+
+    async def _handle_inline_query(
+        self, inline_query: InlineQuery, handler: InlineQueryHandlerFn
+    ) -> None:
         query = InlineQueryEvent(
             platform="telegram",
             query_id=str(inline_query.id),
@@ -228,7 +302,7 @@ class KurigramGateway:
         client = self._client
         if client is None:
             return
-        await self._inline_query_handler(query, client)
+        await handler(query, client)
 
     def _register_handlers(self, client: Client) -> None:
         # incoming only: bot sends must not re-enter the user message pipeline.
@@ -303,8 +377,9 @@ class KurigramGateway:
         if self._stop_event is None:
             msg = "Kurigram gateway stop event is not initialized"
             raise RuntimeError(msg)
+        # stop() sets the event and disconnects the client itself; stopping it
+        # here too raced with it ("Client is already terminated").
         await self._stop_event.wait()
-        await client.stop()
 
     def _normalize_message(self, message: Message) -> MessageEvent:
         """Normalize a Kurigram Message into MessageEvent."""
@@ -320,8 +395,15 @@ class KurigramGateway:
         if self._stop_event is not None:
             self._stop_event.set()
         if self._client is not None:
-            with suppress(Exception):
+            try:
                 await self._client.stop()
+            except Exception as exc:
+                logger.warning(
+                    "Kurigram client for %s did not stop cleanly: %s: %s",
+                    self.bot_name,
+                    type(exc).__name__,
+                    exc,
+                )
 
 
 async def download_with_kurigram(

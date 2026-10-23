@@ -32,6 +32,7 @@ from apps.bots.telegram.gateway import (
     KurigramGateway,
 )
 from server.config import Settings
+from utils import background
 from utils.i18n import text
 
 logger = logging.getLogger(__name__)
@@ -66,9 +67,12 @@ class BotHandler(metaclass=singleton.Singleton):
     is_setup = False
     _runtime_tasks: ClassVar[list[asyncio.Task]] = []
     _blog_task_started: ClassVar[bool] = False
+    _stopping: ClassVar[bool] = False
+    _gateways: ClassVar[dict[str, KurigramGateway]] = {}
 
     async def setup(self) -> None:
         """Initialize Telegram (Kurigram) and Bale (telebot) adapters."""
+        BotHandler._stopping = False
         if self.is_setup:
             return
 
@@ -196,11 +200,15 @@ class BotHandler(metaclass=singleton.Singleton):
         """
         failure_times: list[float] = []
         session_lock_failures = 0
-        while True:
+        while not BotHandler._stopping:
             gateway = self._build_telegram_gateway(bot_name, token)
+            BotHandler._gateways[bot_name] = gateway
             try:
                 await gateway.start()
                 session_lock_failures = 0
+                if BotHandler._stopping:
+                    logging.info("Kurigram gateway for %s stopped", bot_name)
+                    return
                 logging.error(
                     "Kurigram gateway for %s ended without an exception", bot_name
                 )
@@ -293,7 +301,58 @@ class BotHandler(metaclass=singleton.Singleton):
         except Exception:
             logging.exception("Runtime task failed: %s", task.get_name())
         else:
+            if BotHandler._stopping:
+                logging.info("Runtime task stopped: %s", task.get_name())
+                return
             logging.error("Runtime task ended unexpectedly: %s", task.get_name())
+
+    async def shutdown(self, budget: float) -> None:
+        """
+        Stop the bot runtime within ``budget`` seconds (lifespan shutdown).
+
+        Intake stops first (Telegram clients, Bale long-poll, blog loop), then
+        in-flight Bale updates get the rest of the budget to finish; whatever
+        is still running is cancelled and logged by name. Messenger clients
+        are closed later by ``close_clients``, after the job loops stopped.
+        """
+        from apps.bots.bale import routes as bale_routes
+        from apps.bots.runtime import poller
+
+        logging.info("Shutdown: stopping bot runtime (budget %.1fs)", budget)
+        BotHandler._stopping = True
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max(budget, 0.0)
+        gateways = list(BotHandler._gateways.values())
+        if gateways:
+            # Client.stop() waits for the handlers pyrogram is running.
+            stops = asyncio.gather(
+                *(gateway.stop() for gateway in gateways), return_exceptions=True
+            )
+            try:
+                await asyncio.wait_for(stops, max(deadline - loop.time(), 0.0))
+            except TimeoutError:
+                logging.warning(
+                    "Shutdown: Kurigram gateways did not stop within %.1fs", budget
+                )
+        await background.cancel_tasks(
+            self._runtime_tasks,
+            within=max(deadline - loop.time(), 0.0),
+            label="bot runtime tasks",
+        )
+        await background.drain_tasks(
+            poller._background_tasks | bale_routes._background_tasks,
+            within=max(deadline - loop.time(), 0.0),
+            label="in-flight Bale updates",
+        )
+
+    async def close_clients(self) -> None:
+        """Close messenger HTTP sessions (telebot keeps one aiohttp session)."""
+        from apps.bots.bale.bot import close_http_sessions
+
+        try:
+            await close_http_sessions()
+        except Exception:
+            logging.exception("Shutdown: failed to close Bale HTTP sessions")
 
     async def _notify_admin_started(
         self,
