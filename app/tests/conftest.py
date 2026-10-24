@@ -77,12 +77,25 @@ async def isolated_delivery_state(db: None) -> AsyncGenerator[None]:
         BaleInboxUpdate,
         FeedbackCase,
         TaskDelivery,
+        TelegramInboxUpdate,
     )
 
-    for model in (ActionRequest, BaleInboxUpdate, FeedbackCase, TaskDelivery):
+    for model in (
+        ActionRequest,
+        BaleInboxUpdate,
+        FeedbackCase,
+        TaskDelivery,
+        TelegramInboxUpdate,
+    ):
         await model.delete_all()
     yield
-    for model in (ActionRequest, BaleInboxUpdate, FeedbackCase, TaskDelivery):
+    for model in (
+        ActionRequest,
+        BaleInboxUpdate,
+        FeedbackCase,
+        TaskDelivery,
+        TelegramInboxUpdate,
+    ):
         await model.delete_all()
 
 

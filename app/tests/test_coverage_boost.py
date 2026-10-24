@@ -1647,7 +1647,7 @@ class TestTelethonGatewayCoverage:
         msg_handler.assert_awaited()
 
         contact_message = SimpleNamespace(
-            id=10,
+            id=11,  # its own message: a reused id is a replay (deduped)
             text=None,
             from_user=sender,
             chat=SimpleNamespace(id=1),

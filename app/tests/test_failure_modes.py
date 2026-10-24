@@ -98,7 +98,7 @@ async def test_poller_advances_offset_immediately_after_fetch() -> None:
     assert stored is not None
     assert stored["state"] == "processing"  # claimed, handed to dispatch
     (claims,) = dispatch.call_args.args
-    assert [c.update_id for c in claims] == [7]
+    assert [c.ident["update_id"] for c in claims] == [7]
 
 
 @pytest.mark.asyncio

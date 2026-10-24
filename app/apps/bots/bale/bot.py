@@ -56,7 +56,7 @@ async def _before_send() -> None:
     an update cut later is not re-run into a second reply. Typing actions and
     callback answers are not user-visible messages and do not count.
     """
-    from apps.bots.runtime.bale_inbox import note_side_effect
+    from apps.bots.runtime.inbox import note_side_effect
 
     await note_side_effect("reply")
 

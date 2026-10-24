@@ -9,7 +9,7 @@ import logging
 import time
 from typing import Protocol, cast
 
-from apps.bots.runtime import bale_inbox
+from apps.bots.runtime import bale_inbox, inbox
 from server.config import Settings
 from utils.sentry_filters import long_poll_scope
 from utils.work_scope import work_scope
@@ -207,7 +207,7 @@ async def _handle_logged(payload: dict, bot_name: str) -> None:
 
 
 async def _handle_update_safely(
-    payload: dict, bot_name: str, claim: bale_inbox.Claim | None = None
+    payload: dict, bot_name: str, claim: inbox.Claim | None = None
 ) -> None:
     """
     Handle one update as its own unit of work (one trace ID per update).
@@ -218,7 +218,7 @@ async def _handle_update_safely(
     """
     with work_scope("bale.update"):
         if claim is not None:
-            await bale_inbox.run(claim, _handle_logged)
+            await inbox.run(claim, lambda p: _handle_logged(p, bot_name))
             return
         with contextlib.suppress(Exception):
             await _handle_logged(payload, bot_name)
@@ -234,13 +234,13 @@ def _inbox_items(updates: list[object]) -> list[tuple[int, dict]]:
     return items
 
 
-def _dispatch(claims: list[bale_inbox.Claim]) -> None:
+def _dispatch(claims: list[inbox.Claim]) -> None:
     """Process claimed updates as background tasks (never block the poll)."""
     for claim in claims:
         # Named, so a shutdown that cuts it logs which update was cut.
         task = asyncio.create_task(
-            _handle_update_safely(claim.payload, claim.bot_name, claim),
-            name=f"bale-update-{claim.bot_name}-{claim.update_id}",
+            _handle_update_safely(claim.payload, claim.ident["bot_name"], claim),
+            name=f"bale-update-{claim.label}",
         )
         _background_tasks.add(task)
         task.add_done_callback(_background_tasks.discard)

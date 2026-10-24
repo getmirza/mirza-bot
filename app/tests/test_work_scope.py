@@ -303,11 +303,11 @@ async def test_an_update_cut_by_shutdown_is_named_and_logged_in_its_trace(
 
     monkeypatch.setattr(poller, "_background_tasks", set())
     monkeypatch.setattr(logging.getLogger(poller.__name__), "disabled", False)
-    from apps.bots.runtime import bale_inbox
+    from apps.bots.runtime import bale_inbox, inbox
 
-    claim = bale_inbox.Claim(
-        bot_name="mirzabenevis_bot",
-        update_id=4242,
+    claim = inbox.Claim(
+        store=bale_inbox.STORE,
+        ident=bale_inbox.ident("mirzabenevis_bot", 4242),
         token="t",
         payload={"message": {"message_id": 1}},
         attempts=1,

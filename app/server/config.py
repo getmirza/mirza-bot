@@ -145,6 +145,11 @@ class Settings(config.Settings):
     # Telegram uses Kurigram (Pyrogram fork). Bale uses telebot + getUpdates polling.
     telegram_api_id: int = int(os.getenv("TELEGRAM_API_ID", "0"))
     telegram_api_hash: str | None = os.getenv("TELEGRAM_API_HASH")
+    # Updates missed while the bot was down are caught up on start; messages
+    # older than this are skipped (logged) instead of answered hours late.
+    telegram_catchup_max_age_hours: float = float(
+        os.getenv("TELEGRAM_CATCHUP_MAX_AGE_HOURS", "6")
+    )
 
     # Sleep between Bale getUpdates cycles (each cycle uses long-poll timeout=10s).
     polling_interval_seconds: float = float(os.getenv("POLLING_INTERVAL_SECONDS", "2"))

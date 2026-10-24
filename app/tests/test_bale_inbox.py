@@ -24,8 +24,9 @@ from utils import background
 
 try:
     from apps.bots.runtime import bale_inbox
+    from apps.bots.runtime import inbox as core
 except ImportError:  # pre-inbox code: let the scenarios fail on behaviour
-    bale_inbox = None  # type: ignore[assignment]
+    bale_inbox = core = None  # type: ignore[assignment]
 
 BOT = "mirza_test_bale_bot"
 
@@ -66,7 +67,7 @@ def make_update(update_id: int, text: str = "hi") -> SimpleNamespace:
 def restart(queue: list[object]) -> FakeBale:
     """Simulate a new process: fresh offset, nothing running."""
     if bale_inbox is not None:
-        bale_inbox._running.clear()
+        core._running.clear()
     return FakeBale(queue)
 
 
@@ -89,19 +90,29 @@ async def row(update_id: int) -> dict | None:
     })
 
 
+def make_claim(update_id: int) -> object:
+    return core.Claim(
+        store=bale_inbox.STORE,
+        ident=bale_inbox.ident(BOT, update_id),
+        token="t",
+        payload={},
+        attempts=1,
+    )
+
+
 @pytest.fixture(autouse=True)
 def fresh_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(poller, "_background_tasks", set())
     if bale_inbox is not None:
-        monkeypatch.setattr(bale_inbox, "_running", set())
-        monkeypatch.setattr(bale_inbox, "RETRY_DELAYS", (0.0, 0.0, 0.0))
+        monkeypatch.setattr(core, "_running", set())
+        monkeypatch.setattr(core, "RETRY_DELAYS", (0.0, 0.0, 0.0))
 
 
 @pytest.fixture
 def expire_leases(monkeypatch: pytest.MonkeyPatch) -> None:
     """Leases taken from now on are already over (a crashed owner's lease)."""
     if bale_inbox is not None:
-        monkeypatch.setattr(bale_inbox, "LEASE_SECONDS", -1.0)
+        monkeypatch.setattr(core, "LEASE_SECONDS", -1.0)
 
 
 class Recorder:
@@ -177,9 +188,7 @@ async def test_refetched_update_is_handled_once() -> None:
 async def test_failing_update_is_retried_then_failed_with_reason(
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(
-        logging.getLogger("apps.bots.runtime.bale_inbox"), "disabled", False
-    )
+    monkeypatch.setattr(logging.getLogger("apps.bots.runtime.inbox"), "disabled", False)
     queue: list[object] = [make_update(9)]
     handler = Recorder()
     handler.fail_with = RuntimeError("toolkit down")
@@ -248,9 +257,7 @@ async def test_shutdown_mid_processing_is_resumed_after_restart() -> None:
 async def test_update_cut_after_its_reply_is_reported_not_replayed(
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(
-        logging.getLogger("apps.bots.runtime.bale_inbox"), "disabled", False
-    )
+    monkeypatch.setattr(logging.getLogger("apps.bots.runtime.inbox"), "disabled", False)
     queue: list[object] = [make_update(12)]
     handler = Recorder()
     handler.reply_first = True
@@ -337,7 +344,7 @@ async def test_running_update_keeps_its_lease_and_is_not_reclaimed(
 ) -> None:
     await bale_inbox.accept(BOT, [(20, {"message": {"message_id": 20}})])
     (claim,) = await bale_inbox.claim_ready(BOT)
-    bale_inbox._running.add(claim.key)
+    core._running.add(claim.key)
     assert await bale_inbox.claim_ready(BOT) == []
     stored = await row(20)
     assert stored is not None
@@ -345,66 +352,58 @@ async def test_running_update_keeps_its_lease_and_is_not_reclaimed(
 
 
 async def test_side_effect_mark_is_a_noop_outside_an_update() -> None:
-    await bale_inbox.note_side_effect("reply")  # Telegram, task delivery, ...
+    await core.note_side_effect("reply")  # Telegram, task delivery, ...
     assert await bale_inbox.collection().count_documents({}) == 0
 
 
 async def test_side_effect_store_error_blocks_the_send() -> None:
-    claim = bale_inbox.Claim(
-        bot_name=BOT, update_id=21, token="t", payload={}, attempts=1
-    )
-    token = bale_inbox._active.set(claim)
+    claim = make_claim(21)
+    token = core._active.set(claim)
     try:
         with (
             patch.object(
-                bale_inbox,
+                core.Store,
                 "collection",
                 return_value=MagicMock(update_one=AsyncMock(side_effect=OSError())),
             ),
             pytest.raises(OSError),
         ):
-            await bale_inbox.note_side_effect("reply")
+            await core.note_side_effect("reply")
     finally:
-        bale_inbox._active.reset(token)
+        core._active.reset(token)
     assert claim.side_effect is None
 
 
 async def test_lease_renewal_extends_and_survives_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(bale_inbox, "RENEW_SECONDS", 0.0)
+    monkeypatch.setattr(core, "RENEW_SECONDS", 0.0)
     update_one = AsyncMock(
         side_effect=[OSError("blip"), None, asyncio.CancelledError()]
     )
-    claim = bale_inbox.Claim(
-        bot_name=BOT, update_id=22, token="t", payload={}, attempts=1
-    )
+    claim = make_claim(22)
     with (
         patch.object(
-            bale_inbox, "collection", return_value=MagicMock(update_one=update_one)
+            core.Store, "collection", return_value=MagicMock(update_one=update_one)
         ),
         pytest.raises(asyncio.CancelledError),
     ):
-        await bale_inbox._renew(claim)
+        await core._renew(claim)
     assert update_one.await_count == 3
 
 
 async def test_unrecorded_outcome_is_logged_and_left_to_recovery(
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(
-        logging.getLogger("apps.bots.runtime.bale_inbox"), "disabled", False
-    )
-    claim = bale_inbox.Claim(
-        bot_name=BOT, update_id=23, token="t", payload={}, attempts=1
-    )
+    monkeypatch.setattr(logging.getLogger("apps.bots.runtime.inbox"), "disabled", False)
+    claim = make_claim(23)
     with (
-        patch.object(bale_inbox, "_done", AsyncMock(side_effect=OSError("mongo"))),
+        patch.object(core, "_done", AsyncMock(side_effect=OSError("mongo"))),
         caplog.at_level(logging.ERROR),
     ):
-        await bale_inbox.run(claim, AsyncMock())
-    assert "could not record the outcome of update 23" in caplog.text
-    assert claim.key not in bale_inbox._running
+        await core.run(claim, AsyncMock())
+    assert "could not record the outcome of bale update" in caplog.text
+    assert claim.key not in core._running
 
 
 async def test_metrics_report_backlog_age_and_last_poll() -> None:
@@ -418,14 +417,15 @@ async def test_metrics_report_backlog_age_and_last_poll() -> None:
     await bale_inbox.refresh_metrics(now=1600.0)
     bale_inbox.note_poll_success(now=1234.0)
     text = REGISTRY.render()
-    assert 'mirza_bot_bale_inbox_updates{state="processing"} 2' in text
-    assert 'mirza_bot_bale_inbox_updates{state="received"} 0' in text
-    assert "mirza_bot_bale_inbox_oldest_unprocessed_age_seconds 600" in text
+    assert 'mirza_bot_inbox_updates{platform="bale",state="processing"} 2' in text
+    assert 'mirza_bot_inbox_updates{platform="bale",state="received"} 0' in text
+    assert 'mirza_bot_inbox_oldest_unprocessed_age_seconds{platform="bale"} 600' in text
     assert "mirza_bot_bale_last_poll_success_timestamp_seconds 1234" in text
 
     await bale_inbox.collection().delete_many({})
     await bale_inbox.refresh_metrics(now=1600.0)
-    assert "mirza_bot_bale_inbox_oldest_unprocessed_age_seconds 0" in REGISTRY.render()
+    zero = 'mirza_bot_inbox_oldest_unprocessed_age_seconds{platform="bale"} 0'
+    assert zero in REGISTRY.render()
 
 
 async def test_poll_success_is_recorded_only_after_storing() -> None:
