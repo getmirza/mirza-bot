@@ -312,7 +312,10 @@ class BotHandler(metaclass=singleton.Singleton):
 
         Intake stops first (Telegram clients, Bale long-poll, blog loop), then
         in-flight Bale updates get the rest of the budget to finish; whatever
-        is still running is cancelled and logged by name. Messenger clients
+        is still running is cancelled and logged by name. A cut polled Bale
+        update is queued again in the durable inbox (``bale_inbox``) and
+        resumed after the restart, unless the user already got a reply from
+        it (then it is reported, never replayed). Messenger clients
         are closed later by ``close_clients``, after the job loops stopped.
         """
         from apps.bots.bale import routes as bale_routes

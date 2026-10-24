@@ -48,6 +48,19 @@ async def close_http_sessions() -> int:
     return closed
 
 
+async def _before_send() -> None:
+    """
+    Mark the Bale update being handled as having reached the user.
+
+    Called before every user-visible Bale API call (send, edit, delete), so
+    an update cut later is not re-run into a second reply. Typing actions and
+    callback answers are not user-visible messages and do not count.
+    """
+    from apps.bots.runtime.bale_inbox import note_side_effect
+
+    await note_side_effect("reply")
+
+
 def raw_bale_token(token: str | None = None) -> str:
     """Return the configured Bale token from args or environment."""
     return (token or os.getenv("BALE_BOT_TOKEN", "") or "").strip()
@@ -174,6 +187,7 @@ class BaleBot(metaclass=singleton.Singleton):
 
     async def delete_message(self, chat_id: int | str, message_id: int | str) -> bool:
         """Delete a chat message."""
+        await _before_send()
         return await self._require_client().delete_message(
             chat_id, _as_optional_int(message_id) or 0
         )
@@ -207,6 +221,7 @@ class BaleBot(metaclass=singleton.Singleton):
         reply_markup: InlineKeyboardMarkup | None = None,
     ) -> object:
         """Edit only the inline keyboard of an existing message."""
+        await _before_send()
         return await self._require_client().edit_message_reply_markup(
             chat_id=chat_id,
             message_id=_as_optional_int(message_id),
@@ -230,6 +245,7 @@ class BaleBot(metaclass=singleton.Singleton):
         reply_markup: BaleMarkup | None = None,
     ) -> object:
         """Send a document file."""
+        await _before_send()
         return await self._require_client().send_document(
             chat_id,
             document,
@@ -249,6 +265,7 @@ class BaleBot(metaclass=singleton.Singleton):
         inline_message_id: str | None = None,
     ) -> None:
         """Edit a message with safe error handling for common API exceptions."""
+        await _before_send()
         client = self._require_client()
         msg_id = _as_optional_int(message_id)
         try:
@@ -289,6 +306,7 @@ class BaleBot(metaclass=singleton.Singleton):
         parse_mode: str | None = None,
     ) -> object | None:
         """Send a message, splitting long text and handling parse errors."""
+        await _before_send()
         client = self._require_client()
         reply_id = _as_optional_int(reply_to_message_id)
         sent: object | None = None

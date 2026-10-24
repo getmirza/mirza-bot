@@ -249,7 +249,16 @@ async def claim_outcome(task_uid: str, outcome: str, source: str) -> bool:
 
 @contextlib.asynccontextmanager
 async def timed_submit(task_type: str) -> AsyncIterator[None]:
-    """Time one bot -> toolkit task submission (monotonic)."""
+    """
+    Time one bot -> toolkit task submission (monotonic).
+
+    Every billable toolkit submission passes here, so it also marks the Bale
+    update being handled (if any) as having a side effect: a cut update is
+    then never re-run, which would submit and charge a second time.
+    """
+    from apps.bots.runtime.bale_inbox import note_side_effect
+
+    await note_side_effect("submit")
     start = time.monotonic()
     outcome = "ok"
     try:

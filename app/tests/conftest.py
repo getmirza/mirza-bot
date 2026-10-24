@@ -72,12 +72,17 @@ async def db(mongo_client: object) -> AsyncGenerator[None]:
 @pytest_asyncio.fixture(autouse=True)
 async def isolated_delivery_state(db: None) -> AsyncGenerator[None]:
     """Keep durable delivery/action/support records isolated between scenarios."""
-    from apps.bots.common.models import ActionRequest, FeedbackCase, TaskDelivery
+    from apps.bots.common.models import (
+        ActionRequest,
+        BaleInboxUpdate,
+        FeedbackCase,
+        TaskDelivery,
+    )
 
-    for model in (ActionRequest, FeedbackCase, TaskDelivery):
+    for model in (ActionRequest, BaleInboxUpdate, FeedbackCase, TaskDelivery):
         await model.delete_all()
     yield
-    for model in (ActionRequest, FeedbackCase, TaskDelivery):
+    for model in (ActionRequest, BaleInboxUpdate, FeedbackCase, TaskDelivery):
         await model.delete_all()
 
 
