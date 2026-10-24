@@ -1,10 +1,10 @@
 """
 Telegram catch-up after downtime: each update handled once, never answered twice.
 
-Kurigram runs with ``skip_updates=False``, so on start it replays the updates
-missed while the bot was down through the normal handlers (and may replay
-ones already handled). These tests drive ``KurigramGateway`` dispatch with a
-fake client; a "restart" is a new gateway and an empty in-flight set.
+After start, the gateway catches up (``recover_gaps`` in a guarded task) and
+replays the updates missed while the bot was down through the normal handlers
+(and may replay ones already handled). These tests drive ``KurigramGateway``
+dispatch with a fake client; a "restart" is a new gateway and nothing running.
 """
 
 from __future__ import annotations
@@ -86,6 +86,7 @@ class Recorder:
         self.hang_first = False
         self.fail_with: Exception | None = None
         self.started = asyncio.Event()
+        self.replied = asyncio.Event()
         self.release = asyncio.Event()
 
     async def __call__(self, event: MessageEvent, client: FakeClient) -> None:
@@ -94,6 +95,7 @@ class Recorder:
         if self.reply_first:
             await client.invoke(raw_call("SetTyping"))
             await client.invoke(raw_call("SendMessage"))
+            self.replied.set()
         if self.hang_first and len(self.calls) == 1:
             await self.release.wait()
         if self.fail_with is not None:
@@ -136,6 +138,7 @@ async def resume(gw: KurigramGateway) -> None:
 def isolated(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(inbox, "_running", set())
     monkeypatch.setattr(inbox, "RETRY_DELAYS", (0.0, 0.0, 0.0))
+    monkeypatch.setattr(inbox, "_last_error_log", {})
 
     def normalize(message: object, bot_name: str) -> MessageEvent:
         return MessageEvent(
@@ -242,7 +245,7 @@ async def test_message_cut_after_its_reply_is_not_re_run(
     client.messages[45] = message
     gw = make_gateway(handler, client)
     task = asyncio.create_task(gw._dispatch_message(client, message))
-    await handler.started.wait()
+    await handler.replied.wait()  # the reply (and its mark) went out
     task.cancel()  # shutdown budget over
     with suppress(asyncio.CancelledError):
         await task
@@ -520,34 +523,162 @@ async def test_telegram_inbox_metrics() -> None:
     )
 
 
-async def test_gateway_starts_kurigram_with_catch_up_and_stops_resuming() -> None:
-    client = MagicMock()
-    client.start = AsyncMock()
-    client.stop = AsyncMock()
-    client.invoke = AsyncMock()
-    client.get_me = AsyncMock(return_value=SimpleNamespace(id=1, username="b"))
-    gw = KurigramGateway(bot_name=BOT, api_id=1, api_hash="h", bot_token="t")
-    with (
-        patch.object(gateway_module, "Client", return_value=client) as client_cls,
-        patch("apps.bots.common.renderer_registry.register_renderer"),
-    ):
-        run = asyncio.create_task(gw.start())
-        for _ in range(50):
-            if gw._running:
-                break
-            await asyncio.sleep(0.01)
-        assert client_cls.call_args.kwargs["skip_updates"] is False
-        resume_task = gw._resume_task
-        assert resume_task is not None
-        await gw.stop()
-        await asyncio.wait_for(run, timeout=1.0)
-    await asyncio.sleep(0)
-    assert resume_task.cancelled() or resume_task.done()
-
-
 def test_shutdown_drains_resumed_telegram_messages() -> None:
     from apps.bots.runtime.handlers import _resume_tasks_of
 
     task = MagicMock()
     gw = SimpleNamespace(resume_tasks={task})
     assert _resume_tasks_of([gw, MagicMock()]) == {task}  # type: ignore[list-item]
+
+
+def fake_storage(states: list | None = None) -> SimpleNamespace:
+    return SimpleNamespace(
+        get_update_states=AsyncMock(return_value=states or []),
+        set_update_state=AsyncMock(),
+        save=AsyncMock(),
+    )
+
+
+async def test_gateway_starts_without_inline_catch_up_and_stops_it() -> None:
+    client = MagicMock()
+    client.start = AsyncMock()
+    client.stop = AsyncMock()
+    client.invoke = AsyncMock()
+    client.get_me = AsyncMock(return_value=SimpleNamespace(id=1, username="b"))
+    client.storage = fake_storage(["saved-state"])
+    commit = client.storage.save
+    in_recovery = asyncio.Event()
+
+    async def recover_gaps() -> tuple[int, int]:
+        in_recovery.set()
+        await asyncio.Event().wait()
+        return (0, 0)
+
+    client.recover_gaps = recover_gaps
+    gw = KurigramGateway(bot_name=BOT, api_id=1, api_hash="h", bot_token="t")
+    with (
+        patch.object(gateway_module, "Client", return_value=client) as client_cls,
+        patch("apps.bots.common.renderer_registry.register_renderer"),
+    ):
+        run = asyncio.create_task(gw.start())
+        await asyncio.wait_for(in_recovery.wait(), timeout=1.0)
+        # Kurigram's own catch-up would run inside start(), unguarded.
+        assert client_cls.call_args.kwargs["skip_updates"] is True
+        assert gw._bot_user_id == 1  # set before the catch-up replays
+        client.storage.set_update_state.assert_awaited_once_with(["saved-state"])
+        assert client.storage.save is not commit  # commit deferred meanwhile
+        resume_task, catchup = gw._resume_task, gw._catchup_task
+        assert resume_task is not None
+        assert catchup is not None
+        await gw.stop()
+        await asyncio.wait_for(run, timeout=1.0)
+    assert catchup.cancelled()
+    assert client.storage.save is commit  # Client.stop() commits again
+    await asyncio.sleep(0)
+    assert resume_task.cancelled() or resume_task.done()
+
+
+async def test_catch_up_retries_with_backoff_and_never_fails_the_bot(
+    monkeypatch: pytest.MonkeyPatch, logs: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(gateway_module, "CATCHUP_RETRY_DELAYS", (0.0, 0.0, 0.0))
+    flood = type("FloodWait", (Exception,), {})("wait")
+    flood.value = 0.2  # type: ignore[attr-defined]
+    client = MagicMock()
+    client.storage = fake_storage(["s"])
+    client.recover_gaps = AsyncMock(side_effect=[flood, (5, 1)])
+    gw = make_gateway(Recorder(), FakeClient())
+    await gw._catch_up(client, ["s"])
+    assert "retrying in 0.2s" in logs.text  # at least what FloodWait asked
+    assert client.storage.set_update_state.await_count == 2
+    assert "recovered (5, 1)" in logs.text
+
+    client.recover_gaps = AsyncMock(side_effect=OSError("-503"))
+    await gw._catch_up(client, None)  # returns; the bot keeps running
+    assert client.recover_gaps.await_count == 4
+    assert "catch-up failed for" in logs.text
+
+
+async def test_catch_up_that_hangs_is_timed_out(
+    monkeypatch: pytest.MonkeyPatch, logs: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(gateway_module, "CATCHUP_RETRY_DELAYS", (0.0,))
+    monkeypatch.setattr(gateway_module, "CATCHUP_TIMEOUT_SECONDS", 0.01)
+    client = MagicMock()
+    client.storage = fake_storage()
+
+    async def loop_forever() -> None:  # PersistentTimestampOutdated loop
+        await asyncio.Event().wait()
+
+    client.recover_gaps = loop_forever
+    gw = make_gateway(Recorder(), FakeClient())
+    await gw._catch_up(client, [])
+    assert "TimeoutError" in logs.text
+    assert "catch-up failed for" in logs.text
+
+
+async def test_unreadable_saved_state_does_not_stop_the_start() -> None:
+    client = MagicMock()
+    client.storage.get_update_states = AsyncMock(side_effect=OSError("locked"))
+    assert await gateway_module._update_state_snapshot(client) is None
+
+
+async def test_pin_and_channel_delete_count_as_visible() -> None:
+    assert gateway_module._is_user_visible(raw_call("UpdatePinnedMessage"))
+    channel_delete = type(
+        "DeleteMessages",
+        (),
+        {"__module__": "pyrogram.raw.functions.channels.delete_messages"},
+    )()
+    assert gateway_module._is_user_visible(channel_delete)
+    edit_title = type(
+        "EditTitle", (), {"__module__": "pyrogram.raw.functions.channels.edit_title"}
+    )()
+    assert not gateway_module._is_user_visible(edit_title)
+
+
+async def test_blocked_send_swallowed_by_the_handler_is_retried() -> None:
+    message = make_message(54)
+    client = FakeClient({54: message})
+    calls: list[int] = []
+
+    async def swallowing(event: MessageEvent, c: FakeClient) -> None:
+        calls.append(1)
+        try:
+            await c.invoke(raw_call("SendMessage"))
+        except Exception:  # handlers often log send errors and go on
+            return
+
+    gw = make_gateway(Recorder(), client)
+    gw.on_message(swallowing)  # type: ignore[arg-type]
+    real_collection = inbox.Store.collection
+
+    def flaky(store: inbox.Store) -> object:
+        coll = real_collection(store)
+        if len(calls) != 1:
+            return coll
+        proxy = MagicMock(wraps=coll)
+
+        async def update_one(
+            filt: dict, update: dict, *a: object, **k: object
+        ) -> object:
+            if "side_effect" in update.get("$set", {}):
+                raise OSError("mongo")  # only the reached-user mark fails
+            return await coll.update_one(filt, update, *a, **k)
+
+        proxy.update_one = update_one
+        return proxy
+
+    with patch.object(inbox.Store, "collection", flaky):
+        await gw._dispatch_message(client, message)
+    stored = await row_of(54)
+    assert stored is not None
+    assert stored["state"] == "received"  # retry, not "done" with no reply
+    assert client.sent == []
+
+    await resume(gw)
+    assert len(calls) == 2
+    assert client.sent == ["SendMessage"]
+    stored = await row_of(54)
+    assert stored is not None
+    assert stored["state"] == "done"

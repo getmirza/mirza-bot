@@ -257,8 +257,8 @@ class TelegramInboxUpdate(BaseEntity):
     """
     One Telegram update (message or callback query) admitted for handling.
 
-    Kurigram replays updates missed while the bot was down (``skip_updates``
-    off), and may replay ones already handled; ``(bot_name, kind, key)`` is
+    The start-up catch-up replays updates missed while the bot was down, and
+    may replay ones already handled; ``(bot_name, kind, key)`` is
     unique, so each is handled once. ``key`` is ``"<chat_id>:<message_id>"``
     for messages and the callback query id for callbacks. Callbacks are not
     ``replayable``: their query id expires, so a cut one is never re-run.

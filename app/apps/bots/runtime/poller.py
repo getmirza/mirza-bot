@@ -262,7 +262,9 @@ async def _poll_once(bot: object) -> None:
         try:
             await bale_inbox.accept(bot_name, _inbox_items(updates))
         except Exception:
-            logger.exception(
+            inbox.log_error_throttled(
+                logger,
+                "bale-accept",
                 "Bale inbox: could not store fetched updates for %s; "
                 "offset kept, Bale will send them again",
                 bot_name,
@@ -451,7 +453,9 @@ async def _poll_all() -> None:
                     POLL_CYCLE_TIMEOUT_SECONDS,
                 )
             except Exception:
-                logger.exception("Bale polling: error for %s", bot)
+                inbox.log_error_throttled(
+                    logger, "bale-poll", "Bale polling: error for %s", bot
+                )
 
 
 async def _polling_loop(interval: float) -> None:
@@ -486,7 +490,9 @@ async def _polling_loop(interval: float) -> None:
                 )
                 total_slept = 0.0
         except Exception:
-            logger.exception("Bale polling: loop iteration failed; continuing")
+            inbox.log_error_throttled(
+                logger, "bale-loop", "Bale polling: loop iteration failed; continuing"
+            )
 
         await asyncio.sleep(interval)
 

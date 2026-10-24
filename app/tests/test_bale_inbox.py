@@ -106,6 +106,7 @@ def fresh_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
     if bale_inbox is not None:
         monkeypatch.setattr(core, "_running", set())
         monkeypatch.setattr(core, "RETRY_DELAYS", (0.0, 0.0, 0.0))
+        monkeypatch.setattr(core, "_last_error_log", {})
 
 
 @pytest.fixture
@@ -124,6 +125,7 @@ class Recorder:
         self.fail_with: Exception | None = None
         self.reply_first = False
         self.release = asyncio.Event()
+        self.replied = asyncio.Event()
 
     async def __call__(self, payload: dict, bot_name: str) -> None:
         self.calls.append(payload["message"]["message_id"])
@@ -133,6 +135,7 @@ class Recorder:
             bot = BaleBot.__new__(BaleBot)
             bot._client = AsyncMock()
             await bot.send_message(42, "answer")
+            self.replied.set()
         if self.hang_first and len(self.calls) == 1:
             await self.release.wait()
         if self.fail_with is not None:
@@ -269,6 +272,7 @@ async def test_update_cut_after_its_reply_is_reported_not_replayed(
         bot = FakeBale(queue)
         await poller._poll_once(bot)
         await settle()
+        await handler.replied.wait()  # the reply (and its mark) went out
         await background.drain_tasks(
             set(poller._background_tasks), within=0.0, label="in-flight Bale updates"
         )
@@ -474,3 +478,169 @@ async def test_polling_loop_survives_a_failing_iteration_and_a_hung_poll(
 
     assert "loop iteration failed; continuing" in caplog.text
     assert "took over" in caplog.text
+
+
+async def test_connection_error_while_storing_keeps_the_offset() -> None:
+    from pymongo.errors import AutoReconnect
+
+    from apps.bots.common.models import BaleInboxUpdate
+
+    bot = FakeBale([make_update(60)])
+    with patch.object(
+        BaleInboxUpdate, "insert", AsyncMock(side_effect=AutoReconnect("down"))
+    ):
+        await poller._poll_once(bot)
+    assert bot.last_update_id is None  # Bale sends it again
+
+
+async def test_update_that_cannot_be_stored_is_failed_and_skipped(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from bson.errors import InvalidDocument
+
+    monkeypatch.setattr(logging.getLogger(bale_inbox.__name__), "disabled", False)
+    real_insert = bale_inbox.BaleInboxUpdate.insert
+
+    async def insert(self: object, *args: object, **kwargs: object) -> object:
+        if self.payload:  # type: ignore[attr-defined]
+            raise InvalidDocument("cannot encode object")
+        return await real_insert(self, *args, **kwargs)
+
+    handler = Recorder()
+    bot = FakeBale([make_update(61), make_update(62)])
+    with (
+        patch.object(bale_inbox.BaleInboxUpdate, "insert", insert),
+        patch("apps.bots.bale.handler.handle_bale_update", handler),
+        caplog.at_level(logging.WARNING),
+    ):
+        await poller._poll_once(bot)
+        await settle()
+    assert bot.last_update_id == 62  # intake moves on
+    assert handler.calls == []
+    stored = await row(61)
+    assert stored is not None
+    assert stored["state"] == "failed"
+    assert stored["failure_reason"].startswith("unstorable: InvalidDocument")
+    assert "cannot be stored even after sanitizing" in caplog.text
+
+
+def test_sanitize_makes_payloads_storable() -> None:
+    payload = {"text": "a\ud83db", "n": 2**70, "ok": [1, True, None], "\ud800": "k"}
+    clean = bale_inbox.sanitize(payload)
+    assert clean == {
+        "text": "a�b",
+        "n": str(2**70),
+        "ok": [1, True, None],
+        "�": "k",
+    }
+    assert bale_inbox.sanitize("😀 ok") == "😀 ok"
+
+
+def test_loop_errors_are_logged_once_a_minute(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    log = logging.getLogger("tests.throttle")
+    with caplog.at_level(logging.DEBUG, logger="tests.throttle"):
+        core.log_error_throttled(log, "k", "mongo down", exc_info=False)
+        core.log_error_throttled(log, "k", "mongo down", exc_info=False)
+        core._last_error_log["k"] -= core.ERROR_LOG_INTERVAL_SECONDS + 1
+        core.log_error_throttled(log, "k", "mongo down", exc_info=False)
+    levels = [r.levelno for r in caplog.records if r.name == "tests.throttle"]
+    assert levels == [logging.ERROR, logging.DEBUG, logging.ERROR]
+
+
+# ----------------------------------------- adversarial review repros (PR #19)
+
+
+async def test_one_unstorable_update_does_not_stall_all_bale_intake() -> None:
+    """Skip past an update BSON cannot encode (a lone UTF-16 surrogate)."""
+    queue: list[object] = [make_update(30, text="\ud83d"), make_update(31, "hello")]
+    handler = Recorder()
+    bot = FakeBale(queue)
+    with patch("apps.bots.bale.handler.handle_bale_update", handler):
+        for _ in range(5):
+            await poller._poll_once(bot)
+            await settle()
+        # A later, perfectly normal message from another user:
+        queue.append(make_update(32, "anyone there?"))
+        for _ in range(5):
+            await poller._poll_once(bot)
+            await settle()
+
+    assert 32 in handler.calls, (
+        f"intake stalled: offset={bot.last_update_id} handled={handler.calls}"
+    )
+
+
+async def test_reply_document_send_marks_the_update() -> None:
+    """Mark the raw sendDocument of send_document(reply_to=...) too."""
+    from apps.bots.bale.renderer import BaleEventRenderer
+
+    sent: list[str] = []
+
+    async def fake_request(token: str, url: str, **_kw: object) -> dict:
+        sent.append(url)
+        return {"message_id": 900, "date": 0, "chat": {"id": 42, "type": "private"}}
+
+    gate = asyncio.Event()
+    calls: list[int] = []
+
+    async def convert_callback(payload: dict, bot_name: str) -> None:
+        calls.append(1)
+        renderer = BaleEventRenderer(SimpleNamespace(token="1" * 46))
+        await renderer.send_document(
+            42, file_data=b"docx", file_name="r.docx", caption="Word", reply_to=7
+        )
+        if len(calls) == 1:
+            await gate.wait()  # shutdown drain cuts it right after the upload
+
+    queue: list[object] = [make_update(40)]
+    with (
+        patch("apps.bots.bale.handler.handle_bale_update", convert_callback),
+        patch("telebot.asyncio_helper._process_request", fake_request),
+    ):
+        bot = FakeBale(queue)
+        await poller._poll_once(bot)
+        await settle()
+        await poller._poll_once(bot)
+        await background.drain_tasks(
+            set(poller._background_tasks), within=0.0, label="in-flight Bale updates"
+        )
+        bot = restart(queue)
+        await poller._poll_once(bot)
+        await settle()
+
+    stored = await row(40)
+    assert sent == ["sendDocument"], (
+        f"sent {len(sent)}x; side_effect={stored and stored.get('side_effect')}"
+    )
+
+
+async def test_update_that_kills_the_process_is_not_replayed_forever(
+    expire_leases: None,
+) -> None:
+    """Stop replaying an update whose every run kills the process."""
+    queue: list[object] = [make_update(50)]
+    calls: list[int] = []
+    never = asyncio.Event()
+
+    async def crashes(payload: dict, bot_name: str) -> None:
+        calls.append(1)
+        await never.wait()  # the process dies here; nothing is recorded
+
+    abandoned: set[asyncio.Task] = set()
+    with patch("apps.bots.bale.handler.handle_bale_update", crashes):
+        bot = FakeBale(queue)
+        for _ in range(8):  # eight container restarts
+            await poller._poll_once(bot)
+            await settle()
+            abandoned |= set(poller._background_tasks)
+            poller._background_tasks.clear()
+            bot = restart(queue)
+    for task in abandoned:
+        task.cancel()
+
+    stored = await row(50)
+    assert len(calls) <= core.MAX_ATTEMPTS, (
+        f"re-run {len(calls)}x, attempts={stored['attempts']}, state={stored['state']}"
+    )

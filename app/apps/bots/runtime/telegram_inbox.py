@@ -1,12 +1,12 @@
 """
 Durable Telegram intake: catch-up after downtime, each update handled once.
 
-Kurigram runs with ``skip_updates=False``: on start it asks Telegram for the
-updates missed while the bot was down (``getDifference`` from the state kept
-in the persistent session) and feeds them to the normal handlers. That replay
-can also contain updates that were already handled (the session's state is
-committed only on a clean stop), so every message and callback is admitted
-here first:
+After start, the gateway asks Telegram for the updates missed while the bot
+was down (``recover_gaps``: getDifference from the position kept in the
+persistent session; a guarded background task, see ``KurigramGateway
+._catch_up``) and feeds them to the normal handlers. That replay can also
+contain updates that were already handled (the position is committed only on
+a clean stop), so every message and callback is admitted here first:
 
 * ``(bot_name, kind, key)`` is unique: a replayed update is a no-op.
 * A catch-up message with no inbox row but an inbound ``MessageLog`` row was
@@ -31,6 +31,7 @@ from pymongo.errors import DuplicateKeyError
 from apps.bots.common.models import MessageLog, TelegramInboxUpdate
 from apps.bots.runtime import inbox
 from server.config import Settings
+from utils.prom import REGISTRY, Counter
 
 logger = logging.getLogger(__name__)
 
@@ -221,3 +222,17 @@ async def claim_resumable(
 async def refresh_metrics(now: float | None = None) -> None:
     """Export the Telegram inbox backlog and oldest unprocessed age."""
     await inbox.refresh_metrics(STORE, now)
+
+
+CATCHUP_TOTAL = REGISTRY.register(
+    Counter(
+        "mirza_bot_telegram_catchup_total",
+        "Telegram catch-ups of updates missed while down, by result.",
+        {"result": ("ok", "failed")},
+    )
+)
+
+
+def count_catchup(result: str) -> None:
+    """Count one start-up catch-up (ok or failed for good)."""
+    CATCHUP_TOTAL.inc(result=result)

@@ -80,6 +80,28 @@ OUTCOMES_TOTAL = REGISTRY.register(
 )
 
 
+ERROR_LOG_INTERVAL_SECONDS = 60.0
+_last_error_log: dict[str, float] = {}
+
+
+def log_error_throttled(
+    log: logging.Logger, key: str, msg: str, *args: object, exc_info: bool = True
+) -> None:
+    """
+    Log a recurring loop error at ERROR at most once a minute per ``key``.
+
+    While Mongo (or Telegram) is down the loops fail every few seconds; one
+    GlitchTip event a minute is enough, the rest go to DEBUG.
+    """
+    now = time.monotonic()
+    last = _last_error_log.get(key)
+    if last is not None and now - last < ERROR_LOG_INTERVAL_SECONDS:
+        log.debug(msg, *args, exc_info=exc_info)
+        return
+    _last_error_log[key] = now
+    log.error(msg, *args, exc_info=exc_info)
+
+
 @dataclasses.dataclass(frozen=True)
 class Store:
     """One platform's inbox collection."""
@@ -108,6 +130,7 @@ class Claim:
     replayable: bool = True
     side_effect: str | None = None
     closed: bool = False
+    mark_error: BaseException | None = None
 
     @property
     def key(self) -> tuple:
@@ -216,6 +239,24 @@ async def settle_interrupted(
                 },
             )
         return
+    if row.get("attempts", 0) >= MAX_ATTEMPTS:
+        # Cut every time it runs (e.g. it kills the process): stop replaying.
+        why = f"interrupted_too_often ({reason}, {row.get('attempts')} attempts)"
+        result = await store.collection().update_one(
+            filt, terminal("failed", now, {"failure_reason": why})
+        )
+        if result.modified_count:
+            store.count("failed")
+            logger.error(
+                "Inbox: update was cut on every attempt; not re-run again",
+                extra={
+                    "inbox_platform": store.platform,
+                    "inbox_update": str(ident),
+                    "inbox_attempts": row.get("attempts"),
+                    "inbox_cut_reason": reason,
+                },
+            )
+        return
     if not row.get("replayable", True):
         result = await store.collection().update_one(
             filt,
@@ -255,14 +296,20 @@ async def note_side_effect(kind: str) -> None:
     outside an inbox update (task delivery, admin notices). Raises when the
     mark cannot be stored: the send must not happen unrecorded, or a re-run
     after a crash could answer twice. The update then fails before anything
-    was sent and is retried.
+    was sent and is retried, even if a handler swallows the error.
     """
     claim = _active.get()
     if claim is None or claim.closed or claim.side_effect:
         return
-    await claim.store.collection().update_one(
-        _own(claim), {"$set": {"side_effect": kind}}
-    )
+    try:
+        await claim.store.collection().update_one(
+            _own(claim), {"$set": {"side_effect": kind}}
+        )
+    except Exception as exc:
+        # Many handlers catch send errors and return normally; remember it so
+        # ``run`` retries instead of finishing as done with no reply.
+        claim.mark_error = exc
+        raise
     claim.side_effect = kind
 
 
@@ -339,6 +386,7 @@ async def _released(claim: Claim) -> None:
         "lease": claim.token,
         "side_effect": claim.side_effect,
         "replayable": claim.replayable,
+        "attempts": claim.attempts,
     }
     await settle_interrupted(
         claim.store, row, claim.ident, time.time(), reason="shutdown"
@@ -394,7 +442,12 @@ async def run(claim: Claim, handle: Callable[[dict], Awaitable[None]]) -> None:
         await _record(_failed(claim, exc), claim)
     else:
         claim.closed = True
-        await _record(_done(claim), claim)
+        if claim.mark_error is not None and not claim.side_effect:
+            # A send was blocked (its mark could not be stored) and the
+            # handler swallowed the error: nothing reached the user.
+            await _record(_failed(claim, claim.mark_error), claim)
+        else:
+            await _record(_done(claim), claim)
     finally:
         renew.cancel()
         _running.discard(claim.key)
