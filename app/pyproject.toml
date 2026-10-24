@@ -17,7 +17,9 @@ dependencies = [
     "python-pptx>=1.0.2",
     "openpyxl>=3.1.5",
     "usso>=0.31.12",
-    "kurigram>=2.2.24",
+    # Pinned: the inbox relies on Kurigram internals (recover_gaps, storage);
+    # the Dockerfile installs from this file (uv.lock is not used there).
+    "kurigram==2.2.26",
     "tgcrypto>=1.2.5",
 ]
 

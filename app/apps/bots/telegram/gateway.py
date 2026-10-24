@@ -98,6 +98,39 @@ def _is_user_visible(query: object) -> bool:
     return False
 
 
+def _read_session_update_state(path: str) -> list | None:
+    """
+    Read the saved update positions straight from the session file.
+
+    Runs before ``Client.start()`` opens it, so nothing has moved them yet.
+    None when there is no readable session (first start, new format): the
+    caller then falls back to the client's storage after start.
+    """
+    import sqlite3
+
+    from pyrogram.storage import UpdateState
+
+    if not os.path.exists(path):
+        return None
+    try:
+        conn = sqlite3.connect(path, timeout=5)
+        try:
+            rows = conn.execute(
+                "SELECT id, pts, qts, date, seq FROM update_state"
+            ).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        logger.warning(
+            "Telegram catch-up: could not read %s before start: %s: %s",
+            path,
+            type(exc).__name__,
+            exc,
+        )
+        return None
+    return [UpdateState(*row) for row in rows]
+
+
 async def _update_state_snapshot(client: Client) -> list | None:
     """Return the session's saved update positions (None if unreadable)."""
     try:
@@ -544,6 +577,7 @@ class KurigramGateway:
         while True:
             try:
                 await self._resume_once()
+                telegram_inbox.flush_stale_summary()
                 if time.monotonic() >= next_metrics:
                     next_metrics = time.monotonic() + METRICS_INTERVAL_SECONDS
                     await telegram_inbox.refresh_metrics()
@@ -639,6 +673,12 @@ class KurigramGateway:
         self._register_handlers(client)
         self._stop_event = asyncio.Event()
 
+        # Where the last clean stop left off, read before the client connects:
+        # live updates arriving during start() cannot move it past the gap.
+        snapshot = await asyncio.to_thread(
+            _read_session_update_state,
+            os.path.join(self.session_dir, f"kurigram_{self.bot_name}.session"),
+        )
         logger.info("Starting Kurigram client for %s", self.bot_name)
         try:
             await asyncio.wait_for(
@@ -663,8 +703,8 @@ class KurigramGateway:
             with suppress(Exception):
                 await client.stop()
             raise
-        # Before any live update moves it: where the last clean stop left off.
-        snapshot = await _update_state_snapshot(client)
+        if snapshot is None:  # no readable session file: second best
+            snapshot = await _update_state_snapshot(client)
         me = await client.get_me()
         self._bot_user_id = getattr(me, "id", None)
         self._bot_username = getattr(me, "username", None)

@@ -15,6 +15,7 @@ import time
 from collections.abc import Iterator
 from contextlib import suppress
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -139,6 +140,7 @@ def isolated(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(inbox, "_running", set())
     monkeypatch.setattr(inbox, "RETRY_DELAYS", (0.0, 0.0, 0.0))
     monkeypatch.setattr(inbox, "_last_error_log", {})
+    telegram_inbox._stale.reset()
 
     def normalize(message: object, bot_name: str) -> MessageEvent:
         return MessageEvent(
@@ -225,9 +227,16 @@ async def test_stale_catch_up_message_is_skipped_with_a_log_line(
     client = FakeClient()
     gw = make_gateway(handler, client, started_at=time.time())
     await gw._dispatch_message(client, make_message(43, age=7 * 3600))
+    await gw._dispatch_message(client, make_message(45, age=9 * 3600))
     assert handler.calls == []
     assert await row_of(43) is None
-    assert "skipping a message from 7.0h ago (catch-up limit 6.0h)" in logs.text
+    telegram_inbox.flush_stale_summary()  # burst still growing: wait
+    assert "skipped 2 catch-up" not in logs.text
+    telegram_inbox.flush_stale_summary()  # no new skips: one summary line
+    telegram_inbox.flush_stale_summary()  # and only one
+    summary = "skipped 2 catch-up message(s) older than the 6.0h limit"
+    assert logs.text.count(summary) == 1
+    assert "(oldest 9.0h ago, newest 7.0h ago)" in logs.text
 
     monkeypatch.setattr(Settings, "telegram_catchup_max_age_hours", 8.0)
     await gw._dispatch_message(client, make_message(44, age=7 * 3600))
@@ -682,3 +691,72 @@ async def test_blocked_send_swallowed_by_the_handler_is_retried() -> None:
     stored = await row_of(54)
     assert stored is not None
     assert stored["state"] == "done"
+
+
+def make_session(path: Path, rows: list[tuple]) -> None:
+    import sqlite3
+
+    conn = sqlite3.connect(str(path))
+    conn.execute(
+        "CREATE TABLE update_state (id INTEGER PRIMARY KEY, pts INTEGER, "
+        "qts INTEGER, date INTEGER, seq INTEGER)"
+    )
+    conn.executemany("INSERT INTO update_state VALUES (?, ?, ?, ?, ?)", rows)
+    conn.commit()
+    conn.close()
+
+
+def test_saved_update_state_is_read_from_the_session_file(tmp_path: Path) -> None:
+    session = tmp_path / "kurigram_bot.session"
+    make_session(session, [(0, 100, 0, 1700000000, 5)])
+    (state,) = gateway_module._read_session_update_state(str(session)) or []
+    assert (state.id, state.pts, state.qts, state.date, state.seq) == (
+        0,
+        100,
+        0,
+        1700000000,
+        5,
+    )
+    missing = tmp_path / "none.session"
+    assert gateway_module._read_session_update_state(str(missing)) is None
+    broken = tmp_path / "broken.session"
+    broken.write_bytes(b"not a database at all" * 100)
+    assert gateway_module._read_session_update_state(str(broken)) is None
+
+
+async def test_start_snapshots_the_session_before_connecting(tmp_path: Path) -> None:
+    make_session(
+        tmp_path / f"kurigram_{BOT}.session",
+        [(0, 100, 0, 1700000000, 5)],
+    )
+    client = MagicMock()
+    client.start = AsyncMock()
+    client.stop = AsyncMock()
+    client.invoke = AsyncMock()
+    client.get_me = AsyncMock(return_value=SimpleNamespace(id=1, username="b"))
+    client.storage = fake_storage(["moved-by-live-updates"])
+    done = asyncio.Event()
+
+    async def recover_gaps() -> tuple[int, int]:
+        done.set()
+        return (0, 0)
+
+    client.recover_gaps = recover_gaps
+    gw = KurigramGateway(
+        bot_name=BOT,
+        api_id=1,
+        api_hash="h",
+        bot_token="t",
+        session_dir=str(tmp_path),
+    )
+    with (
+        patch.object(gateway_module, "Client", return_value=client),
+        patch("apps.bots.common.renderer_registry.register_renderer"),
+    ):
+        run = asyncio.create_task(gw.start())
+        await asyncio.wait_for(done.wait(), timeout=1.0)
+        await gw.stop()
+        await asyncio.wait_for(run, timeout=1.0)
+    client.storage.get_update_states.assert_not_awaited()
+    ((restored,), _) = client.storage.set_update_state.await_args
+    assert [s.pts for s in restored] == [100]  # the file, not the live state

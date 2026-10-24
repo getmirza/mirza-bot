@@ -17,13 +17,9 @@ import logging
 import time
 from collections.abc import Iterable
 
+from bson.errors import InvalidDocument, InvalidStringData
 from pymongo.asynchronous.collection import AsyncCollection
-from pymongo.errors import (
-    ConnectionFailure,
-    DuplicateKeyError,
-    ExecutionTimeout,
-    WTimeoutError,
-)
+from pymongo.errors import DuplicateKeyError
 
 from apps.bots.common.models import BaleInboxUpdate
 from apps.bots.runtime import inbox
@@ -56,16 +52,17 @@ def note_poll_success(now: float | None = None) -> None:
     LAST_POLL.set(time.time() if now is None else now)
 
 
-# Storage errors that say nothing about the update itself: keep the offset so
-# Bale sends the batch again once Mongo is back. Anything else is a property
-# of this one update (unencodable text, a number too large for BSON, ...) and
-# must never hold back every later update.
-TRANSIENT_ERRORS: tuple[type[BaseException], ...] = (
-    ConnectionFailure,
-    ExecutionTimeout,
-    WTimeoutError,
-    TimeoutError,
-    OSError,
+# Errors caused by the update's own content (unencodable text, a number too
+# large for BSON, an oversized document): it is cleaned up, or recorded as
+# failed and skipped, so it never holds back every later update. Any other
+# error (Mongo down, disk full, not authorized, write concern, ...) says
+# nothing about the update: it is raised, the offset holds, and Bale sends
+# the batch again once Mongo accepts writes.
+CONTENT_ERRORS: tuple[type[BaseException], ...] = (
+    UnicodeEncodeError,
+    OverflowError,
+    InvalidDocument,  # includes DocumentTooLarge
+    InvalidStringData,
 )
 _BSON_INT_RANGE = range(-(2**63), 2**63)
 
@@ -114,14 +111,14 @@ async def _store(bot_name: str, update_id: int, payload: dict, now: float) -> bo
 
 
 async def _give_up(bot_name: str, update_id: int, exc: Exception, now: float) -> None:
-    """Record an update that cannot be stored at all, and move past it."""
+    """
+    Record an update whose content cannot be stored, and move past it.
+
+    The payload-free row must be stored: if even that fails, Mongo itself is
+    the problem, so this raises and the offset holds.
+    """
     reason = f"unstorable: {type(exc).__name__}: {exc}"[:500]
-    STORE.count("failed")
-    logger.error(
-        "Bale inbox: update cannot be stored even after sanitizing; skipped",
-        extra={"inbox_update": f"{bot_name}-{update_id}", "inbox_reason": reason},
-    )
-    with contextlib.suppress(Exception):
+    with contextlib.suppress(DuplicateKeyError):
         await BaleInboxUpdate(
             bot_name=bot_name,
             update_id=update_id,
@@ -131,25 +128,28 @@ async def _give_up(bot_name: str, update_id: int, exc: Exception, now: float) ->
             finished_at=now,
             expire_at=inbox.terminal("failed", now)["$set"]["expire_at"],
         ).insert()
+    STORE.count("failed")
+    logger.error(
+        "Bale inbox: update cannot be stored even after sanitizing; skipped",
+        extra={"inbox_update": f"{bot_name}-{update_id}", "inbox_reason": reason},
+    )
 
 
 async def accept(bot_name: str, items: Iterable[tuple[int, dict]]) -> int:
     """
     Store fetched updates; return how many were new.
 
-    A connection or timeout error is raised, so the caller keeps the offset
-    and Bale redelivers the batch. An update that cannot be stored as it is
+    An update whose content cannot be stored as it is (``CONTENT_ERRORS``)
     is sanitized and stored; if even that fails it is recorded as failed and
-    skipped, so one bad update never stalls the intake.
+    skipped, so one bad update never stalls the intake. Every other error is
+    raised, so the caller keeps the offset and Bale redelivers the batch.
     """
     new = 0
     now = time.time()
     for update_id, payload in items:
         try:
             new += await _store(bot_name, update_id, payload, now)
-        except TRANSIENT_ERRORS:
-            raise
-        except Exception as exc:
+        except CONTENT_ERRORS as exc:
             logger.warning(
                 "Bale inbox: update %s for %s not storable as is (%s: %s); "
                 "storing it sanitized",
@@ -160,9 +160,7 @@ async def accept(bot_name: str, items: Iterable[tuple[int, dict]]) -> int:
             )
             try:
                 new += await _store(bot_name, update_id, sanitize(payload), now)
-            except TRANSIENT_ERRORS:
-                raise
-            except Exception as again:
+            except CONTENT_ERRORS as again:
                 await _give_up(bot_name, update_id, again, now)
     return new
 

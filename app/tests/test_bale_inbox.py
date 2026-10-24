@@ -644,3 +644,71 @@ async def test_update_that_kills_the_process_is_not_replayed_forever(
     assert len(calls) <= core.MAX_ATTEMPTS, (
         f"re-run {len(calls)}x, attempts={stored['attempts']}, state={stored['state']}"
     )
+
+
+# ------------------------------------------ adversarial review repros, round 2
+
+
+def _broken_insert(exc: Exception) -> object:
+    async def insert(self: object, *args: object, **kwargs: object) -> None:
+        raise exc
+
+    return insert
+
+
+async def _outage_then_recovery(exc: Exception) -> tuple[list[int], int | None]:
+    from apps.bots.common.models import BaleInboxUpdate
+
+    queue: list[object] = [make_update(60), make_update(61)]
+    handler = Recorder()
+    bot = FakeBale(queue)
+    with patch("apps.bots.bale.handler.handle_bale_update", handler):
+        with patch.object(BaleInboxUpdate, "insert", _broken_insert(exc)):
+            await poller._poll_once(bot)  # Mongo refuses every write
+            await settle()
+        for _ in range(3):  # Mongo is fine again
+            await poller._poll_once(bot)
+            await settle()
+    return handler.calls, bot.last_update_id
+
+
+async def test_disk_full_does_not_drop_the_batch() -> None:
+    from pymongo.errors import WriteError
+
+    calls, offset = await _outage_then_recovery(
+        WriteError("No space left on device", code=14031)
+    )
+    assert sorted(calls) == [60, 61], f"lost: handled={calls} offset={offset}"
+
+
+async def test_auth_failure_does_not_drop_the_batch() -> None:
+    from pymongo.errors import OperationFailure
+
+    calls, offset = await _outage_then_recovery(
+        OperationFailure("not authorized on test_db to execute command", code=13)
+    )
+    assert sorted(calls) == [60, 61], f"lost: handled={calls} offset={offset}"
+
+
+def test_sanitize_keeps_valid_text_byte_identical() -> None:
+    samples = ["سلام دنیا 😀 👨‍👩‍👧 ‌ نیم‌فاصله", "a\x00b", "😀"]
+    out = [bale_inbox.sanitize(s) for s in samples]
+    assert out[0] == samples[0]
+    assert out[1] == samples[1]
+    assert out[2] == "😀"  # an escaped pair joins up, not two U+FFFD
+    assert bale_inbox.sanitize("x\ud83dy") == "x�y"
+
+
+async def test_failed_row_that_cannot_be_stored_either_holds_the_offset() -> None:
+    from bson.errors import InvalidDocument
+    from pymongo.errors import WriteError
+
+    async def insert(self: object, *args: object, **kwargs: object) -> None:
+        if self.payload:  # type: ignore[attr-defined]
+            raise InvalidDocument("cannot encode object")
+        raise WriteError("No space left on device", code=14031)  # Mongo itself
+
+    bot = FakeBale([make_update(63)])
+    with patch.object(bale_inbox.BaleInboxUpdate, "insert", insert):
+        await poller._poll_once(bot)
+    assert bot.last_update_id is None

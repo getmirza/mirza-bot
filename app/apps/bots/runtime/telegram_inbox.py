@@ -21,6 +21,7 @@ a clean stop), so every message and callback is admitted here first:
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import time
 from uuid import uuid4
@@ -102,11 +103,11 @@ async def admit_message(
     age = now - sent_at
     if age > max_age_seconds():
         STORE.count("skipped_stale")
-        logger.warning(
-            "Telegram inbox: skipping a message from %.1fh ago (catch-up limit "
-            "%.1fh) bot=%s chat_id=%s message_id=%s",
+        _stale.note(age)
+        logger.debug(
+            "Telegram inbox: skipping a message from %.1fh ago bot=%s chat_id=%s "
+            "message_id=%s",
             age / 3600,
-            max_age_seconds() / 3600,
             bot_name,
             chat_id,
             message_id,
@@ -202,6 +203,13 @@ async def claim_resumable(
         },
         inbox.terminal("failed", now, {"failure_reason": "stale"}),
     )
+    if stale.modified_count:
+        logger.warning(
+            "Telegram inbox: %d queued message(s) passed the %.1fh catch-up limit; "
+            "not resumed",
+            stale.modified_count,
+            max_age_seconds() / 3600,
+        )
     for _ in range(stale.modified_count):
         STORE.count("skipped_stale")
     claims: list[inbox.Claim] = []
@@ -236,3 +244,50 @@ CATCHUP_TOTAL = REGISTRY.register(
 def count_catchup(result: str) -> None:
     """Count one start-up catch-up (ok or failed for good)."""
     CATCHUP_TOTAL.inc(result=result)
+
+
+@dataclasses.dataclass
+class _StaleSkips:
+    """Catch-up messages skipped as too old, summarized once per burst."""
+
+    count: int = 0
+    oldest: float = 0.0
+    newest: float = 0.0
+    seen: int = 0
+
+    def note(self, age: float) -> None:
+        """Count one skipped message of this age (seconds)."""
+        self.newest = age if not self.count else min(self.newest, age)
+        self.oldest = max(self.oldest, age)
+        self.count += 1
+
+    def reset(self) -> None:
+        """Start counting the next catch-up."""
+        self.count, self.oldest, self.newest, self.seen = 0, 0.0, 0.0, 0
+
+
+_stale = _StaleSkips()
+
+
+def flush_stale_summary(*, force: bool = False) -> None:
+    """
+    Log one line for the stale messages a catch-up skipped.
+
+    Called every resume pass; it waits until a pass adds no new skips (the
+    catch-up burst is over), so a long downtime gives one line, not one per
+    message.
+    """
+    if not _stale.count:
+        return
+    if not force and _stale.count != _stale.seen:
+        _stale.seen = _stale.count
+        return
+    logger.warning(
+        "Telegram inbox: skipped %d catch-up message(s) older than the %.1fh "
+        "limit (oldest %.1fh ago, newest %.1fh ago)",
+        _stale.count,
+        max_age_seconds() / 3600,
+        _stale.oldest / 3600,
+        _stale.newest / 3600,
+    )
+    _stale.reset()
