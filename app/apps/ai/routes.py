@@ -48,6 +48,10 @@ __all__ = [
 _PAGE_PROGRESS_RE = re.compile(r"^(\d+)/(\d+)")
 
 
+class BlogPublishFailedError(RuntimeError):
+    """A completed blog draft was not published (retry offered to the admin)."""
+
+
 def _blog_publish_error_message(error: Exception) -> str:
     response = getattr(error, "response", None)
     status_code = getattr(response, "status_code", None)
@@ -784,12 +788,12 @@ async def _deliver_blog_publish_result(
     renderer: BotRenderer,
     chat_id: int | str,
     response_message_id: int | str | None,
-) -> None:
-    """Complete blog publishing and report its failure without aborting cleanup."""
+) -> bool:
+    """Complete blog publishing; True only when the article was published."""
     from apps.bots.blog_automation import finish_async_publish
 
     try:
-        await finish_async_publish(
+        return await finish_async_publish(
             result_text=result,
             meta=meta,
             renderer=renderer,
@@ -810,6 +814,7 @@ async def _deliver_blog_publish_result(
             )
         except Exception:
             logger.exception("Failed to notify blog publish error for %s", payload.uid)
+        return False
 
 
 async def _deliver_result_inner(payload: TaskWebhookPayload, content_type: str) -> None:
@@ -856,7 +861,7 @@ async def _deliver_result_inner(payload: TaskWebhookPayload, content_type: str) 
         return
 
     if meta.get("blog_publish"):
-        await _deliver_blog_publish_result(
+        published = await _deliver_blog_publish_result(
             payload=payload,
             result=result,
             meta=meta,
@@ -865,6 +870,19 @@ async def _deliver_result_inner(payload: TaskWebhookPayload, content_type: str) 
             response_message_id=response_message_id,
         )
         await pending_tasks.remove(payload.uid)
+        if not published:
+            # The admin already has retry controls; escalate this task once.
+            raise BlogPublishFailedError(f"Blog article {payload.uid} not published")
+        # The admin status edit is not a send, so it leaves no messenger
+        # receipt. Record the published outcome so the ledger ends delivered
+        # instead of escalating "No confirmed final output".
+        from apps.ai.delivery_ledger import note_receipt
+
+        await note_receipt(
+            response_message_id
+            if response_message_id is not None
+            else f"blog:{payload.uid}"
+        )
         return
 
     prepared = await _prepare_completed_result_for_delivery(
