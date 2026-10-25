@@ -68,7 +68,8 @@ async def test_admin_alert_never_raises() -> None:
         assert await notify_admin_of_feedback(MagicMock(), event, "باگ") is False
 
 
-async def test_handle_chat_text_alerts_acks_and_still_answers() -> None:
+async def test_handle_chat_text_routes_feedback_into_support_case() -> None:
+    """A feedback-keyword message joins the support channel, not the AI chat."""
     from apps.bots.common.handlers import messages as handler
 
     renderer = MagicMock()
@@ -80,21 +81,15 @@ async def test_handle_chat_text_alerts_acks_and_still_answers() -> None:
         patch.object(
             handler.context, "chat_completion", AsyncMock(return_value="answer")
         ) as completion,
-        patch.object(
-            handler, "notify_admin_of_feedback", AsyncMock()
-        ) as alert,
-        patch.object(
-            handler,
-            "deliver_md_result",
-            AsyncMock(return_value=SimpleNamespace(message_id=9)),
-        ),
+        patch.object(handler.support, "submit", AsyncMock()) as submit,
     ):
         await handler._handle_chat_text(
             event, ctx, usso_uid="u", locale="fa", text_value="باگ دارد"
         )
-    alert.assert_awaited_once()
-    assert "منتقل گردید" in renderer.send_text.call_args.args[1]
-    completion.assert_awaited_once()
+    submit.assert_awaited_once()
+    assert submit.call_args.kwargs["text_value"] == "باگ دارد"
+    assert submit.call_args.kwargs["user_id"] == "u"
+    completion.assert_not_awaited()
 
 
 async def test_non_feedback_does_not_alert() -> None:
@@ -107,7 +102,7 @@ async def test_non_feedback_does_not_alert() -> None:
     with (
         patch.object(handler.context, "store_message", AsyncMock()),
         patch.object(handler.context, "chat_completion", AsyncMock(return_value="a")),
-        patch.object(handler, "notify_admin_of_feedback", AsyncMock()) as alert,
+        patch.object(handler.support, "submit", AsyncMock()) as alert,
         patch.object(
             handler,
             "deliver_md_result",

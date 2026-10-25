@@ -9,7 +9,7 @@ from apps.ai.clients import (
     InsufficientCreditsError,
     OpenRouterCreditsExhaustedError,
 )
-from apps.bots.common import context, referrals, settings, team_invites
+from apps.bots.common import context, referrals, settings, support, team_invites
 from apps.bots.common import keyboards as kb
 from apps.bots.common.auth_gate import VerifiedUserStatus, resolve_verified_user
 from apps.bots.common.caption_classify import (
@@ -19,7 +19,7 @@ from apps.bots.common.caption_classify import (
 from apps.bots.common.delivery import deliver_md_result
 from apps.bots.common.document_parsers import SUPPORTED_EXTENSIONS
 from apps.bots.common.events import FileRef, MessageEvent, media_source_message_id
-from apps.bots.common.feedback import is_feedback_text, notify_admin_of_feedback
+from apps.bots.common.feedback import is_feedback_text
 from apps.bots.common.files import handle_file_event
 from apps.bots.common.handler_context import (
     BotRuntimeContext,
@@ -837,52 +837,32 @@ async def _acknowledge_feedback(
     *,
     user_id: str = "",
 ) -> None:
-    """Acknowledge durable registration, separately track admin delivery."""
-    from apps.bots.common import feedback_cases
-    from apps.bots.common.keyboards import InlineButton, InlineKeyboard
+    """
+    Route a feedback-keyword message into the user's support case.
 
+    Same path as the «💬 پشتیبانی» button: case number, forward to the admin
+    chat, confirmation, and the owner's reply comes back here.
+    """
     linked = None
     if event.reply_to:
-        linked = await context.get_artifact_by_platform_message(
-            event.platform,
-            str(event.chat_id),
-            str(event.reply_to.message_id),
-            user_id=user_id,
-            workspace_id=None,
-        )
-    case = await feedback_cases.register(
-        platform=event.platform,
-        bot_name=ctx.bot_name,
-        chat_id=str(event.chat_id),
-        message_id=str(event.message_id),
+        try:
+            linked = await context.get_artifact_by_platform_message(
+                event.platform,
+                str(event.chat_id),
+                str(event.reply_to.message_id),
+                user_id=user_id,
+                workspace_id=None,
+            )
+        except Exception:
+            logger.debug("feedback: artifact lookup failed", exc_info=True)
+    await support.submit(
+        event,
+        ctx,
+        locale,
+        text_value=cleaned,
         user_id=user_id,
-        platform_user_id=str(event.sender.id) if event.sender else "",
         task_uid=(linked.meta_data or {}).get("task_uid") if linked else None,
-        kind="quality"
-        if any(word in cleaned for word in ("کیفیت", "خلاصه", "لب مطلب"))
-        else "unclassified",
     )
-    notified = await notify_admin_of_feedback(ctx.renderer, event, cleaned)
-    await feedback_cases.collection().update_one(
-        {"case_id": case["case_id"]}, {"$set": {"admin_notified": bool(notified)}}
-    )
-    try:
-        await ctx.renderer.send_inline_text(
-            event.chat_id,
-            f"گزارشت ثبت شد. شناسهٔ پیگیری: {case['case_id']}",
-            InlineKeyboard(
-                rows=[
-                    [
-                        InlineButton(
-                            "وضعیت گزارش", callback_data=f"feedback:{case['case_id']}"
-                        )
-                    ]
-                ]
-            ),
-            reply_to=event.message_id,
-        )
-    except Exception:
-        logger.warning("feedback ack failed chat=%s", event.chat_id, exc_info=True)
 
 
 def _is_long_paste_for_actions(cleaned: str) -> bool:
@@ -914,6 +894,11 @@ async def _handle_message_event(
     await log_inbound(event, bot_name=ctx.bot_name)
     text_value = (event.text or event.caption or "").strip()
     locale = await resolve_locale(event)
+    # Support channel first: the owner's replies in the admin chat, the
+    # «💬 پشتیبانی» button and a pending support message (any user, even one
+    # who has not shared a phone number yet).
+    if await support.handle_message(event, ctx, text_value, locale):
+        return
     if await _handle_early_message(event, ctx, text_value, locale):
         return
     if not context.should_respond_in_group(

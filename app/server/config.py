@@ -42,6 +42,12 @@ class Settings(config.Settings):
     usso_api_key: str | None = os.getenv("USSO_API_KEY")
     admin_chat_id: str | None = os.getenv("ADMIN_CHAT_ID")
     bale_admin_chat_id: str | None = os.getenv("BALE_ADMIN_CHAT_ID", "2029068767")
+    # Where support messages go: "telegram" (default) sends every user's
+    # support message to ADMIN_CHAT_ID on Telegram; "same" sends Bale users'
+    # messages to BALE_ADMIN_CHAT_ID on Bale instead.
+    support_admin_platform: str = (
+        os.getenv("SUPPORT_ADMIN_PLATFORM") or "telegram"
+    ).strip().lower()
     blog_automation_url: str = os.getenv(
         "BLOG_AUTOMATION_URL", "http://mirza-blog:4321/blog/api/automation/publish"
     )

@@ -190,6 +190,13 @@ class FeedbackCase(BaseEntity):
     notice_message_id: str | None = None
     evidence: dict = Field(default_factory=dict)
     resolution_claimed: bool = False
+    # Two-way support channel (kind "user_support"); see support.py.
+    number: int | None = None
+    user_label: str | None = None
+    opened_at: float = 0
+    waiting_since: float | None = None  # set while a user message is unanswered
+    answered_at: float | None = None
+    closed_at: float | None = None
 
     class Settings:
         indexes: ClassVar[list[IndexModel]] = [
@@ -197,6 +204,103 @@ class FeedbackCase(BaseEntity):
             IndexModel([("source_key", ASCENDING)], unique=True),
             IndexModel([("case_id", ASCENDING)], unique=True),
             IndexModel([("status", ASCENDING)]),
+            IndexModel([("kind", ASCENDING), ("number", ASCENDING)]),
+            IndexModel([
+                ("kind", ASCENDING),
+                ("platform", ASCENDING),
+                ("bot_name", ASCENDING),
+                ("chat_id", ASCENDING),
+            ]),
+        ]
+
+
+class SupportPending(BaseEntity):
+    """
+    A user tapped «پشتیبانی»: their next message is the support message.
+
+    Durable (survives restarts) and short-lived: ``expires_at`` is checked on
+    read, and the TTL index removes stale rows.
+    """
+
+    platform: str
+    bot_name: str
+    chat_id: str
+    expires_at: datetime
+
+    class Settings:
+        """Unique identity and lookup indexes."""
+
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel(
+                [
+                    ("platform", ASCENDING),
+                    ("bot_name", ASCENDING),
+                    ("chat_id", ASCENDING),
+                ],
+                unique=True,
+            ),
+            IndexModel([("expires_at", ASCENDING)], expireAfterSeconds=0),
+        ]
+
+
+class SupportMessage(BaseEntity):
+    """
+    One message relayed by the support channel, in either direction.
+
+    ``source_key`` (platform:bot:chat:message of the original message) is
+    unique, so a replayed update never forwards or answers twice. The ids of
+    what the bot sent on the other side are kept, so a reply to any of them
+    finds the case again after a restart.
+    """
+
+    source_key: str
+    case_id: str
+    direction: str  # user (user -> admin) | admin (admin -> user)
+    state: str = "sending"  # sending | sent | failed
+    started_at: float = 0
+    sent_at: float | None = None
+    platform: str = ""  # the user's platform
+    chat_id: str = ""  # the user's chat
+    admin_platform: str = ""
+    admin_bot_name: str = ""
+    admin_chat_id: str = ""
+    admin_message_ids: list[str] = Field(default_factory=list)
+    user_message_ids: list[str] = Field(default_factory=list)
+    error: str | None = None
+
+    class Settings:
+        """Unique identity and lookup indexes."""
+
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel([("source_key", ASCENDING)], unique=True),
+            IndexModel([
+                ("admin_platform", ASCENDING),
+                ("admin_chat_id", ASCENDING),
+                ("admin_message_ids", ASCENDING),
+            ]),
+            IndexModel([
+                ("platform", ASCENDING),
+                ("chat_id", ASCENDING),
+                ("user_message_ids", ASCENDING),
+            ]),
+            IndexModel([("chat_id", ASCENDING), ("started_at", ASCENDING)]),
+        ]
+
+
+class SupportCounter(BaseEntity):
+    """Monotonic counter behind the short, readable support case number."""
+
+    name: str
+    value: int = 0
+
+    class Settings:
+        """Unique identity and lookup indexes."""
+
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel([("name", ASCENDING)], unique=True),
         ]
 
 

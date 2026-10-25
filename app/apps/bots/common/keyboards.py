@@ -63,6 +63,7 @@ def main_menu_keyboard() -> ReplyKeyboard:
                 ReplyButton(button("invite")),
                 ReplyButton(button("saved")),
             ],
+            [ReplyButton(button("support"))],
         ],
         # Collapse the menu after a tap so it does not cover the chat and
         # result buttons; the keyboard icon in the input bar reopens it.

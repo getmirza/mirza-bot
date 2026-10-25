@@ -387,6 +387,27 @@ class KurigramEventRenderer:
             message_ids=int(message_id),
         )
 
+    async def copy_message(
+        self,
+        from_chat_id: int | str,
+        message_id: int | str,
+        to_chat_id: int | str,
+        reply_to: int | str | None = None,
+        caption: str | None = None,
+    ) -> object | None:
+        """Copy one message (voice, photo, file...) without the forward header."""
+        kwargs: dict[str, Any] = {}
+        if reply_to:
+            kwargs["reply_parameters"] = ReplyParameters(message_id=int(reply_to))
+        if caption is not None:
+            kwargs["caption"] = caption
+        return await self.client.copy_message(
+            chat_id=_peer_id(to_chat_id),
+            from_chat_id=_peer_id(from_chat_id),
+            message_id=int(message_id),
+            **kwargs,
+        )
+
     async def download_document(
         self, chat_id: int | str, message_id: int | str
     ) -> bytes | None:
