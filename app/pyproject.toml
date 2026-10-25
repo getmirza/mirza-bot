@@ -1,6 +1,6 @@
 [project]
 name = "mirza-bot"
-version = "0.2.51"
+version = "0.2.52"
 description = "Mirza Bot — multi-messenger AI bot gateway (Telegram/Bale) with OCR, transcription, chat, webpage extraction, and credit-based billing"
 readme = "README.md"
 requires-python = ">=3.13"
@@ -17,7 +17,9 @@ dependencies = [
     "python-pptx>=1.0.2",
     "openpyxl>=3.1.5",
     "usso>=0.31.12",
-    "kurigram>=2.2.24",
+    # Pinned: the inbox relies on Kurigram internals (recover_gaps, storage);
+    # the Dockerfile installs from this file (uv.lock is not used there).
+    "kurigram==2.2.26",
     "tgcrypto>=1.2.5",
 ]
 

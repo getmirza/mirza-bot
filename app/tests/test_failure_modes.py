@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -72,26 +73,32 @@ async def test_bale_webhook_rejects_invalid_api_key(client: httpx.AsyncClient) -
 @pytest.mark.asyncio
 async def test_poller_advances_offset_immediately_after_fetch() -> None:
     """
-    Advance offset as soon as updates are fetched and dispatched.
+    Advance offset as soon as updates are stored, before they are processed.
 
     Waiting until processing finishes would let a slow update block the loop
     from ever reaching newer ones (the bug that caused the Bale bot to appear
-    unresponsive for 45+ minutes).
+    unresponsive for 45+ minutes). Storing first keeps a restart from losing
+    the update (see test_bale_inbox.py).
     """
+    from apps.bots.runtime import bale_inbox
+
     bot = AsyncMock()
     bot.last_update_id = None
     bot.me = "test_bot"
     bot.bot_type = "bale"
-    update = MockUpdate(update_id=7)
+    update = MockUpdate(update_id=7, message=SimpleNamespace(message_id=1))
     bot.get_updates = AsyncMock(return_value=[update])
     bot.process_new_updates = AsyncMock()
 
-    process = MagicMock()
-    with patch("apps.bots.runtime.poller._process_updates", process):
+    with patch("apps.bots.runtime.poller._dispatch", MagicMock()) as dispatch:
         await poller._poll_once(bot)
 
-    process.assert_called_once_with(bot, [update])
     assert bot.last_update_id == 7
+    stored = await bale_inbox.collection().find_one({"update_id": 7})
+    assert stored is not None
+    assert stored["state"] == "processing"  # claimed, handed to dispatch
+    (claims,) = dispatch.call_args.args
+    assert [c.ident["update_id"] for c in claims] == [7]
 
 
 @pytest.mark.asyncio

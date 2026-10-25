@@ -443,8 +443,11 @@ class BaleEventRenderer:
             # request goes to api.telegram.org and returns 401 Unauthorized.
             from telebot import asyncio_helper, types
 
-            from apps.bots.bale.bot import BaleToken
+            from apps.bots.bale.bot import BaleToken, mark_visible_send
 
+            # The only raw Bale API send (bypasses BaleBot): mark it too, or a
+            # re-run after a cut would send the document twice.
+            await mark_visible_send()
             params: dict[str, object] = {
                 "chat_id": chat_id,
                 "caption": caption or "",

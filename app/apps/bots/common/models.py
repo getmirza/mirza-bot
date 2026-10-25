@@ -212,3 +212,86 @@ class ActionRequest(BaseEntity):
             *BaseEntity.Settings.indexes,
             IndexModel([("action_key", ASCENDING)], unique=True),
         ]
+
+
+class BaleInboxUpdate(BaseEntity):
+    """
+    One fetched Bale update, stored before its offset is confirmed to Bale.
+
+    The poller only advances ``getUpdates``' offset (which tells Bale to drop
+    the update) after this row exists, so a restart never loses a message.
+    ``(bot_name, update_id)`` is unique: a re-fetched update is handled once.
+    ``side_effect`` is written before the first reply or task submission, so
+    an interrupted update is only re-run when the user has seen nothing yet.
+    """
+
+    bot_name: str
+    update_id: int
+    payload: dict = Field(default_factory=dict)
+    state: str = "received"  # received | processing | done | failed
+    attempts: int = 0
+    lease: str | None = None
+    lease_until: float = 0
+    next_attempt_at: float = 0
+    received_at: float = 0
+    finished_at: float = 0
+    side_effect: str | None = None
+    failure_reason: str | None = None
+    # Set only on done/failed rows; unfinished rows never expire.
+    expire_at: datetime | None = None
+
+    class Settings:
+        """Dedupe key, claim scan, and expiry of finished rows."""
+
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel(
+                [("bot_name", ASCENDING), ("update_id", ASCENDING)], unique=True
+            ),
+            IndexModel([("state", ASCENDING), ("next_attempt_at", ASCENDING)]),
+            IndexModel([("expire_at", ASCENDING)], expireAfterSeconds=0),
+        ]
+
+
+class TelegramInboxUpdate(BaseEntity):
+    """
+    One Telegram update (message or callback query) admitted for handling.
+
+    The start-up catch-up replays updates missed while the bot was down, and
+    may replay ones already handled; ``(bot_name, kind, key)`` is
+    unique, so each is handled once. ``key`` is ``"<chat_id>:<message_id>"``
+    for messages and the callback query id for callbacks. Callbacks are not
+    ``replayable``: their query id expires, so a cut one is never re-run.
+    """
+
+    bot_name: str
+    kind: str  # message | callback
+    key: str
+    chat_id: int | None = None
+    message_id: int | None = None
+    event_date: float = 0
+    payload: dict = Field(default_factory=dict)
+    replayable: bool = True
+    state: str = "received"  # received | processing | done | failed
+    attempts: int = 0
+    lease: str | None = None
+    lease_until: float = 0
+    next_attempt_at: float = 0
+    received_at: float = 0
+    finished_at: float = 0
+    side_effect: str | None = None
+    failure_reason: str | None = None
+    expire_at: datetime | None = None
+
+    class Settings:
+        """Dedupe key, resume scan, and expiry of finished rows."""
+
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel(
+                [("bot_name", ASCENDING), ("kind", ASCENDING), ("key", ASCENDING)],
+                unique=True,
+            ),
+            IndexModel([("state", ASCENDING), ("next_attempt_at", ASCENDING)]),
+            IndexModel([("expire_at", ASCENDING)], expireAfterSeconds=0),
+        ]

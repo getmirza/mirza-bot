@@ -241,7 +241,8 @@ def test_normalize_bale_callback_carries_document_file_ref() -> None:
 
 @pytest.mark.asyncio
 async def test_process_bale_poll_updates() -> None:
-    from apps.bots.runtime.poller import _process_updates
+    from apps.bots.runtime import bale_inbox
+    from apps.bots.runtime.poller import _dispatch, _inbox_items
 
     bot = MagicMock()
     bot.me = "bale_bot"
@@ -264,12 +265,15 @@ async def test_process_bale_poll_updates() -> None:
         date=0,
     )
     update.callback_query = None
+    update.update_id = 1
     with patch(
         "apps.bots.bale.handler.handle_bale_update",
         AsyncMock(),
     ) as handle_mock:
-        _process_updates(bot, [update])
-        await asyncio.sleep(0)
+        await bale_inbox.accept(bot.me, _inbox_items([update]))
+        _dispatch(await bale_inbox.claim_ready(bot.me))
+        for _ in range(5):
+            await asyncio.sleep(0)
     handle_mock.assert_awaited_once()
 
 

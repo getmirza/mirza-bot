@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import logging
 import time
 from typing import Protocol, cast
 
+from apps.bots.runtime import bale_inbox, inbox
 from server.config import Settings
 from utils.sentry_filters import long_poll_scope
 from utils.work_scope import work_scope
@@ -184,37 +186,61 @@ def _update_to_payload(update: object) -> dict:
     return payload
 
 
-async def _handle_update_safely(payload: dict, bot_name: str) -> None:
+async def _handle_logged(payload: dict, bot_name: str) -> None:
+    """Run the shared handler; log failures and shutdown cuts, then re-raise."""
     from apps.bots.bale.handler import handle_bale_update
 
-    # Its own unit of work, not the poll's: one trace ID per update.
+    try:
+        await handle_bale_update(payload, bot_name)
+    except asyncio.CancelledError:
+        # Only the shutdown drain cancels updates; log inside the unit so
+        # the cut update can be found by its trace ID.
+        task = asyncio.current_task()
+        logger.warning(
+            "Bale: update cut by shutdown (%s)",
+            task.get_name() if task else "?",
+        )
+        raise
+    except Exception:
+        logger.exception("Bale: failed to process update")
+        raise
+
+
+async def _handle_update_safely(
+    payload: dict, bot_name: str, claim: inbox.Claim | None = None
+) -> None:
+    """
+    Handle one update as its own unit of work (one trace ID per update).
+
+    With ``claim`` (every polled update) the outcome is recorded in the
+    durable inbox: done, retried, failed, or queued again when shutdown cut
+    it. Without one, a failure is only logged.
+    """
     with work_scope("bale.update"):
-        try:
-            await handle_bale_update(payload, bot_name)
-        except asyncio.CancelledError:
-            # Only the shutdown drain cancels updates; log inside the unit so
-            # the lost update can be found by its trace ID.
-            task = asyncio.current_task()
-            logger.warning(
-                "Bale: update cut by shutdown (%s)",
-                task.get_name() if task else "?",
-            )
-            raise
-        except Exception:
-            logger.exception("Bale: failed to process update")
+        if claim is not None:
+            await inbox.run(claim, lambda p: _handle_logged(p, bot_name))
+            return
+        with contextlib.suppress(Exception):
+            await _handle_logged(payload, bot_name)
 
 
-def _process_updates(bot: PollingBot, updates: list[object]) -> None:
-    bot_name = getattr(bot, "me", "")
+def _inbox_items(updates: list[object]) -> list[tuple[int, dict]]:
+    items: list[tuple[int, dict]] = []
     for update in updates:
+        update_id = getattr(update, "update_id", None)
         payload = _update_to_payload(update)
-        if not payload:
-            continue
-        # Named, so a shutdown that cuts it logs which update was lost.
-        update_id = getattr(update, "update_id", "?")
+        if payload and isinstance(update_id, int):
+            items.append((update_id, payload))
+    return items
+
+
+def _dispatch(claims: list[inbox.Claim]) -> None:
+    """Process claimed updates as background tasks (never block the poll)."""
+    for claim in claims:
+        # Named, so a shutdown that cuts it logs which update was cut.
         task = asyncio.create_task(
-            _handle_update_safely(payload, bot_name),
-            name=f"bale-update-{bot_name}-{update_id}",
+            _handle_update_safely(claim.payload, claim.ident["bot_name"], claim),
+            name=f"bale-update-{claim.label}",
         )
         _background_tasks.add(task)
         task.add_done_callback(_background_tasks.discard)
@@ -224,16 +250,33 @@ async def _poll_once(bot: object) -> None:
     polling_bot = _as_polling_bot(bot)
     if polling_bot is None:
         return
+    bot_name = str(polling_bot.me)
 
     updates = await _fetch_updates(polling_bot)
-    if not updates:
-        return
+    if updates:
+        # Store first, then advance: Bale drops an update only once a later
+        # getUpdates carries a higher offset, so until the inbox row exists
+        # the update stays at Bale and a restart fetches it again. The offset
+        # still advances right after storing, not after processing, so a slow
+        # update never blocks newer ones.
+        try:
+            await bale_inbox.accept(bot_name, _inbox_items(updates))
+        except Exception:
+            inbox.log_error_throttled(
+                logger,
+                "bale-accept",
+                "Bale inbox: could not store fetched updates for %s; "
+                "offset kept, Bale will send them again",
+                bot_name,
+            )
+            return
+        _advance_last_update_id(polling_bot, updates)
+    if updates is not None:
+        # Intake is healthy: fetched and (if any) durably stored.
+        bale_inbox.note_poll_success()
 
-    # Advance the offset as soon as updates are fetched and dispatched, not
-    # after they finish processing — otherwise a slow update would cause the
-    # next get_updates() call to re-fetch the same already-dispatched batch.
-    _advance_last_update_id(polling_bot, updates)
-    _process_updates(polling_bot, updates)
+    # New updates, retries that are due, and updates a restart cut off.
+    _dispatch(await bale_inbox.claim_ready(bot_name))
 
 
 def _optional_attr(d: dict, msg: object, key: str, attr: str | None = None) -> None:
@@ -382,30 +425,74 @@ def _bale_bots() -> list[object]:
     return bots
 
 
+# One poll (getUpdates long-poll + inbox writes) never takes this long; if it
+# does, something hangs and the loop moves on (the batch is fetched again and
+# deduplicated by the inbox, since its offset was not advanced).
+POLL_CYCLE_TIMEOUT_SECONDS = 120.0
+METRICS_INTERVAL_SECONDS = 15.0
+
+
+async def _refresh_metrics() -> None:
+    try:
+        await bale_inbox.refresh_metrics()
+    except Exception:
+        logger.warning("Bale inbox: metrics refresh failed", exc_info=True)
+
+
+async def _poll_all() -> None:
+    for bot in _bale_bots():
+        with work_scope("bale.poll"):
+            try:
+                await asyncio.wait_for(
+                    _poll_once(bot), timeout=POLL_CYCLE_TIMEOUT_SECONDS
+                )
+            except TimeoutError:
+                logger.exception(
+                    "Bale polling: one poll for %s took over %.0fs; moving on",
+                    bot,
+                    POLL_CYCLE_TIMEOUT_SECONDS,
+                )
+            except Exception:
+                inbox.log_error_throttled(
+                    logger, "bale-poll", "Bale polling: error for %s", bot
+                )
+
+
 async def _polling_loop(interval: float) -> None:
+    """
+    Poll forever; no error ends the loop (only cancellation at shutdown).
+
+    A stalled loop shows as a stale
+    ``mirza_bot_bale_last_poll_success_timestamp_seconds`` and a growing
+    ``mirza_bot_bale_inbox_oldest_unprocessed_age_seconds``.
+    """
     logger.info(
         "Bale polling started (interval=%.1fs, long-poll timeout=10s)", interval
     )
     heartbeat_interval = max(300, interval * 10)
     total_slept = 0.0
+    next_metrics = 0.0
     while True:
-        for bot in _bale_bots():
-            with work_scope("bale.poll"):
-                try:
-                    await _poll_once(bot)
-                except Exception:
-                    logger.exception("Bale polling: error for %s", bot)
+        try:
+            await _poll_all()
+            if time.monotonic() >= next_metrics:
+                next_metrics = time.monotonic() + METRICS_INTERVAL_SECONDS
+                await _refresh_metrics()
 
-        total_slept += interval
-        if total_slept >= heartbeat_interval:
-            first = next(iter(_bale_bots()), None)
-            uid = getattr(first, "last_update_id", None) if first else None
-            logger.info(
-                "Polling heartbeat (%.0fs): updates_consumed=%s",
-                heartbeat_interval,
-                uid,
+            total_slept += interval
+            if total_slept >= heartbeat_interval:
+                first = next(iter(_bale_bots()), None)
+                uid = getattr(first, "last_update_id", None) if first else None
+                logger.info(
+                    "Polling heartbeat (%.0fs): updates_consumed=%s",
+                    heartbeat_interval,
+                    uid,
+                )
+                total_slept = 0.0
+        except Exception:
+            inbox.log_error_throttled(
+                logger, "bale-loop", "Bale polling: loop iteration failed; continuing"
             )
-            total_slept = 0.0
 
         await asyncio.sleep(interval)
 

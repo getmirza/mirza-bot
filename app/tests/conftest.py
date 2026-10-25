@@ -30,6 +30,13 @@ def setup_debugpy() -> None:
 
 @pytest.fixture(scope="session")
 def mongo_client() -> Generator[object]:
+    # TEST_MONGO_URI runs the tests against a real (throwaway!) MongoDB, e.g.
+    # to check the durable inbox beyond what mongomock emulates.
+    if uri := os.getenv("TEST_MONGO_URI"):
+        from pymongo import AsyncMongoClient
+
+        yield AsyncMongoClient(uri)
+        return
     from mongomock_motor import AsyncMongoMockClient
 
     mongo_client: AsyncMongoMockClient = AsyncMongoMockClient()
@@ -38,6 +45,8 @@ def mongo_client() -> Generator[object]:
 
 # Async setup function to initialize the database with Beanie
 async def init_db(mongo_client: object) -> None:
+    if os.getenv("TEST_MONGO_URI"):
+        await mongo_client.drop_database("test_db")  # type: ignore[attr-defined]
     database = mongo_client.get_database("test_db")
 
     # Patch mongomock Database.list_collection_names to accept extra kwargs
@@ -72,12 +81,30 @@ async def db(mongo_client: object) -> AsyncGenerator[None]:
 @pytest_asyncio.fixture(autouse=True)
 async def isolated_delivery_state(db: None) -> AsyncGenerator[None]:
     """Keep durable delivery/action/support records isolated between scenarios."""
-    from apps.bots.common.models import ActionRequest, FeedbackCase, TaskDelivery
+    from apps.bots.common.models import (
+        ActionRequest,
+        BaleInboxUpdate,
+        FeedbackCase,
+        TaskDelivery,
+        TelegramInboxUpdate,
+    )
 
-    for model in (ActionRequest, FeedbackCase, TaskDelivery):
+    for model in (
+        ActionRequest,
+        BaleInboxUpdate,
+        FeedbackCase,
+        TaskDelivery,
+        TelegramInboxUpdate,
+    ):
         await model.delete_all()
     yield
-    for model in (ActionRequest, FeedbackCase, TaskDelivery):
+    for model in (
+        ActionRequest,
+        BaleInboxUpdate,
+        FeedbackCase,
+        TaskDelivery,
+        TelegramInboxUpdate,
+    ):
         await model.delete_all()
 
 
