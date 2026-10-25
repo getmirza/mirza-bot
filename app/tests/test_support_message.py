@@ -55,18 +55,27 @@ def _env():
 
 
 @pytest.mark.asyncio
-async def test_sends_to_bale_admin_with_escaped_text(client: httpx.AsyncClient, bots) -> None:
+async def test_sends_to_bale_admin_with_escaped_text(
+    client: httpx.AsyncClient, bots
+) -> None:
     bale, tg = bots
     resp = await client.post(
         URL,
-        json={"text": "ضبط <b>گم</b> شد", "contact": "0912", "app": "qalam", "app_version": "0.9.33"},
+        json={
+            "text": "ضبط <b>گم</b> شد",
+            "contact": "0912",
+            "app": "qalam",
+            "app_version": "0.9.33",
+        },
     )
     assert resp.status_code == 202, resp.text
     assert tg.sent == []
     [(chat, text)] = bale.sent
     assert chat == 888
     assert support.SUPPORT_ADMIN_TAG in text
-    assert "user: u-1" in text and "contact: 0912" in text and "app: qalam 0.9.33" in text
+    assert (
+        "user: u-1" in text and "contact: 0912" in text and "app: qalam 0.9.33" in text
+    )
     assert "&lt;b&gt;گم&lt;/b&gt;" in text and "<b>" not in text
 
 

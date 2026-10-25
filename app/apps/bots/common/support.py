@@ -1,4 +1,4 @@
-"""Support messages from signed-in app users (Mirza Qalam), delivered to the admin chat."""
+"""Support messages from signed-in app users (Mirza Qalam), sent to the admin chat."""
 
 from __future__ import annotations
 
@@ -96,14 +96,25 @@ async def send_support_message(
         chat_id = _admin_chat_id(platform)
         renderer = get_renderer_for_platform(platform)
         inner = getattr(renderer, "_renderer", renderer)
-        if chat_id is None or renderer is None or getattr(inner, "platform", platform) != platform:
+        if (
+            chat_id is None
+            or renderer is None
+            or getattr(inner, "platform", platform) != platform
+        ):
             continue
         try:
             await renderer.send_text(chat_id, text)
         except Exception:
-            logger.exception("support: delivery failed platform=%s user=%s", platform, uid)
+            logger.exception(
+                "support: delivery failed platform=%s user=%s", platform, uid
+            )
             continue
-        logger.info("support.message sent platform=%s user=%s chars=%d", platform, uid, len(msg.text))
+        logger.info(
+            "support.message sent platform=%s user=%s chars=%d",
+            platform,
+            uid,
+            len(msg.text),
+        )
         return {"status": "sent"}
     _recent[uid].pop()  # not delivered: do not count it against the user
     raise HTTPException(status_code=503, detail="Support chat is not available")
