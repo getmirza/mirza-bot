@@ -608,8 +608,13 @@ async def finish_async_publish(
     renderer: _BlogRenderer,
     chat_id: int | str,
     message_id: int | str | None,
-) -> None:
-    """Publish a completed async article draft and notify the admin chat."""
+) -> bool:
+    """Publish a completed async article draft and notify the admin chat.
+
+    Returns True only when the blog accepted the article. A handled failure
+    (unusable draft, quality rejection, publish error) offers the admin a
+    retry and returns False.
+    """
     title = str(meta.get("blog_title") or meta.get("blog_topic") or "مقاله")
     try:
         article = _parse_json(result_text)
@@ -622,7 +627,7 @@ async def finish_async_publish(
             _retry_message(title, "پیش‌نویس قابل‌خواندن نبود."),
             inline_keyboard=_retry_keyboard(str(meta.get("blog_token") or "")),
         )
-        return
+        return False
     topic = meta.get("blog_topic")
     if topic and not article.get("topic"):
         article["topic"] = topic
@@ -636,7 +641,7 @@ async def finish_async_publish(
             _retry_message(title, f"پیش‌نویس از بررسی کیفیت رد شد: {issue_list}"),
             inline_keyboard=_retry_keyboard(str(meta.get("blog_token") or "")),
         )
-        return
+        return False
     try:
         published = await _publish(article)
     except httpx.HTTPStatusError as exc:
@@ -653,7 +658,7 @@ async def finish_async_publish(
             _retry_message(title, "وبلاگ انتشار این پیش‌نویس را نپذیرفت."),
             inline_keyboard=_retry_keyboard(str(meta.get("blog_token") or "")),
         )
-        return
+        return False
     except Exception:
         logger.exception("Blog article publish failed")
         await _notify_admin(
@@ -663,7 +668,7 @@ async def finish_async_publish(
             _retry_message(title, "انتشار مقاله به خطا خورد."),
             inline_keyboard=_retry_keyboard(str(meta.get("blog_token") or "")),
         )
-        return
+        return False
     token = meta.get("blog_token")
     state = _read_state()
     proposal = state.get("proposal")
@@ -678,6 +683,7 @@ async def finish_async_publish(
         f"{_image_fallback_note(published.image_error)}",
         inline_keyboard=kb.InlineKeyboard(),
     )
+    return True
 
 
 def _image_fallback_note(image_error: str | None) -> str:

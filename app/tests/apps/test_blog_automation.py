@@ -394,7 +394,7 @@ async def test_finish_async_publish_publishes_and_clears_proposal() -> None:
         ),
         patch.object(blog_automation, "_write_state") as write_state,
     ):
-        await blog_automation.finish_async_publish(
+        published = await blog_automation.finish_async_publish(
             result_text=article_json,
             meta={"blog_token": "tok", "blog_topic": "موضوع"},
             renderer=renderer,
@@ -402,6 +402,7 @@ async def test_finish_async_publish_publishes_and_clears_proposal() -> None:
             message_id=2,
         )
 
+    assert published is True
     publish.assert_awaited_once()
     assert "proposal" not in write_state.call_args.args[0]
     renderer.edit_message.assert_awaited_once()
@@ -441,13 +442,14 @@ def test_blocks_converts_code_to_blockquote() -> None:
 async def test_finish_async_publish_soft_fails_on_bad_json() -> None:
     renderer = AsyncMock()
     with patch.object(blog_automation, "_publish", AsyncMock()) as publish:
-        await blog_automation.finish_async_publish(
+        published = await blog_automation.finish_async_publish(
             result_text='{"title": "broken"',
             meta={"blog_token": "tok", "blog_title": "عنوان"},
             renderer=renderer,
             chat_id=1,
             message_id=2,
         )
+    assert published is False
     publish.assert_not_awaited()
     renderer.edit_message.assert_awaited_once()
     assert "قابل‌خواندن" in renderer.edit_message.await_args.args[2]
