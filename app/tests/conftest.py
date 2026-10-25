@@ -85,6 +85,9 @@ async def isolated_delivery_state(db: None) -> AsyncGenerator[None]:
         ActionRequest,
         BaleInboxUpdate,
         FeedbackCase,
+        SupportCounter,
+        SupportMessage,
+        SupportPending,
         TaskDelivery,
         TelegramInboxUpdate,
     )
@@ -93,6 +96,9 @@ async def isolated_delivery_state(db: None) -> AsyncGenerator[None]:
         ActionRequest,
         BaleInboxUpdate,
         FeedbackCase,
+        SupportCounter,
+        SupportMessage,
+        SupportPending,
         TaskDelivery,
         TelegramInboxUpdate,
     ):
@@ -102,6 +108,9 @@ async def isolated_delivery_state(db: None) -> AsyncGenerator[None]:
         ActionRequest,
         BaleInboxUpdate,
         FeedbackCase,
+        SupportCounter,
+        SupportMessage,
+        SupportPending,
         TaskDelivery,
         TelegramInboxUpdate,
     ):

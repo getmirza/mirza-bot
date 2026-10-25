@@ -312,6 +312,12 @@ async def recover_once() -> None:
         })
     )
     OVERDUE.set(await collection().count_documents({"processing_state": "timeout"}))
+    try:
+        from apps.bots.common import support
+
+        await support.refresh_metrics()
+    except Exception:
+        logger.warning("support metrics refresh failed", exc_info=True)
 
 
 async def _run() -> None:

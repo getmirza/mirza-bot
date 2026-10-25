@@ -8,7 +8,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 
-from apps.bots.common import support
+from apps.bots.common import support_api as support
 from apps.bots.common.renderer_registry import _renderers
 from server.config import Settings
 from server.server import app as fastapi_app

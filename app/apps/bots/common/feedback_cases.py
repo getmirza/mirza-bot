@@ -22,6 +22,7 @@ LABELS = {
     "investigating": "در بررسی",
     "needs_evidence": "نیازمند شواهد",
     "escalated": "ارجاع‌شده",
+    "answered": "پاسخ داده‌شده",
     "resolved": "حل‌شده",
 }
 

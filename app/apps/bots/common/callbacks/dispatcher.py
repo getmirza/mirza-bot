@@ -67,9 +67,12 @@ async def _handle_callback_event(
             )
 
         data = event.data or ""
+        from apps.bots.common import support
         from apps.bots.common.feedback_cases import handle_status_callback
 
-        if await handle_status_callback(event, ctx):
+        if await support.handle_callback(
+            event, ctx, locale
+        ) or await handle_status_callback(event, ctx):
             return
         from apps.ai.replay import handle_replay_callback
         from apps.bots.blog_automation import handle_callback as handle_blog_callback
