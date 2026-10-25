@@ -80,6 +80,7 @@ messages:
     • Send a link: read and summarize
     • In groups, reply to a message and mention the bot
     • Tap ⭐ Save under a result to keep it, and open your list with /saved
+    • Support: write "support" here and describe the problem to reach the Mirza team, or message @mahdikiani on Telegram.
 
     Result buttons cover translate, summarize, notes, and questions.
 
@@ -145,7 +146,7 @@ messages:
   ai_error: "The AI service is temporarily unavailable. Please try again."
   ai_busy: "The AI service is busy right now and could not answer this message. Please send it again in a few minutes.\nReference code: {ref}"
   ai_busy_model: "The model you chose ({model}) is busy right now and could not answer this message. It may stay busy for a while: pick another model in ⚙️ Settings, or send the message again later.\nReference code: {ref}"
-  feedback_received: "Your feedback was received and sent straight to the Mirza team. We will review it shortly. 🙏"
+  feedback_received: "Your feedback was received and sent straight to the Mirza team. We will review it shortly. For urgent help you can also message @mahdikiani on Telegram. 🙏"
   context_limit_exceeded: "This conversation or document is too long for the model. Send a shorter message, reply to a shorter chain, or use a smaller document."
   file_processing_error: "An error occurred while processing the file."
   convert_failed_service: "Could not convert to {format}: the conversion service returned an error. Please press the button again in a few minutes. Reference: {ref}"
