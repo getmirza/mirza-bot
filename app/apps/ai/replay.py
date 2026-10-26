@@ -12,6 +12,7 @@ admin ``/replay <uid>`` command, and ``scripts/replay_tasks.py``.
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
 
 from apps.ai import task_lifecycle
