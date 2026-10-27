@@ -35,8 +35,8 @@ _FORWARD_CLAIM_TTL = 6 * 60 * 60
 
 # Apologies promise a result later, so they never count as meeting the need.
 _PROCESSING_PREFIXES = (
-    "این فایل رو قبلاً گرفتم",
-    "I've received this file before",
+    "این محتوا رو قبلاً گرفتم",
+    "I've received this content before",
     "دارم",
     "درخواستت توی صف",
     "هنوز نتونستم",

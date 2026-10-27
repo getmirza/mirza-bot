@@ -150,6 +150,29 @@ async def test_renamed_file_is_submitted_once_and_gets_independent_delivery():
     assert second_meta["reused_input"] is True
 
 
+async def test_same_subscriber_update_keeps_one_delivery_identity():
+    meta = {"chat_id": 1, "message_id": 11, "reply_to_message_id": 10, "bot_name": "bot"}
+    with (
+        patch("apps.ai.pending_tasks.add", AsyncMock()),
+        patch("apps.ai.pending_tasks.get", AsyncMock(return_value=None)),
+    ):
+        first = await input_reuse.subscribe("record", "transcribe", "user", meta)
+        second = await input_reuse.subscribe(
+            "record", "transcribe", "user", {**meta, "message_id": 99}
+        )
+    assert first == second
+
+
+async def test_delivery_recovery_uses_shared_source_not_synthetic_provider_id():
+    from apps.ai.task_poller import _handle_completed_task
+
+    task = {"task_uid": "reuse-test", "task_type": "transcribe",
+            "meta_data": {"reused_input": True}}
+    with patch.object(input_reuse, "poll_subscriber", AsyncMock()) as poll:
+        await _handle_completed_task(task)
+    assert poll.await_args.args[0] == task
+
+
 async def test_failed_upload_releases_claim_but_uncertain_submission_does_not():
     user = str(uuid4())
     kwargs = dict(event=MessageEvent(chat_id=1, message_id=10), bot_name="bot",

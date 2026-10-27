@@ -75,6 +75,12 @@ async def _handle_completed_task(task: dict) -> None:
     task_uid = task["task_uid"]
     task_type = task["task_type"]
 
+    if meta.get("reused_input"):
+        from apps.ai import input_reuse
+
+        await input_reuse.poll_subscriber(task, time.time())
+        return
+
     try:
         if task_type == "ocr":
             result = await OCRClient.get_result(task_uid)

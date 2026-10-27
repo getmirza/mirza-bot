@@ -9,7 +9,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from uuid import uuid4
 
 from pymongo.errors import DuplicateKeyError
 
@@ -107,6 +106,15 @@ async def source_task(record_id: str, user_id: str, workspace_id: str) -> str | 
     return str(record["task_uid"]) if record and record.get("task_uid") else None
 
 
+def _request_identity(meta: dict) -> str:
+    """The source message identifies a delivery, not its replaceable status message."""
+    return json.dumps([
+        meta.get("platform") or "telegram", meta.get("bot_name"),
+        str(meta.get("chat_id")), str(meta.get("message_thread_id") or ""),
+        str(meta.get("reply_to_message_id") or meta.get("message_id")),
+    ])
+
+
 async def subscribe(record_id: str, task_type: str, user_id: str, meta: dict) -> str:
     """Create a fresh delivery receipt and immediately check the shared result."""
     import time
@@ -114,7 +122,8 @@ async def subscribe(record_id: str, task_type: str, user_id: str, meta: dict) ->
     from apps.ai import pending_tasks
     from apps.ai.task_poller import _poll_task
 
-    task_uid = f"reuse-{uuid4()}"
+    identity = hashlib.sha256((record_id + _request_identity(meta)).encode()).hexdigest()
+    task_uid = f"reuse-{identity}"
     meta = {**meta, "input_reuse_id": record_id, "reused_input": True}
     await pending_tasks.add(
         task_uid=task_uid, task_type=task_type, user_id=user_id, meta_data=meta
@@ -175,6 +184,18 @@ async def poll_subscriber(task: dict, now: float) -> None:
         str(meta.get("workspace_id") or task.get("user_id") or ""),
     )
     if not source_uid:
+        return
+    from apps.ai import delivery_ledger
+
+    source = await delivery_ledger.get(source_uid)
+    if source and _request_identity(source.get("meta_data") or {}) == _request_identity(meta):
+        # Redelivery of the same inbound update is not a new user request.
+        if source.get("delivery_state") == "delivered" and source.get("message_ids"):
+            await delivery_ledger.collection().update_one(
+                {"task_uid": task["task_uid"]},
+                {"$set": {"delivery_state": "delivered", "processing_state": "completed",
+                          "message_ids": source["message_ids"]}},
+            )
         return
     endpoint, label = task_poller._FETCH_MAP[task["task_type"]]
     try:
