@@ -225,6 +225,30 @@ async def test_delivery_recovery_uses_shared_source_not_synthetic_provider_id():
     assert poll.await_args.args[0] == task
 
 
+async def test_duplicate_of_original_message_adopts_confirmed_receipt():
+    from apps.ai import delivery_ledger, pending_tasks
+
+    user = str(uuid4())
+    record_id, _ = await input_reuse.claim(b"audio", user, "workspace", "transcribe")
+    source = "source-" + user
+    alias = "reuse-" + user
+    meta = {"chat_id": 1, "message_id": 11, "reply_to_message_id": 10,
+            "workspace_id": "workspace", "bot_name": "bot"}
+    await input_reuse.bind(record_id, source)
+    await pending_tasks.add(source, "transcribe", user, meta)
+    await delivery_ledger.collection().update_one(
+        {"task_uid": source}, {"$set": {"delivery_state": "delivered", "message_ids": ["99"]}}
+    )
+    await pending_tasks.add(alias, "transcribe", user, {
+        **meta, "reused_input": True, "input_reuse_id": record_id,
+    })
+    with patch("apps.ai.pending_tasks.remove", AsyncMock()) as remove:
+        await input_reuse.poll_subscriber(await delivery_ledger.get(alias), time.time())
+    remove.assert_awaited_once_with(alias)
+    row = await delivery_ledger.get(alias)
+    assert row["delivery_state"] == "delivered" and row["message_ids"] == ["99"]
+
+
 async def test_failed_upload_releases_claim_but_uncertain_submission_does_not():
     user = str(uuid4())
     kwargs = {

@@ -231,6 +231,9 @@ async def poll_subscriber(task: dict, now: float) -> None:
                     }
                 },
             )
+            from apps.ai import pending_tasks
+
+            await pending_tasks.remove(task["task_uid"])
         return
     endpoint, label = task_poller._FETCH_MAP[task["task_type"]]
     try:
