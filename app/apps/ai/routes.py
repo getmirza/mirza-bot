@@ -1066,6 +1066,19 @@ async def _notify_admin_task_error(
     )
 
 
+def _task_failure_reason(
+    *, upstream_credit: bool, insufficient: bool, reader_access_denied: bool
+) -> str:
+    """Keep actionable failure categories distinct in the event stream."""
+    if upstream_credit:
+        return "upstream_credit"
+    if insufficient:
+        return "insufficient_quota"
+    if reader_access_denied:
+        return "link_access_denied"
+    return "processing_error"
+
+
 async def _notify_task_error(payload: TaskWebhookPayload) -> None:
     from apps.ai import pending_tasks
 
@@ -1113,14 +1126,10 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
             telegram_user_id=str(meta.get("telegram_user_id") or "") or None,
             workspace_name=str(meta.get("workspace_name") or "") or None,
             attributes={
-                "reason": (
-                    "upstream_credit"
-                    if upstream_credit
-                    else "insufficient_quota"
-                    if insufficient
-                    else "link_access_denied"
-                    if reader_access_denied
-                    else "processing_error"
+                "reason": _task_failure_reason(
+                    upstream_credit=upstream_credit,
+                    insufficient=insufficient,
+                    reader_access_denied=reader_access_denied,
                 ),
                 "provider_report_present": bool(raw_error),
                 "prompt_title": prompt_title(
