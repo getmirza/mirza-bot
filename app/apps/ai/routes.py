@@ -1171,7 +1171,8 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
             payload=payload,
             meta=meta,
             error_text=text(
-                "messages.openrouter_unavailable", locale=str(meta.get("locale") or "fa")
+                "messages.openrouter_unavailable",
+                locale=str(meta.get("locale") or "fa"),
             ),
             raw_error=raw_error,
             upstream_credit=True,

@@ -1,5 +1,8 @@
 # Mirza Bot — Multi-Messenger AI Gateway
 
+Bot contracts: [voice and failure messages](docs/bot-voice.md),
+[Telegram result delivery](docs/telegram-result-delivery.md).
+
 یک gateway هوش مصنوعی چندپیام‌رسانه که به عنوان **Thin Client** برای سرویس‌های پشتیبان (عمدتاً ai-toolkit) عمل می‌کند. هوش مصنوعی مستقیماً در این پروژه اجرا نمی‌شود.
 
 ---

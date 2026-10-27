@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
 from unittest.mock import AsyncMock, patch
 
@@ -154,7 +154,7 @@ async def test_auto_retry_reports_replay_error_as_not_retried() -> None:
 
 
 @contextmanager
-def _error_env(*, retried: bool) -> Iterator[tuple[AsyncMock, AsyncMock]]:
+def _error_env(*, retried: bool) -> Generator[tuple[AsyncMock, AsyncMock]]:
     renderer = AsyncMock()
     with ExitStack() as stack:
         stack.enter_context(
