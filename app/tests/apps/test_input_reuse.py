@@ -74,6 +74,16 @@ async def test_subscriber_fetches_source_but_delivers_to_its_own_message():
     assert payload.meta_data["reply_to_message_id"] == 20
     durable = await delivery_ledger.get(alias)
     assert durable["prepared_artifact_id"] == str(artifact.id)
+    from apps.ai.routes import _prepare_completed_result_for_delivery
+
+    with patch("apps.ai.routes._transform_completed_result", AsyncMock()) as transform:
+        prepared = await _prepare_completed_result_for_delivery(
+            payload=payload, content_type="voice", meta=meta, result="raw result",
+            user_prompt="summarize", locale="fa", renderer=AsyncMock(),
+            chat_id=1, user_id=user,
+        )
+    transform.assert_not_awaited()
+    assert prepared == ("prepared result", "raw result")
 
 
 async def test_concurrent_claims_have_one_owner_and_survive_new_reads():
@@ -192,6 +202,27 @@ async def test_renamed_file_is_submitted_once_and_gets_independent_delivery():
     assert second_meta["reply_to_message_id"] == 20
     assert second_meta["message_id"] == 21
     assert second_meta["reused_input"] is True
+
+
+async def test_concurrent_file_submissions_call_provider_once():
+    user = str(uuid4())
+    with (
+        patch.object(media_flow, "upload_bytes", AsyncMock(return_value="https://media/file")) as upload,
+        patch.object(media_flow, "submit_transcribe_url", AsyncMock(return_value="source-" + user)) as submit,
+        patch("apps.ai.pending_tasks.add", AsyncMock()),
+        patch("apps.ai.pending_tasks.get", AsyncMock(return_value=None)),
+        patch.object(media_flow, "_record_job_received", AsyncMock()),
+    ):
+        ids = await asyncio.gather(*[
+            media_flow.submit_file_bytes(
+                event=MessageEvent(chat_id=1, message_id=n), bot_name="bot",
+                file_bytes=b"recording", file_name=f"file-{n}.ogg",
+                response_message_id=n + 100, content_type="voice", user_id=user,
+            ) for n in range(1, 21)
+        ])
+    upload.assert_awaited_once()
+    submit.assert_awaited_once()
+    assert len(set(ids)) == 20
 
 
 async def test_same_subscriber_update_keeps_one_delivery_identity():
