@@ -44,8 +44,8 @@ TRANSCRIBE_UNKNOWN_DURATION_SECONDS = 600.0
 
 # Every apology starts with one of these, so watchdogs never count it as
 # the final answer to a request.
-APOLOGY_PREFIXES = ("پوزش", "Sorry")
-NON_FINAL_PREFIXES = ("در حال", "Processing", *APOLOGY_PREFIXES)
+APOLOGY_PREFIXES = ("هنوز نتونستم", "هنوز دارم", "پوزش", "Sorry")
+NON_FINAL_PREFIXES = ("دارم", "درخواستت توی صف", "در حال", "Processing", *APOLOGY_PREFIXES)
 
 _DELAY_CLAIM_PREFIX = "recovery_delay_apology:"
 _DELAY_CLAIM_TTL = 86400

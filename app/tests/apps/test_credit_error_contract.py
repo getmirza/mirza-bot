@@ -52,3 +52,20 @@ def test_persian_failure_copy_does_not_promise_unconfirmed_recovery():
         assert "پوزش" not in value
         assert "پس از رفع" not in value
         assert "لازم نیست دوباره" not in value
+
+
+async def test_balance_lookup_failure_still_explains_credit_not_technical_recovery():
+    from apps.ai.routes import _insufficient_quota_message
+
+    with patch("utils.clients.finance.SaasClient.get_quota", AsyncMock(side_effect=TimeoutError)):
+        message = await _insufficient_quota_message("owner", "fa")
+    assert "اعتبارت" in message and "شارژ" in message
+    assert "تیم فنی" not in message
+
+
+def test_new_credit_messages_do_not_count_as_delivered_results():
+    from apps.ai.user_needs_assurance import is_satisfying_reply
+
+    for key in ("insufficient_credits", "insufficient_quota_task", "insufficient_quota_postpaid"):
+        value = text(f"messages.{key}", locale="fa", quota="0", unit="سکه", headroom="0", debt="10")
+        assert not is_satisfying_reply(content=value, content_type="text")

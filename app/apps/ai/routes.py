@@ -973,6 +973,7 @@ async def _insufficient_quota_message(
                 locale=locale,
                 headroom=headroom,
                 debt=debt,
+                quota=quota,
                 required=required,
                 shortfall=shortfall,
                 unit=unit,
@@ -991,6 +992,7 @@ async def _insufficient_quota_message(
             locale=locale,
             headroom=headroom,
             debt=debt,
+            quota=quota,
             unit=unit,
         )
     return text(
@@ -1140,9 +1142,44 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
         await pending_tasks.remove(payload.uid)
         return
 
-    # Most processing failures are transient: retry once before the user
-    # sees anything. A failed retry apologises and promises the result,
-    # which the admin delivers with the replay button.
+    # Quota is an account action, not a transient processing failure. Show the
+    # actual billing scope and payment controls without submitting another task.
+    if insufficient:
+        await _show_task_error(
+            renderer,
+            payload=payload,
+            meta=meta,
+            error_text=await _insufficient_quota_message(
+                str(user_id) if user_id else None,
+                str(meta.get("locale") or "fa"),
+                workspace_id=str(meta.get("workspace_id") or "") or None,
+                raw_error=raw_error,
+            ),
+            raw_error=raw_error,
+            upstream_credit=False,
+            insufficient=True,
+            notify_admin=False,
+        )
+        await pending_tasks.remove(payload.uid)
+        return
+
+    # Provider funding is separate from the user's balance; do not ask the
+    # user to top up or create another provider task for that failure either.
+    if upstream_credit:
+        await _show_task_error(
+            renderer,
+            payload=payload,
+            meta=meta,
+            error_text=text(
+                "messages.openrouter_unavailable", locale=str(meta.get("locale") or "fa")
+            ),
+            raw_error=raw_error,
+            upstream_credit=True,
+            insufficient=False,
+            notify_admin=False,
+        )
+        await pending_tasks.remove(payload.uid)
+        return
 
     # Delivery retries must not create another billable provider task.
     from apps.ai import recovery
