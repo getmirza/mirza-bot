@@ -48,6 +48,8 @@ _PROCESSING_PREFIXES = (
     "Sorry",
 )
 _ERROR_SNIPPETS = (
+    "فعلاً نمی‌تونم این لینک رو بخونم",
+    "I can't read this link right now",
     "اعتبارت برای این درخواست کافی نیست",
     "از «خرید سکه» حسابت رو شارژ کن",
     "خطایی رخ داد",

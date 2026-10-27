@@ -55,6 +55,7 @@ buttons:
   support_cancel: "Cancel"
 
 messages:
+  link_access_denied: "I can't read this link right now. You can paste the text or send the file here so I can work on it."
   start: |
     Hi. Send text, a file, voice, video, image, PDF, a YouTube link, or a Google Drive link.
 

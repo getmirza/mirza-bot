@@ -11,6 +11,14 @@ relevant account/workspace balance and offer the existing purchase button;
 they must not enter generic processing recovery or submit another paid task.
 Provider funding failures must not ask the user to recharge their own account.
 
+Jina Reader HTTP 403 responses have a separate link-access message offering
+paste/upload as alternatives. Do not automatically replay the same denied
+request, promise later delivery, or infer from HTTP 403 that the entire site is
+unsupported. GitHub remains a webpage URL; this rule applies to any site when
+the reader reports access denied. HTTP 404/429/500 and unrelated providers'
+403 errors keep their own processing paths. Regression checks:
+`app/tests/apps/test_reader_access_errors.py`.
+
 When changing progress/error text, preserve its classification in recovery and
 user-needs monitoring. A friendly status update is still not a final result.
 

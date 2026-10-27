@@ -1088,6 +1088,9 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
         raw_error = str(payload.result)
     upstream_credit = bool(raw_error) and is_upstream_credit_error(raw_error)
     insufficient = bool(raw_error) and is_insufficient_credit_error(raw_error)
+    reader_access_denied = bool(
+        re.fullmatch(r"Jina Reader error:\s*403", raw_error.strip(), re.IGNORECASE)
+    )
     should_notify_admin = not insufficient and not upstream_credit
 
     if user_id:
@@ -1115,6 +1118,8 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
                     if upstream_credit
                     else "insufficient_quota"
                     if insufficient
+                    else "link_access_denied"
+                    if reader_access_denied
                     else "processing_error"
                 ),
                 "provider_report_present": bool(raw_error),
@@ -1176,6 +1181,26 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
             ),
             raw_error=raw_error,
             upstream_credit=True,
+            insufficient=False,
+            notify_admin=False,
+        )
+        await pending_tasks.remove(payload.uid)
+        return
+
+    # Reader access denial is not evidence that a whole site is unsupported.
+    # Explain what could not be read and offer text/file input; do not submit
+    # the same blocked request again or promise eventual delivery.
+    if reader_access_denied:
+        await _show_task_error(
+            renderer,
+            payload=payload,
+            meta=meta,
+            error_text=text(
+                "messages.link_access_denied",
+                locale=str(meta.get("locale") or "fa"),
+            ),
+            raw_error=raw_error,
+            upstream_credit=False,
             insufficient=False,
             notify_admin=False,
         )
