@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from uuid import uuid4
 
 from pymongo.errors import DuplicateKeyError
 
 from apps.bots.common.models import InputReuseRecord
+
+logger = logging.getLogger(__name__)
 
 # Bump when the extraction defaults change materially (provider/model/language).
 PROCESSING_REVISION = "extraction-v1"
@@ -24,7 +27,9 @@ def fingerprint(
 ) -> str:
     """File names and transport identifiers do not define input identity."""
     content_hash = hashlib.sha256(content).hexdigest()
-    scope = [PROCESSING_REVISION, user_id, workspace_id, task_type, content_hash, options or {}]
+    scope = [
+        PROCESSING_REVISION, user_id, workspace_id, task_type, content_hash, options or {}
+    ]
     return hashlib.sha256(
         json.dumps(scope, sort_keys=True, ensure_ascii=False).encode("utf-8")
     ).hexdigest()
@@ -84,7 +89,8 @@ async def observe(task_uid: str, status: str) -> None:
     """Failed generations stop accepting new subscribers, but keep old routing."""
     if status not in {"completed", "error"}:
         return
-    changes: dict = {"$set": {"state": "completed" if status == "completed" else "failed"}}
+    state = "completed" if status == "completed" else "failed"
+    changes: dict = {"$set": {"state": state}}
     if status == "error":
         changes["$unset"] = {"active_key": ""}
     await InputReuseRecord.get_pymongo_collection().update_one(
@@ -121,13 +127,14 @@ async def subscribe(record_id: str, task_type: str, user_id: str, meta: dict) ->
         try:
             await renderer.edit_message(
                 meta["chat_id"], meta["message_id"],
-                text("messages.input_reuse_waiting", locale=str(meta.get("locale") or "fa")),
+                text(
+                    "messages.input_reuse_waiting",
+                    locale=str(meta.get("locale") or "fa"),
+                ),
             )
         except Exception:
             # The durable subscriber still gets its final delivery attempt.
-            import logging
-
-            logging.getLogger(__name__).exception("Could not show input reuse status")
+            logger.exception("Could not show input reuse status")
     record = await pending_tasks.get(task_uid)
     if record:
         await _poll_task(record, time.time())
@@ -154,3 +161,36 @@ async def prepare_shared_delivery(task: dict, source_uid: str) -> bool:
         {"$set": {"prepared_artifact_id": source["prepared_artifact_id"]}},
     )
     return True
+
+
+async def poll_subscriber(task: dict, now: float) -> None:
+    """Poll the one source execution, but deliver against the subscriber's uid."""
+    from apps.ai import task_poller
+    from utils.clients.toolkit import toolkit_client
+
+    meta = task.get("meta_data") or {}
+    source_uid = await source_task(
+        str(meta.get("input_reuse_id") or ""), str(task.get("user_id") or ""),
+        str(meta.get("workspace_id") or task.get("user_id") or ""),
+    )
+    if not source_uid:
+        return
+    endpoint, label = task_poller._FETCH_MAP[task["task_type"]]
+    try:
+        async with toolkit_client() as client:
+            response = await client.get(f"{endpoint}/{source_uid}")
+            response.raise_for_status()
+            data = response.json()
+    except Exception:
+        logger.warning("Shared input result temporarily unavailable for %s", task["task_uid"])
+        return
+    content_type = task_poller._CONTENT_TYPE_MAP[task["task_type"]]
+    status = data.get("task_status")
+    if status == "error":
+        await observe(source_uid, "error")
+        await task_poller._handle_poll_error(task, data, label, content_type)
+    elif status == "completed":
+        if await prepare_shared_delivery(task, source_uid):
+            await task_poller._handle_poll_completed(task, data, label, content_type)
+    else:
+        await task_poller._notify_transcription_phase(task, data, now)

@@ -173,7 +173,7 @@ class TaskDelivery(BaseEntity):
 
 
 class InputReuseRecord(BaseEntity):
-    """One shared execution per scoped content hash; failed generations remain auditable."""
+    """One scoped content execution, with failed generations kept for audit."""
 
     active_key: str | None = None
     scope_user_id: str
@@ -183,6 +183,8 @@ class InputReuseRecord(BaseEntity):
     state: str = "uploading"
 
     class Settings:
+        """Allow only one active generation for each input fingerprint."""
+
         indexes: ClassVar[list[IndexModel]] = [
             *BaseEntity.Settings.indexes,
             IndexModel(

@@ -39,6 +39,27 @@ async def test_content_scope_and_processing_options_change_identity():
         assert created and other != base
 
 
+async def test_different_prompt_or_language_does_not_reuse_text_result():
+    from apps.bots.common import actions
+
+    user = str(uuid4())
+    with (
+        patch.object(actions.PrompticClient, "execute", AsyncMock(
+            side_effect=[{"uid": "summary-" + user}, {"uid": "translation-" + user}]
+        )) as execute,
+        patch("apps.ai.pending_tasks.add", AsyncMock()),
+        patch("apps.ai.task_poller._poll_task", AsyncMock()),
+    ):
+        common = {"content": "same text", "user_id": user, "target_language": "fa",
+                  "meta_data": {"chat_id": 1, "message_id": 2}}
+        first = await actions.run_promptic_action(prompt_name="summarize", **common)
+        again = await actions.run_promptic_action(prompt_name="summarize", **common)
+        other = await actions.run_promptic_action(prompt_name="translate", **common)
+    assert execute.await_count == 2
+    assert again["reused_input"] and first["uid"] != again["uid"]
+    assert other["uid"] != first["uid"]
+
+
 async def test_failed_processing_can_be_retried_without_retargeting_old_waiters():
     user = str(uuid4())
     old, _ = await input_reuse.claim(b"audio", user, "workspace", "transcribe")

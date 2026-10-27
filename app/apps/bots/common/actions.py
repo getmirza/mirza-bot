@@ -93,6 +93,18 @@ async def run_promptic_action(
     workspace_id: str | None = None,
 ) -> dict:
     """Dispatch a Promptic action asynchronously."""
+    from apps.ai import input_reuse
+
+    record_id, owner = await input_reuse.claim(
+        content.encode("utf-8"), user_id, workspace_id or user_id, "promptic",
+        options={"prompt_name": prompt_name, "target_language": target_language,
+                 "locale": meta_data.get("locale") or "fa"},
+    )
+    meta_data = {**meta_data, "input_reuse_id": record_id}
+    if not owner:
+        task_uid = await input_reuse.subscribe(record_id, "promptic", user_id, meta_data)
+        return {"uid": task_uid, "reused_input": True}
+    await input_reuse.begin_submission(record_id)
     webhook_path = webhook_url_for("promptic_webhook")
     result = await PrompticClient.execute(
         prompt_name=prompt_name,
@@ -109,6 +121,7 @@ async def run_promptic_action(
     )
     task_uid = str(result.get("uid") or result.get("id") or "") or None
     if task_uid:
+        await input_reuse.bind(record_id, task_uid)
         from apps.ai.pending_tasks import add as add_pending_task
 
         await add_pending_task(
