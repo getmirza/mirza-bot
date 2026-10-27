@@ -76,6 +76,8 @@ async def db(mongo_client: object) -> AsyncGenerator[None]:
     logging.info("Database initialized")
     yield
     logging.info("Cleaning up database")
+    if os.getenv("TEST_MONGO_URI"):
+        await mongo_client.close()  # type: ignore[attr-defined]
 
 
 @pytest_asyncio.fixture(autouse=True)

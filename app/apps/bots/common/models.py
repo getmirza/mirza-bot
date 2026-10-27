@@ -132,6 +132,8 @@ class MessageLog(BaseEntity):
     task_uid: str | None = None
 
     class Settings:
+        """Keep message logging compact and indexed for delivery reconciliation."""
+
         keep_nulls = False
         validate_on_save = True
         indexes: ClassVar[list[IndexModel]] = [
@@ -165,6 +167,8 @@ class TaskDelivery(BaseEntity):
     recovery_started_at: float = 0
 
     class Settings:
+        """Index unique tasks and pending delivery attempts."""
+
         indexes: ClassVar[list[IndexModel]] = [
             *BaseEntity.Settings.indexes,
             IndexModel([("task_uid", ASCENDING)], unique=True),
@@ -175,7 +179,7 @@ class TaskDelivery(BaseEntity):
 class InputReuseRecord(BaseEntity):
     """One scoped content execution, with failed generations kept for audit."""
 
-    active_key: str | None = None
+    active_key: str
     scope_user_id: str
     scope_workspace_id: str
     task_type: str
@@ -187,11 +191,7 @@ class InputReuseRecord(BaseEntity):
 
         indexes: ClassVar[list[IndexModel]] = [
             *BaseEntity.Settings.indexes,
-            IndexModel(
-                [("active_key", ASCENDING)],
-                unique=True,
-                partialFilterExpression={"active_key": {"$type": "string"}},
-            ),
+            IndexModel([("active_key", ASCENDING)], unique=True),
             IndexModel([("task_uid", ASCENDING)]),
         ]
 
@@ -223,6 +223,8 @@ class FeedbackCase(BaseEntity):
     closed_at: float | None = None
 
     class Settings:
+        """Index support cases by source, public case id, and workflow status."""
+
         indexes: ClassVar[list[IndexModel]] = [
             *BaseEntity.Settings.indexes,
             IndexModel([("source_key", ASCENDING)], unique=True),
@@ -336,6 +338,8 @@ class ActionRequest(BaseEntity):
     task_uid: str | None = None
 
     class Settings:
+        """Keep callback action claims unique."""
+
         indexes: ClassVar[list[IndexModel]] = [
             *BaseEntity.Settings.indexes,
             IndexModel([("action_key", ASCENDING)], unique=True),

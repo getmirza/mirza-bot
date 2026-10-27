@@ -81,7 +81,7 @@ async def abandon_upload(record_id: str) -> None:
     """Only a failure before provider submission is safe to reclaim."""
     await InputReuseRecord.get_pymongo_collection().update_one(
         {"uid": record_id, "state": "uploading"},
-        {"$set": {"state": "failed"}, "$unset": {"active_key": ""}},
+        {"$set": {"state": "failed", "active_key": f"retired:{record_id}"}},
     )
 
 
@@ -92,7 +92,7 @@ async def observe(task_uid: str, status: str) -> None:
     state = "completed" if status == "completed" else "failed"
     changes: dict = {"$set": {"state": state}}
     if status == "error":
-        changes["$unset"] = {"active_key": ""}
+        changes["$set"]["active_key"] = f"failed:{task_uid}"
     await InputReuseRecord.get_pymongo_collection().update_one(
         {"task_uid": task_uid, "state": {"$in": ["submitting", "processing"]}}, changes
     )
