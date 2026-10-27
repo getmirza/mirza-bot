@@ -24,21 +24,39 @@ async def test_subscriber_fetches_source_but_delivers_to_its_own_message():
     record_id, _ = await input_reuse.claim(b"audio", user, "workspace", "transcribe")
     source_uid = "source-" + user
     await input_reuse.bind(record_id, source_uid)
-    meta = {"chat_id": 1, "message_id": 11, "reply_to_message_id": 10,
-            "workspace_id": "workspace", "bot_name": "bot", "user_id": user}
+    meta = {
+        "chat_id": 1,
+        "message_id": 11,
+        "reply_to_message_id": 10,
+        "workspace_id": "workspace",
+        "bot_name": "bot",
+        "user_id": user,
+    }
     await pending_tasks.add(source_uid, "transcribe", user, meta)
-    artifact = Artifact(user_id=user, workspace_id="workspace", content="prepared result")
+    artifact = Artifact(
+        user_id=user, workspace_id="workspace", content="prepared result"
+    )
     await artifact.insert()
     await delivery_ledger.collection().update_one(
         {"task_uid": source_uid}, {"$set": {"prepared_artifact_id": str(artifact.id)}}
     )
     alias = "subscriber-" + user
-    meta = {**meta, "message_id": 21, "reply_to_message_id": 20,
-            "reused_input": True, "input_reuse_id": record_id}
+    meta = {
+        **meta,
+        "message_id": 21,
+        "reply_to_message_id": 20,
+        "reused_input": True,
+        "input_reuse_id": record_id,
+    }
     await pending_tasks.add(alias, "transcribe", user, meta)
-    client = SimpleNamespace(get=AsyncMock(return_value=MagicMock(
-        json=lambda: {"task_status": "completed", "result": "raw result"}
-    )), post=AsyncMock())
+    client = SimpleNamespace(
+        get=AsyncMock(
+            return_value=MagicMock(
+                json=lambda: {"task_status": "completed", "result": "raw result"}
+            )
+        ),
+        post=AsyncMock(),
+    )
 
     @asynccontextmanager
     async def http_client():
@@ -91,15 +109,26 @@ async def test_different_prompt_or_language_does_not_reuse_text_result():
 
     user = str(uuid4())
     with (
-        patch.object(actions.PrompticClient, "execute", AsyncMock(
-            side_effect=[{"uid": "summary-" + user}, {"uid": "translation-" + user},
-                         {"uid": "english-" + user}]
-        )) as execute,
+        patch.object(
+            actions.PrompticClient,
+            "execute",
+            AsyncMock(
+                side_effect=[
+                    {"uid": "summary-" + user},
+                    {"uid": "translation-" + user},
+                    {"uid": "english-" + user},
+                ]
+            ),
+        ) as execute,
         patch("apps.ai.pending_tasks.add", AsyncMock()),
         patch("apps.ai.task_poller._poll_task", AsyncMock()),
     ):
-        common = {"content": "same text", "user_id": user, "target_language": "fa",
-                  "meta_data": {"chat_id": 1, "message_id": 2}}
+        common = {
+            "content": "same text",
+            "user_id": user,
+            "target_language": "fa",
+            "meta_data": {"chat_id": 1, "message_id": 2},
+        }
         first = await actions.run_promptic_action(prompt_name="summarize", **common)
         again = await actions.run_promptic_action(prompt_name="summarize", **common)
         other = await actions.run_promptic_action(prompt_name="translate", **common)
@@ -124,22 +153,37 @@ async def test_failed_processing_can_be_retried_without_retargeting_old_waiters(
 
 async def test_renamed_file_is_submitted_once_and_gets_independent_delivery():
     user = str(uuid4())
-    kwargs = dict(bot_name="bot", file_bytes=b"same recording", content_type="voice",
-                  user_id=user, workspace_id="workspace")
+    kwargs = {
+        "bot_name": "bot",
+        "file_bytes": b"same recording",
+        "content_type": "voice",
+        "user_id": user,
+        "workspace_id": "workspace",
+    }
     with (
-        patch.object(media_flow, "upload_bytes", AsyncMock(return_value="https://media/file")) as upload,
-        patch.object(media_flow, "submit_transcribe_url", AsyncMock(return_value="source-" + user)) as submit,
+        patch.object(
+            media_flow, "upload_bytes", AsyncMock(return_value="https://media/file")
+        ) as upload,
+        patch.object(
+            media_flow,
+            "submit_transcribe_url",
+            AsyncMock(return_value="source-" + user),
+        ) as submit,
         patch("apps.ai.pending_tasks.add", AsyncMock()) as register,
         patch.object(media_flow, "_record_job_received", AsyncMock()),
         patch("apps.ai.task_poller._poll_task", AsyncMock()),
     ):
         first = await media_flow.submit_file_bytes(
-            event=MessageEvent(chat_id=1, message_id=10), file_name="original.ogg",
-            response_message_id=11, **kwargs,
+            event=MessageEvent(chat_id=1, message_id=10),
+            file_name="original.ogg",
+            response_message_id=11,
+            **kwargs,
         )
         second = await media_flow.submit_file_bytes(
-            event=MessageEvent(chat_id=1, message_id=20), file_name="renamed.ogg",
-            response_message_id=21, **kwargs,
+            event=MessageEvent(chat_id=1, message_id=20),
+            file_name="renamed.ogg",
+            response_message_id=21,
+            **kwargs,
         )
     upload.assert_awaited_once()
     submit.assert_awaited_once()
@@ -151,7 +195,12 @@ async def test_renamed_file_is_submitted_once_and_gets_independent_delivery():
 
 
 async def test_same_subscriber_update_keeps_one_delivery_identity():
-    meta = {"chat_id": 1, "message_id": 11, "reply_to_message_id": 10, "bot_name": "bot"}
+    meta = {
+        "chat_id": 1,
+        "message_id": 11,
+        "reply_to_message_id": 10,
+        "bot_name": "bot",
+    }
     with (
         patch("apps.ai.pending_tasks.add", AsyncMock()),
         patch("apps.ai.pending_tasks.get", AsyncMock(return_value=None)),
@@ -166,8 +215,11 @@ async def test_same_subscriber_update_keeps_one_delivery_identity():
 async def test_delivery_recovery_uses_shared_source_not_synthetic_provider_id():
     from apps.ai.task_poller import _handle_completed_task
 
-    task = {"task_uid": "reuse-test", "task_type": "transcribe",
-            "meta_data": {"reused_input": True}}
+    task = {
+        "task_uid": "reuse-test",
+        "task_type": "transcribe",
+        "meta_data": {"reused_input": True},
+    }
     with patch.object(input_reuse, "poll_subscriber", AsyncMock()) as poll:
         await _handle_completed_task(task)
     assert poll.await_args.args[0] == task
@@ -175,21 +227,43 @@ async def test_delivery_recovery_uses_shared_source_not_synthetic_provider_id():
 
 async def test_failed_upload_releases_claim_but_uncertain_submission_does_not():
     user = str(uuid4())
-    kwargs = dict(event=MessageEvent(chat_id=1, message_id=10), bot_name="bot",
-                  file_bytes=b"audio", file_name="a.ogg", response_message_id=11,
-                  content_type="voice", user_id=user, workspace_id="workspace")
-    with patch.object(media_flow, "upload_bytes", AsyncMock(side_effect=TimeoutError)):
-        with pytest.raises(TimeoutError):
-            await media_flow.submit_file_bytes(**kwargs)
-    options = {"locale": "fa", "user_prompt": "", "caption_metadata": "", "bot_name": "bot"}
-    fresh, created = await input_reuse.claim(b"audio", user, "workspace", "transcribe", options)
+    kwargs = {
+        "event": MessageEvent(chat_id=1, message_id=10),
+        "bot_name": "bot",
+        "file_bytes": b"audio",
+        "file_name": "a.ogg",
+        "response_message_id": 11,
+        "content_type": "voice",
+        "user_id": user,
+        "workspace_id": "workspace",
+    }
+    with (
+        patch.object(media_flow, "upload_bytes", AsyncMock(side_effect=TimeoutError)),
+        pytest.raises(TimeoutError),
+    ):
+        await media_flow.submit_file_bytes(**kwargs)
+    options = {
+        "locale": "fa",
+        "user_prompt": "",
+        "caption_metadata": "",
+        "bot_name": "bot",
+    }
+    fresh, created = await input_reuse.claim(
+        b"audio", user, "workspace", "transcribe", options
+    )
     assert created
     await input_reuse.abandon_upload(fresh)
     with (
-        patch.object(media_flow, "upload_bytes", AsyncMock(return_value="https://media/file")),
-        patch.object(media_flow, "submit_transcribe_url", AsyncMock(side_effect=TimeoutError)),
+        patch.object(
+            media_flow, "upload_bytes", AsyncMock(return_value="https://media/file")
+        ),
+        patch.object(
+            media_flow, "submit_transcribe_url", AsyncMock(side_effect=TimeoutError)
+        ),
+        pytest.raises(TimeoutError),
     ):
-        with pytest.raises(TimeoutError):
-            await media_flow.submit_file_bytes(**kwargs)
-    _, created = await input_reuse.claim(b"audio", user, "workspace", "transcribe", options)
+        await media_flow.submit_file_bytes(**kwargs)
+    _, created = await input_reuse.claim(
+        b"audio", user, "workspace", "transcribe", options
+    )
     assert not created

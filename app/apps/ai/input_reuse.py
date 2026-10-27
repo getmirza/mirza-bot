@@ -1,4 +1,5 @@
-"""Durable, account-scoped single execution for identical attachment bytes.
+"""
+Durable, account-scoped single execution for identical attachment bytes.
 
 An uncertain provider submission is never automatically retried: that could
 create a second billable job. Subscribers retain independent delivery records.
@@ -21,13 +22,21 @@ PROCESSING_REVISION = "extraction-v1"
 
 
 def fingerprint(
-    content: bytes, user_id: str, workspace_id: str, task_type: str,
+    content: bytes,
+    user_id: str,
+    workspace_id: str,
+    task_type: str,
     options: dict | None = None,
 ) -> str:
-    """File names and transport identifiers do not define input identity."""
+    """Identify scoped bytes and processing settings, independent of file names."""
     content_hash = hashlib.sha256(content).hexdigest()
     scope = [
-        PROCESSING_REVISION, user_id, workspace_id, task_type, content_hash, options or {}
+        PROCESSING_REVISION,
+        user_id,
+        workspace_id,
+        task_type,
+        content_hash,
+        options or {},
     ]
     return hashlib.sha256(
         json.dumps(scope, sort_keys=True, ensure_ascii=False).encode("utf-8")
@@ -35,7 +44,10 @@ def fingerprint(
 
 
 async def claim(
-    content: bytes, user_id: str, workspace_id: str, task_type: str,
+    content: bytes,
+    user_id: str,
+    workspace_id: str,
+    task_type: str,
     options: dict | None = None,
 ) -> tuple[str, bool]:
     """Atomically elect one submitter; concurrent/restarted callers join it."""
@@ -43,15 +55,18 @@ async def claim(
     for _ in range(3):
         try:
             record = InputReuseRecord(
-                active_key=key, scope_user_id=user_id,
-                scope_workspace_id=workspace_id, task_type=task_type,
+                active_key=key,
+                scope_user_id=user_id,
+                scope_workspace_id=workspace_id,
+                task_type=task_type,
             )
             await record.insert()
             return str(record.uid), True
         except DuplicateKeyError:
-            existing = await InputReuseRecord.get_pymongo_collection().find_one(
-                {"active_key": key, "is_deleted": False}
-            )
+            existing = await InputReuseRecord.get_pymongo_collection().find_one({
+                "active_key": key,
+                "is_deleted": False,
+            })
             if existing:
                 return str(existing["uid"]), False
     raise RuntimeError("Input claim changed repeatedly; try again later")
@@ -100,17 +115,21 @@ async def observe(task_uid: str, status: str) -> None:
 async def source_task(record_id: str, user_id: str, workspace_id: str) -> str | None:
     """Resolve only inside the exact account scope that owns the bytes."""
     record = await InputReuseRecord.get_pymongo_collection().find_one({
-        "uid": record_id, "scope_user_id": user_id,
-        "scope_workspace_id": workspace_id, "is_deleted": False,
+        "uid": record_id,
+        "scope_user_id": user_id,
+        "scope_workspace_id": workspace_id,
+        "is_deleted": False,
     })
     return str(record["task_uid"]) if record and record.get("task_uid") else None
 
 
 def _request_identity(meta: dict) -> str:
-    """The source message identifies a delivery, not its replaceable status message."""
+    """Identify delivery by its source message rather than its status message."""
     return json.dumps([
-        meta.get("platform") or "telegram", meta.get("bot_name"),
-        str(meta.get("chat_id")), str(meta.get("message_thread_id") or ""),
+        meta.get("platform") or "telegram",
+        meta.get("bot_name"),
+        str(meta.get("chat_id")),
+        str(meta.get("message_thread_id") or ""),
         str(meta.get("reply_to_message_id") or meta.get("message_id")),
     ])
 
@@ -122,13 +141,20 @@ async def subscribe(record_id: str, task_type: str, user_id: str, meta: dict) ->
     from apps.ai import pending_tasks
     from apps.ai.task_poller import _poll_task
 
-    identity = hashlib.sha256((record_id + _request_identity(meta)).encode()).hexdigest()
+    identity = hashlib.sha256(
+        (record_id + _request_identity(meta)).encode()
+    ).hexdigest()
     task_uid = f"reuse-{identity}"
     meta = {**meta, "input_reuse_id": record_id, "reused_input": True}
     await pending_tasks.add(
         task_uid=task_uid, task_type=task_type, user_id=user_id, meta_data=meta
     )
-    logger.info("input.reused task_uid=%s source_record=%s type=%s", task_uid, record_id, task_type)
+    logger.info(
+        "input.reused task_uid=%s source_record=%s type=%s",
+        task_uid,
+        record_id,
+        task_type,
+    )
     from apps.bots.common.renderer_registry import get_renderer
     from utils.i18n import text
 
@@ -136,7 +162,8 @@ async def subscribe(record_id: str, task_type: str, user_id: str, meta: dict) ->
     if renderer and meta.get("message_id"):
         try:
             await renderer.edit_message(
-                meta["chat_id"], meta["message_id"],
+                meta["chat_id"],
+                meta["message_id"],
                 text(
                     "messages.input_reuse_waiting",
                     locale=str(meta.get("locale") or "fa"),
@@ -180,7 +207,8 @@ async def poll_subscriber(task: dict, now: float) -> None:
 
     meta = task.get("meta_data") or {}
     source_uid = await source_task(
-        str(meta.get("input_reuse_id") or ""), str(task.get("user_id") or ""),
+        str(meta.get("input_reuse_id") or ""),
+        str(task.get("user_id") or ""),
         str(meta.get("workspace_id") or task.get("user_id") or ""),
     )
     if not source_uid:
@@ -188,13 +216,20 @@ async def poll_subscriber(task: dict, now: float) -> None:
     from apps.ai import delivery_ledger
 
     source = await delivery_ledger.get(source_uid)
-    if source and _request_identity(source.get("meta_data") or {}) == _request_identity(meta):
+    if source and _request_identity(source.get("meta_data") or {}) == _request_identity(
+        meta
+    ):
         # Redelivery of the same inbound update is not a new user request.
         if source.get("delivery_state") == "delivered" and source.get("message_ids"):
             await delivery_ledger.collection().update_one(
                 {"task_uid": task["task_uid"]},
-                {"$set": {"delivery_state": "delivered", "processing_state": "completed",
-                          "message_ids": source["message_ids"]}},
+                {
+                    "$set": {
+                        "delivery_state": "delivered",
+                        "processing_state": "completed",
+                        "message_ids": source["message_ids"],
+                    }
+                },
             )
         return
     endpoint, label = task_poller._FETCH_MAP[task["task_type"]]
@@ -204,7 +239,9 @@ async def poll_subscriber(task: dict, now: float) -> None:
             response.raise_for_status()
             data = response.json()
     except Exception:
-        logger.warning("Shared input result temporarily unavailable for %s", task["task_uid"])
+        logger.warning(
+            "Shared input result temporarily unavailable for %s", task["task_uid"]
+        )
         return
     content_type = task_poller._CONTENT_TYPE_MAP[task["task_type"]]
     status = data.get("task_status")
