@@ -17,6 +17,34 @@ from apps.bots.common.renderer_registry import register_renderer
 from server.config import Settings
 
 
+@pytest.mark.parametrize("seconds", [float("inf"), float("nan"), -1, True])
+def test_invalid_duration_does_not_trigger_notes(seconds):
+    with patch.object(Settings, "auto_structure_enabled", True):
+        assert not should_auto_structure_voice(
+            content_type="voice", duration_seconds=seconds, user_prompt=""
+        )
+
+
+@pytest.mark.parametrize("reject", [True, False])
+async def test_submission_failure_keeps_raw_content_and_original_name(reject):
+    meta = {"file_name_hint": "recording.ogg", "audio_duration_seconds": 601}
+    renderer = AsyncMock()
+    submit = AsyncMock(side_effect=TimeoutError) if reject else AsyncMock(return_value={})
+    with (
+        patch.object(Settings, "auto_structure_enabled", True),
+        patch("apps.bots.common.actions.run_promptic_action", submit),
+    ):
+        result = await _transform_completed_result(
+            payload=TaskWebhookPayload(uid="submission-test", task_status="completed"),
+            content_type="voice", meta=meta, result="original", user_prompt="",
+            locale="fa", renderer=renderer, chat_id=1, user_id=str(uuid4()),
+        )
+    assert result == ("original", "original")
+    assert meta["file_name_hint"] == "recording.ogg"
+    assert meta["auto_structured"] is False
+    renderer.send_text.assert_awaited_once()
+
+
 @pytest.mark.parametrize("kind", ["voice", "audio", "video", "youtube"])
 @pytest.mark.parametrize(
     "seconds,expected", [(599, False), (600, False), (600.1, True)]

@@ -224,6 +224,14 @@ async def _transform_completed_result(
     )
     if structured is None:
         return None
+    if meta.get("auto_structure_submission_failed"):
+        try:
+            await renderer.send_text(
+                chat_id, text("messages.auto_structure_preparing_original", locale=locale),
+                reply_to=meta.get("reply_to_message_id"),
+            )
+        except Exception:
+            logger.exception("Could not explain notes submission fallback for %s", payload.uid)
     return structured, result
 
 
@@ -360,6 +368,7 @@ async def _maybe_deliver_auto_structure(
         return notes
 
     if not user_id:
+        _restore_transcript_meta(meta, hint)
         logger.warning(
             "%s auto_structure_chain_skipped task_uid=%s reason=missing_user",
             MANUAL_VERIFY_MARKER,
@@ -395,6 +404,7 @@ async def _maybe_deliver_auto_structure(
             workspace_id=str(meta.get("workspace_id") or "") or None,
         )
     except Exception:
+        _restore_transcript_meta(meta, hint)
         logger.exception(
             "%s auto_structure_chain_failed task_uid=%s duration_s=%s",
             MANUAL_VERIFY_MARKER,
@@ -405,6 +415,7 @@ async def _maybe_deliver_auto_structure(
 
     promptic_uid = str(submitted.get("uid") or submitted.get("id") or "")
     if not promptic_uid:
+        _restore_transcript_meta(meta, hint)
         logger.warning(
             "%s auto_structure_chain_failed task_uid=%s duration_s=%s reason=empty_uid",
             MANUAL_VERIFY_MARKER,
@@ -436,6 +447,14 @@ async def _maybe_deliver_auto_structure(
     )
     task_lifecycle.mark_chained()
     return None
+
+
+def _restore_transcript_meta(meta: dict, file_name_hint: str | None) -> None:
+    """Avoid labeling raw output as notes when notes submission fails."""
+    meta["auto_structured"] = False
+    meta["auto_structure_submission_failed"] = True
+    meta["file_name_hint"] = file_name_hint
+    meta.pop("action_name", None)
 
 
 async def _store_completed_delivery(
