@@ -227,11 +227,14 @@ async def _transform_completed_result(
     if meta.get("auto_structure_submission_failed"):
         try:
             await renderer.send_text(
-                chat_id, text("messages.auto_structure_preparing_original", locale=locale),
+                chat_id,
+                text("messages.auto_structure_preparing_original", locale=locale),
                 reply_to=meta.get("reply_to_message_id"),
             )
         except Exception:
-            logger.exception("Could not explain notes submission fallback for %s", payload.uid)
+            logger.exception(
+                "Could not explain notes submission fallback for %s", payload.uid
+            )
     return structured, result
 
 

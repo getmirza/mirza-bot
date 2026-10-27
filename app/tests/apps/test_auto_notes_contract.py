@@ -29,15 +29,23 @@ def test_invalid_duration_does_not_trigger_notes(seconds):
 async def test_submission_failure_keeps_raw_content_and_original_name(reject):
     meta = {"file_name_hint": "recording.ogg", "audio_duration_seconds": 601}
     renderer = AsyncMock()
-    submit = AsyncMock(side_effect=TimeoutError) if reject else AsyncMock(return_value={})
+    submit = (
+        AsyncMock(side_effect=TimeoutError) if reject else AsyncMock(return_value={})
+    )
     with (
         patch.object(Settings, "auto_structure_enabled", True),
         patch("apps.bots.common.actions.run_promptic_action", submit),
     ):
         result = await _transform_completed_result(
             payload=TaskWebhookPayload(uid="submission-test", task_status="completed"),
-            content_type="voice", meta=meta, result="original", user_prompt="",
-            locale="fa", renderer=renderer, chat_id=1, user_id=str(uuid4()),
+            content_type="voice",
+            meta=meta,
+            result="original",
+            user_prompt="",
+            locale="fa",
+            renderer=renderer,
+            chat_id=1,
+            user_id=str(uuid4()),
         )
     assert result == ("original", "original")
     assert meta["file_name_hint"] == "recording.ogg"

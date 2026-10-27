@@ -55,7 +55,7 @@ buttons:
   support_cancel: "Cancel"
 
 messages:
-  auto_structure_preparing_original: "I couldn't prepare the notes. I'm sending the full transcript so you can still use it."
+  auto_structure_preparing_original: "Sorry, I couldn't prepare the notes. I'm sending the full transcript instead."
   auto_structure_unavailable: "The notes couldn't be prepared, but I've sent the full transcript so you can still use it."
   link_access_denied: "I can't read this link right now. You can paste the text or send the file here so I can work on it."
   start: |
