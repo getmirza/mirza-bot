@@ -119,6 +119,7 @@ async def subscribe(record_id: str, task_type: str, user_id: str, meta: dict) ->
     await pending_tasks.add(
         task_uid=task_uid, task_type=task_type, user_id=user_id, meta_data=meta
     )
+    logger.info("input.reused task_uid=%s source_record=%s type=%s", task_uid, record_id, task_type)
     from apps.bots.common.renderer_registry import get_renderer
     from utils.i18n import text
 
