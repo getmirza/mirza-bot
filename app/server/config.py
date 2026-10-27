@@ -102,11 +102,11 @@ class Settings(config.Settings):
     # (e.g. ~2GiB). Separately, idle timeout aborts Telethon cross-DC hangs
     # where ExportAuthorization never progresses (no progress_callback bytes).
     status_heartbeat_seconds: int = int(os.getenv("STATUS_HEARTBEAT_SECONDS", "30"))
-    # Telegram Bot API 10.1 rich messages (sendRichMessage). Off until checked in a
-    # real chat; any send failure falls back to the HTML/file path. The documented
+    # Telegram Bot API 10.1 rich messages (sendRichMessage). Definitive rejection
+    # falls back to the HTML/file path. The documented
     # size limit is in UTF-8 bytes, not characters, and Persian is ~2 bytes/char,
     # so the cap is bytes with a margin below the 32,768 reported for the API.
-    telegram_rich_enabled: bool = os.getenv("TELEGRAM_RICH_MESSAGES", "0") == "1"
+    telegram_rich_enabled: bool = os.getenv("TELEGRAM_RICH_MESSAGES", "1") == "1"
     telegram_rich_max_bytes: int = int(os.getenv("TELEGRAM_RICH_MAX_BYTES", "30000"))
     # Telegram/Bale typing actions expire after a few seconds; refresh
     # until the in-flight work (or pending Toolkit task) finishes.
