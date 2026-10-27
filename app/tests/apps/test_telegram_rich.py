@@ -205,7 +205,6 @@ async def test_logging_proxy_audits_rich_sends_only_on_success() -> None:
     assert audit.await_args.kwargs["content"] == "hello"
 
     failing = LoggingRenderer(RichRenderer(rich_error=RuntimeError("x")), platform="telegram", bot_name="bot")
-    with patch("apps.bots.common.message_log.log_outbound", AsyncMock()) as audit:
-        with pytest.raises(RuntimeError):
-            await failing.send_rich_text(1, "hello", reply_to=9)
+    with patch("apps.bots.common.message_log.log_outbound", AsyncMock()) as audit, pytest.raises(RuntimeError):
+        await failing.send_rich_text(1, "hello", reply_to=9)
     audit.assert_not_awaited()

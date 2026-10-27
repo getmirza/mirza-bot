@@ -38,9 +38,8 @@ async def test_long_telegram_fallback_is_one_markdown_file():
 
 async def test_rich_timeout_does_not_fall_back_and_duplicate_message():
     renderer = SimpleNamespace(platform="telegram", send_rich_text=AsyncMock(side_effect=httpx.ReadTimeout("uncertain")))
-    with patch.object(delivery.Settings, "telegram_rich_enabled", True):
-        with pytest.raises(httpx.ReadTimeout):
-            await delivery.deliver_result(renderer, chat_id=1, message_id=2, result="hello", content_type="text")
+    with patch.object(delivery.Settings, "telegram_rich_enabled", True), pytest.raises(httpx.ReadTimeout):
+        await delivery.deliver_result(renderer, chat_id=1, message_id=2, result="hello", content_type="text")
 
 
 async def test_expired_callback_never_processes_display_text_or_downloads():
