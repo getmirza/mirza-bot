@@ -27,7 +27,13 @@ _active: ContextVar[tuple[str, str] | None] = ContextVar(
     "delivery_receipt", default=None
 )
 DELIVERY_STATES = (
-    "pending", "sending", "retry", "uncertain", "escalated", "delivered", "chained"
+    "pending",
+    "sending",
+    "retry",
+    "uncertain",
+    "escalated",
+    "delivered",
+    "chained",
 )
 BACKLOG = REGISTRY.register(
     Gauge(

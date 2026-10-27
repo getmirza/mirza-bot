@@ -238,7 +238,9 @@ async def _original_transcript(meta: dict, user_id: str | None) -> str:
         or artifact.user_id != str(user_id)
         or artifact.workspace_id != workspace
     ):
-        raise RuntimeError("Original transcript is missing or belongs to another account")
+        raise RuntimeError(
+            "Original transcript is missing or belongs to another account"
+        )
     return artifact.content
 
 
@@ -423,9 +425,14 @@ async def _maybe_deliver_auto_structure(
 
     await delivery_ledger.collection().update_one(
         {"task_uid": payload.uid},
-        {"$set": {"delivery_state": "chained", "processing_state": "chained",
-                  "linked_child_task_uid": promptic_uid,
-                  "raw_transcript_artifact_id": str(original.id)}},
+        {
+            "$set": {
+                "delivery_state": "chained",
+                "processing_state": "chained",
+                "linked_child_task_uid": promptic_uid,
+                "raw_transcript_artifact_id": str(original.id),
+            }
+        },
     )
     task_lifecycle.mark_chained()
     return None
@@ -595,7 +602,9 @@ async def _deliver_completed_content(
                 result=artifact_content,
                 user_id=user_id,
                 content_type=content_type,
-                message_content=result if user_prompt or meta.get("auto_structured") else "",
+                message_content=result
+                if user_prompt or meta.get("auto_structured")
+                else "",
                 toolkit_artifact_id=artifact_id,
                 delivery=delivery,
             )
@@ -641,7 +650,9 @@ async def _deliver_completed_content(
                 result=artifact_content,
                 user_id=user_id,
                 content_type=content_type,
-                message_content=result if user_prompt or meta.get("auto_structured") else "",
+                message_content=result
+                if user_prompt or meta.get("auto_structured")
+                else "",
                 toolkit_artifact_id=artifact_id,
                 delivery=delivery,
             )
@@ -679,7 +690,9 @@ async def _deliver_completed_content(
             result=artifact_content,
             user_id=user_id,
             content_type=content_type,
-            message_content=result if user_prompt or meta.get("auto_structured") else "",
+            message_content=result
+            if user_prompt or meta.get("auto_structured")
+            else "",
             toolkit_artifact_id=artifact_id,
             delivery=delivery,
         )
@@ -1251,8 +1264,12 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
 
 
 async def _handle_auxiliary_task_error(
-    payload: TaskWebhookPayload, meta: dict, renderer: BotRenderer | None,
-    *, raw_error: str, insufficient: bool,
+    payload: TaskWebhookPayload,
+    meta: dict,
+    renderer: BotRenderer | None,
+    *,
+    raw_error: str,
+    insufficient: bool,
 ) -> bool:
     """Keep notes/blog failures within their own user-facing recovery paths."""
     chat_id = _as_chat_id(meta.get("chat_id"))
@@ -1269,7 +1286,8 @@ async def _handle_auxiliary_task_error(
 
     try:
         await notify_async_publish_failure(
-            renderer=renderer, chat_id=chat_id,
+            renderer=renderer,
+            chat_id=chat_id,
             message_id=_as_message_id(meta.get("message_id")),
             title=str(meta.get("blog_title") or meta.get("blog_topic") or "مقاله"),
             token=str(meta.get("blog_token") or ""),
@@ -1280,8 +1298,12 @@ async def _handle_auxiliary_task_error(
 
 
 async def _deliver_original_after_notes_failure(
-    payload: TaskWebhookPayload, meta: dict, renderer: BotRenderer,
-    *, raw_error: str, insufficient: bool,
+    payload: TaskWebhookPayload,
+    meta: dict,
+    renderer: BotRenderer,
+    *,
+    raw_error: str,
+    insufficient: bool,
 ) -> None:
     """Keep a successful transcript usable even if the optional notes job fails."""
     from apps.ai import delivery_ledger
@@ -1292,40 +1314,60 @@ async def _deliver_original_after_notes_failure(
         raise RuntimeError("Missing transcript delivery chat")
     raw = await _original_transcript(meta, user_id)
     fallback_meta = {
-        **meta, "auto_structured": False, "auto_structure_failed": True,
-        "file_name_hint": meta.get("transcript_file_name_hint"), "task_uid": payload.uid,
+        **meta,
+        "auto_structured": False,
+        "auto_structure_failed": True,
+        "file_name_hint": meta.get("transcript_file_name_hint"),
+        "task_uid": payload.uid,
     }
     await delivery_ledger.collection().update_one(
         {"task_uid": payload.uid},
-        {"$set": {"meta_data": fallback_meta,
-                  "prepared_artifact_id": meta["raw_transcript_artifact_id"]}},
+        {
+            "$set": {
+                "meta_data": fallback_meta,
+                "prepared_artifact_id": meta["raw_transcript_artifact_id"],
+            }
+        },
     )
     await _deliver_completed_content(
         payload=payload.model_copy(update={"provider_meta": {}}),
-        content_type="voice", meta=fallback_meta, renderer=renderer,
+        content_type="voice",
+        meta=fallback_meta,
+        renderer=renderer,
         chat_id=chat_id,
         response_message_id=_as_message_id(meta.get("message_id")),
-        result=raw, artifact_content=raw, user_id=user_id,
-        locale=str(meta.get("locale") or "fa"), user_prompt="",
+        result=raw,
+        artifact_content=raw,
+        user_id=user_id,
+        locale=str(meta.get("locale") or "fa"),
+        user_prompt="",
     )
     delivered = await delivery_ledger.get(payload.uid)
     if not delivered or not delivered.get("message_ids"):
         return
-    notice = text("messages.auto_structure_unavailable", locale=str(meta.get("locale") or "fa"))
+    notice = text(
+        "messages.auto_structure_unavailable", locale=str(meta.get("locale") or "fa")
+    )
     if insufficient:
         notice += "\n\n" + await _insufficient_quota_message(
-            user_id, str(meta.get("locale") or "fa"),
-            workspace_id=meta.get("workspace_id"), raw_error=raw_error,
+            user_id,
+            str(meta.get("locale") or "fa"),
+            workspace_id=meta.get("workspace_id"),
+            raw_error=raw_error,
         )
     try:
         if insufficient:
             await renderer.send_inline_text(
-                chat_id, notice, kb.buy_credits_keyboard(),
+                chat_id,
+                notice,
+                kb.buy_credits_keyboard(),
                 reply_to=meta.get("reply_to_message_id"),
             )
         else:
             await renderer.send_text(
-                chat_id, notice, reply_to=meta.get("reply_to_message_id"),
+                chat_id,
+                notice,
+                reply_to=meta.get("reply_to_message_id"),
             )
     except Exception:
         logger.exception("Could not explain notes fallback for %s", payload.uid)

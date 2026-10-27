@@ -9,7 +9,6 @@ renderer-level guard that splits (or refuses) any text over the limit.
 
 from __future__ import annotations
 
-import html
 import logging
 from collections.abc import Iterator
 from types import SimpleNamespace
@@ -185,7 +184,11 @@ async def _press_raw_transcript(
             "apps.bots.common.callbacks.chat.get_content",
             AsyncMock(return_value=content),
         ),
-        patch.object(delivery.MediaClient, "upload_with_id", AsyncMock(return_value=("url", "file"))),
+        patch.object(
+            delivery.MediaClient,
+            "upload_with_id",
+            AsyncMock(return_value=("url", "file")),
+        ),
     ):
         handled = await handle_action_callback(
             "action:raw_transcript",
@@ -258,7 +261,9 @@ async def test_raw_transcript_reaches_telegram_in_full() -> None:
 
     assert sent == []
     client.send_document.assert_awaited_once()
-    assert client.send_document.await_args.kwargs["document"].getvalue() == TRANSCRIPT.encode("utf-8")
+    assert client.send_document.await_args.kwargs[
+        "document"
+    ].getvalue() == TRANSCRIPT.encode("utf-8")
 
 
 def _bale_markdown_bot() -> tuple[BaleBot, list[SimpleNamespace]]:
