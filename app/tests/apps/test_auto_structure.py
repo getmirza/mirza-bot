@@ -21,7 +21,7 @@ from server.config import Settings
 
 @pytest.fixture(autouse=True)
 def _auto_structure_on():
-    """The feature is off by default; these tests cover it when enabled."""
+    """Enable the feature for these tests independently of deployment settings."""
     with patch.object(Settings, "auto_structure_enabled", True):
         yield
 

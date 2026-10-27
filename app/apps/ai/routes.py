@@ -1124,8 +1124,6 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
     meta = await _resolve_delivery_meta(payload)
     task_lifecycle.attach_meta(meta)
 
-    chat_id = _as_chat_id(meta.get("chat_id"))
-    message_id = _as_message_id(meta.get("message_id"))
     bot_name = meta.get("bot_name")
     user_id = meta.get("user_id")
 
@@ -1179,25 +1177,9 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
         )
 
     renderer = get_renderer(str(bot_name)) if bot_name else None
-    if meta.get("auto_structure_source_uid") and renderer and chat_id:
-        await _deliver_original_after_notes_failure(
-            payload, meta, renderer, raw_error=raw_error, insufficient=insufficient
-        )
-        await pending_tasks.remove(payload.uid)
-        return
-    if meta.get("blog_publish") and chat_id and bot_name and renderer:
-        from apps.bots.blog_automation import notify_async_publish_failure
-
-        try:
-            await notify_async_publish_failure(
-                renderer=renderer,
-                chat_id=chat_id,
-                message_id=message_id,
-                title=str(meta.get("blog_title") or meta.get("blog_topic") or "مقاله"),
-                token=str(meta.get("blog_token") or ""),
-            )
-        except Exception:
-            logger.exception("Failed to notify blog retry controls for %s", payload.uid)
+    if await _handle_auxiliary_task_error(
+        payload, meta, renderer, raw_error=raw_error, insufficient=insufficient
+    ):
         await pending_tasks.remove(payload.uid)
         return
 
@@ -1268,6 +1250,35 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
     await pending_tasks.remove(payload.uid)
 
 
+async def _handle_auxiliary_task_error(
+    payload: TaskWebhookPayload, meta: dict, renderer: BotRenderer | None,
+    *, raw_error: str, insufficient: bool,
+) -> bool:
+    """Keep notes/blog failures within their own user-facing recovery paths."""
+    chat_id = _as_chat_id(meta.get("chat_id"))
+    if not renderer or chat_id is None:
+        return False
+    if meta.get("auto_structure_source_uid"):
+        await _deliver_original_after_notes_failure(
+            payload, meta, renderer, raw_error=raw_error, insufficient=insufficient
+        )
+        return True
+    if not meta.get("blog_publish"):
+        return False
+    from apps.bots.blog_automation import notify_async_publish_failure
+
+    try:
+        await notify_async_publish_failure(
+            renderer=renderer, chat_id=chat_id,
+            message_id=_as_message_id(meta.get("message_id")),
+            title=str(meta.get("blog_title") or meta.get("blog_topic") or "مقاله"),
+            token=str(meta.get("blog_token") or ""),
+        )
+    except Exception:
+        logger.exception("Failed to notify blog retry controls for %s", payload.uid)
+    return True
+
+
 async def _deliver_original_after_notes_failure(
     payload: TaskWebhookPayload, meta: dict, renderer: BotRenderer,
     *, raw_error: str, insufficient: bool,
@@ -1276,6 +1287,9 @@ async def _deliver_original_after_notes_failure(
     from apps.ai import delivery_ledger
 
     user_id = str(meta.get("user_id") or "")
+    chat_id = _as_chat_id(meta.get("chat_id"))
+    if chat_id is None:
+        raise RuntimeError("Missing transcript delivery chat")
     raw = await _original_transcript(meta, user_id)
     fallback_meta = {
         **meta, "auto_structured": False, "auto_structure_failed": True,
@@ -1289,7 +1303,7 @@ async def _deliver_original_after_notes_failure(
     await _deliver_completed_content(
         payload=payload.model_copy(update={"provider_meta": {}}),
         content_type="voice", meta=fallback_meta, renderer=renderer,
-        chat_id=_as_chat_id(meta.get("chat_id")),
+        chat_id=chat_id,
         response_message_id=_as_message_id(meta.get("message_id")),
         result=raw, artifact_content=raw, user_id=user_id,
         locale=str(meta.get("locale") or "fa"), user_prompt="",
@@ -1304,11 +1318,15 @@ async def _deliver_original_after_notes_failure(
             workspace_id=meta.get("workspace_id"), raw_error=raw_error,
         )
     try:
-        await renderer.send_inline_text(
-            meta["chat_id"], notice,
-            kb.buy_credits_keyboard() if insufficient else kb.md_result_keyboard("voice"),
-            reply_to=meta.get("reply_to_message_id"),
-        )
+        if insufficient:
+            await renderer.send_inline_text(
+                chat_id, notice, kb.buy_credits_keyboard(),
+                reply_to=meta.get("reply_to_message_id"),
+            )
+        else:
+            await renderer.send_text(
+                chat_id, notice, reply_to=meta.get("reply_to_message_id"),
+            )
     except Exception:
         logger.exception("Could not explain notes fallback for %s", payload.uid)
 

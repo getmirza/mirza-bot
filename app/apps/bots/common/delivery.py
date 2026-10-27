@@ -424,12 +424,10 @@ async def deliver_plain_text(
     user_id: str | None = None,
 ) -> DeliveryOutcome:
     """
-    Send stored text exactly as stored, in as many messages as it needs.
+    Deliver a stored transcript without running inference again.
 
-    The text is HTML-escaped and split below the platform limit, at a line
-    break or space where possible so words stay whole. It never goes through
-    rich Markdown or DOCX conversion, so what the user gets does not depend
-    on the converter being up.
+    Telegram follows the rich-message/Markdown-file contract. Other platforms
+    retain escaped text chunks without depending on a document converter.
     """
     if getattr(renderer, "platform", None) == "telegram":
         return await deliver_result(
