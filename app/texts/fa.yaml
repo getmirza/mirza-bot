@@ -133,6 +133,7 @@ messages:
   transcribe_extracting_audio: "دارم صدا رو از ویدیو جدا می‌کنم..."
   transcribe_running: "دارم صدا رو به متن تبدیل می‌کنم..."
   transcribe_structuring: "دارم متن رو به شکل جزوه مرتب می‌کنم..."
+  auto_structure_unavailable: "جزوه آماده نشد، ولی متن کامل رو برات فرستادم تا کارت معطل نمونه."
   transcribe_delivering: "دارم متن رو برای فرستادن آماده می‌کنم..."
   task_still_processing: "هنوز دارم روش کار می‌کنم؛ {minutes} دقیقه گذشته."
   task_still_processing_named: "هنوز دارم کار «{action}» رو انجام می‌دم؛ {minutes} دقیقه گذشته."

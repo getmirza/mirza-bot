@@ -75,6 +75,16 @@ async def _handle_completed_task(task: dict) -> None:
     task_uid = task["task_uid"]
     task_type = task["task_type"]
 
+    if meta.get("auto_structure_failed"):
+        from apps.ai.routes import _original_transcript
+
+        raw = await _original_transcript(meta, str(task.get("user_id") or ""))
+        await _deliver_result(
+            TaskWebhookPayload(uid=task_uid, task_status="completed", result=raw),
+            "voice", source="poll",
+        )
+        return
+
     try:
         if task_type == "ocr":
             result = await OCRClient.get_result(task_uid)

@@ -135,7 +135,7 @@ class TestAutoStructureHelpers:
 
 @pytest.mark.asyncio
 async def test_deliver_long_voice_uses_toolkit_structured_notes() -> None:
-    from apps.ai.routes import TaskWebhookPayload, _deliver_result
+    from apps.ai.routes import TaskWebhookPayload, _deliver_result_inner
     from apps.bots.common.actions import action_file_name_hint
     from apps.bots.common.renderer_registry import register_renderer
 
@@ -175,7 +175,7 @@ async def test_deliver_long_voice_uses_toolkit_structured_notes() -> None:
             AsyncMock(),
         ) as promptic,
     ):
-        await _deliver_result(payload, "voice")
+        await _deliver_result_inner(payload, "voice")
 
     promptic.assert_not_awaited()
     md_result.assert_awaited_once()
@@ -188,7 +188,7 @@ async def test_deliver_long_voice_uses_toolkit_structured_notes() -> None:
 
 @pytest.mark.asyncio
 async def test_deliver_long_voice_chains_structure_when_notes_missing() -> None:
-    from apps.ai.routes import TaskWebhookPayload, _deliver_result
+    from apps.ai.routes import TaskWebhookPayload, _deliver_result_inner
     from apps.bots.common.renderer_registry import register_renderer
 
     renderer = AsyncMock()
@@ -226,7 +226,7 @@ async def test_deliver_long_voice_chains_structure_when_notes_missing() -> None:
             AsyncMock(return_value={"uid": "pr-9"}),
         ) as promptic,
     ):
-        await _deliver_result(payload, "voice")
+        await _deliver_result_inner(payload, "voice")
 
     promptic.assert_awaited_once()
     assert promptic.await_args.kwargs["prompt_name"] == "structure"
@@ -240,7 +240,7 @@ async def test_deliver_long_voice_chains_structure_when_notes_missing() -> None:
 
 @pytest.mark.asyncio
 async def test_deliver_short_voice_sends_transcript() -> None:
-    from apps.ai.routes import TaskWebhookPayload, _deliver_result
+    from apps.ai.routes import TaskWebhookPayload, _deliver_result_inner
     from apps.bots.common.renderer_registry import register_renderer
 
     renderer = AsyncMock()
@@ -276,7 +276,7 @@ async def test_deliver_short_voice_sends_transcript() -> None:
             AsyncMock(),
         ) as promptic,
     ):
-        await _deliver_result(payload, "voice")
+        await _deliver_result_inner(payload, "voice")
 
     promptic.assert_not_awaited()
     assert md_result.await_args.kwargs["result"] == "short transcript"
@@ -284,7 +284,7 @@ async def test_deliver_short_voice_sends_transcript() -> None:
 
 @pytest.mark.asyncio
 async def test_deliver_long_voice_caption_prompt_skips_auto_structure() -> None:
-    from apps.ai.routes import TaskWebhookPayload, _deliver_result
+    from apps.ai.routes import TaskWebhookPayload, _deliver_result_inner
     from apps.bots.common.renderer_registry import register_renderer
 
     renderer = AsyncMock()
@@ -325,7 +325,7 @@ async def test_deliver_long_voice_caption_prompt_skips_auto_structure() -> None:
             AsyncMock(),
         ) as promptic,
     ):
-        await _deliver_result(payload, "voice")
+        await _deliver_result_inner(payload, "voice")
 
     apply_prompt.assert_awaited_once()
     promptic.assert_not_awaited()

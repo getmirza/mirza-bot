@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from server.config import Settings
 
 # Messenger voice/audio/video attachments.
 AUTO_STRUCTURE_VOICE_MIN_SECONDS = 600
-# YouTube links (separate, shorter threshold).
-AUTO_STRUCTURE_YOUTUBE_MIN_SECONDS = 300
+# YouTube uses the same ten-minute rule as attached audio/video.
+AUTO_STRUCTURE_YOUTUBE_MIN_SECONDS = 600
 # Backward-compatible alias (voice threshold).
 AUTO_STRUCTURE_MIN_SECONDS = AUTO_STRUCTURE_VOICE_MIN_SECONDS
 
@@ -23,7 +24,8 @@ def numeric_seconds(value: object) -> float:
     """Return a real duration in seconds; reject bools and non-numbers."""
     if isinstance(value, bool) or not isinstance(value, int | float):
         return 0.0
-    return float(value)
+    seconds = float(value)
+    return seconds if math.isfinite(seconds) and seconds > 0 else 0.0
 
 
 def audio_duration_seconds(
@@ -76,6 +78,8 @@ def should_auto_structure_voice(
         return False
     if user_prompt.strip():
         return False
-    if structured_notes.strip():
-        return True
-    return duration_seconds >= threshold
+    return (
+        not isinstance(duration_seconds, bool)
+        and math.isfinite(duration_seconds)
+        and duration_seconds > threshold
+    )

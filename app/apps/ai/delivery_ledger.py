@@ -26,7 +26,9 @@ LEASE_SECONDS = 300
 _active: ContextVar[tuple[str, str] | None] = ContextVar(
     "delivery_receipt", default=None
 )
-DELIVERY_STATES = ("pending", "sending", "retry", "uncertain", "escalated", "delivered")
+DELIVERY_STATES = (
+    "pending", "sending", "retry", "uncertain", "escalated", "delivered", "chained"
+)
 BACKLOG = REGISTRY.register(
     Gauge(
         "mirza_bot_delivery_backlog",

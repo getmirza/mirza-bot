@@ -421,6 +421,7 @@ async def deliver_plain_text(
     message_id: int | str,
     text_value: str,
     locale: str = "fa",
+    user_id: str | None = None,
 ) -> DeliveryOutcome:
     """
     Send stored text exactly as stored, in as many messages as it needs.
@@ -430,6 +431,12 @@ async def deliver_plain_text(
     rich Markdown or DOCX conversion, so what the user gets does not depend
     on the converter being up.
     """
+    if getattr(renderer, "platform", None) == "telegram":
+        return await deliver_result(
+            renderer, chat_id=chat_id, message_id=message_id,
+            result=text_value, content_type="voice", locale=locale,
+            user_id=user_id, include_actions=False, file_name_hint="transcript",
+        )
     return await _deliver_chat_chunks(
         renderer,
         chat_id=chat_id,

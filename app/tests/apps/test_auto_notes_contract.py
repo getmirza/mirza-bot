@@ -65,3 +65,30 @@ async def test_async_notes_chain_preserves_transcript_and_does_not_escalate_pare
 
     artifact = await get_artifact_by_platform_message("telegram", "1", "9", user_id=user, workspace_id=user)
     assert artifact and artifact.content == "original transcript"
+
+
+async def test_failed_notes_delivers_original_instead_of_generic_error():
+    from apps.bots.common.models import Artifact
+
+    user = str(uuid4())
+    child = "notes-failed-" + user
+    name = "bot-" + user
+    renderer = AsyncMock()
+    register_renderer(name, renderer)
+    raw = Artifact(user_id=user, workspace_id=user, content="full original")
+    await raw.save()
+    meta = {"chat_id": 1, "message_id": 2, "reply_to_message_id": 1,
+            "bot_name": name, "user_id": user, "workspace_id": user, "locale": "fa",
+            "auto_structure_source_uid": "parent", "raw_transcript_artifact_id": str(raw.id)}
+    await pending_tasks.add(child, "promptic", user, meta)
+    with (
+        patch("apps.ai.routes.deliver_md_result", AsyncMock(return_value=DeliveryOutcome(message_id=9))) as send,
+        patch("apps.ai.recovery.recover_failed_task", AsyncMock()) as retry,
+        patch("apps.ai.insights.emit_job_event", AsyncMock()),
+    ):
+        await _deliver_result(TaskWebhookPayload(uid=child, task_status="error", task_report="provider_unavailable"), "promptic")
+    assert send.await_args.kwargs["result"] == "full original"
+    retry.assert_not_awaited()
+    row = await delivery_ledger.get(child)
+    assert row["delivery_state"] == "delivered"
+    assert row["meta_data"]["auto_structure_failed"] is True
