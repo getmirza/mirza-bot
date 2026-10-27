@@ -1177,39 +1177,22 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
         await pending_tasks.remove(payload.uid)
         return
 
-    # Provider funding is separate from the user's balance; do not ask the
-    # user to top up or create another provider task for that failure either.
-    if upstream_credit:
+    # Neither provider funding nor Reader access denial is fixed by charging
+    # the user or submitting the same request again. A Reader 403 also does
+    # not imply that the entire site is unsupported.
+    if upstream_credit or reader_access_denied:
         await _show_task_error(
             renderer,
             payload=payload,
             meta=meta,
             error_text=text(
-                "messages.openrouter_unavailable",
+                "messages.openrouter_unavailable"
+                if upstream_credit
+                else "messages.link_access_denied",
                 locale=str(meta.get("locale") or "fa"),
             ),
             raw_error=raw_error,
-            upstream_credit=True,
-            insufficient=False,
-            notify_admin=False,
-        )
-        await pending_tasks.remove(payload.uid)
-        return
-
-    # Reader access denial is not evidence that a whole site is unsupported.
-    # Explain what could not be read and offer text/file input; do not submit
-    # the same blocked request again or promise eventual delivery.
-    if reader_access_denied:
-        await _show_task_error(
-            renderer,
-            payload=payload,
-            meta=meta,
-            error_text=text(
-                "messages.link_access_denied",
-                locale=str(meta.get("locale") or "fa"),
-            ),
-            raw_error=raw_error,
-            upstream_credit=False,
+            upstream_credit=upstream_credit,
             insufficient=False,
             notify_admin=False,
         )
