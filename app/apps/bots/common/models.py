@@ -172,6 +172,28 @@ class TaskDelivery(BaseEntity):
         ]
 
 
+class InputReuseRecord(BaseEntity):
+    """One shared execution per scoped content hash; failed generations remain auditable."""
+
+    active_key: str | None = None
+    scope_user_id: str
+    scope_workspace_id: str
+    task_type: str
+    task_uid: str | None = None
+    state: str = "uploading"
+
+    class Settings:
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel(
+                [("active_key", ASCENDING)],
+                unique=True,
+                partialFilterExpression={"active_key": {"$type": "string"}},
+            ),
+            IndexModel([("task_uid", ASCENDING)]),
+        ]
+
+
 class FeedbackCase(BaseEntity):
     """A privacy-minimal support case; source content stays in its own store."""
 

@@ -738,6 +738,10 @@ async def _deliver_result(
         if not record:
             logger.error("Delivery rejected: missing trusted task %s", payload.uid)
             return
+        if (record.get("meta_data") or {}).get("input_reuse_id"):
+            from apps.ai import input_reuse
+
+            await input_reuse.observe(payload.uid, payload.task_status)
         await delivery_ledger.register(
             payload.uid,
             record.get("task_type", content_type),

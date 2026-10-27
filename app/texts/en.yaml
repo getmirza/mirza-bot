@@ -55,6 +55,7 @@ buttons:
   support_cancel: "Cancel"
 
 messages:
+  input_reuse_waiting: "I've received this file before. I'll reuse the existing processing result instead of processing it again."
   link_access_denied: "I can't read this link right now. You can paste the text or send the file here so I can work on it."
   start: |
     Hi. Send text, a file, voice, video, image, PDF, a YouTube link, or a Google Drive link.

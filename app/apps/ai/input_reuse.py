@@ -1,0 +1,156 @@
+"""Durable, account-scoped single execution for identical attachment bytes.
+
+An uncertain provider submission is never automatically retried: that could
+create a second billable job. Subscribers retain independent delivery records.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from uuid import uuid4
+
+from pymongo.errors import DuplicateKeyError
+
+from apps.bots.common.models import InputReuseRecord
+
+# Bump when the extraction defaults change materially (provider/model/language).
+PROCESSING_REVISION = "extraction-v1"
+
+
+def fingerprint(
+    content: bytes, user_id: str, workspace_id: str, task_type: str,
+    options: dict | None = None,
+) -> str:
+    """File names and transport identifiers do not define input identity."""
+    content_hash = hashlib.sha256(content).hexdigest()
+    scope = [PROCESSING_REVISION, user_id, workspace_id, task_type, content_hash, options or {}]
+    return hashlib.sha256(
+        json.dumps(scope, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+
+
+async def claim(
+    content: bytes, user_id: str, workspace_id: str, task_type: str,
+    options: dict | None = None,
+) -> tuple[str, bool]:
+    """Atomically elect one submitter; concurrent/restarted callers join it."""
+    key = fingerprint(content, user_id, workspace_id, task_type, options)
+    for _ in range(3):
+        try:
+            record = InputReuseRecord(
+                active_key=key, scope_user_id=user_id,
+                scope_workspace_id=workspace_id, task_type=task_type,
+            )
+            await record.insert()
+            return str(record.uid), True
+        except DuplicateKeyError:
+            existing = await InputReuseRecord.get_pymongo_collection().find_one(
+                {"active_key": key, "is_deleted": False}
+            )
+            if existing:
+                return str(existing["uid"]), False
+    raise RuntimeError("Input claim changed repeatedly; try again later")
+
+
+async def begin_submission(record_id: str) -> None:
+    """Persist the uncertainty boundary before making the provider request."""
+    result = await InputReuseRecord.get_pymongo_collection().update_one(
+        {"uid": record_id, "state": "uploading"}, {"$set": {"state": "submitting"}}
+    )
+    if result.modified_count != 1:
+        raise RuntimeError("Input submission was already started")
+
+
+async def bind(record_id: str, task_uid: str) -> None:
+    """Publish the source execution once, without changing subscriber routing."""
+    result = await InputReuseRecord.get_pymongo_collection().update_one(
+        {"uid": record_id, "task_uid": None},
+        {"$set": {"task_uid": task_uid, "state": "processing"}},
+    )
+    if result.modified_count != 1:
+        raise RuntimeError("Input execution is already bound")
+
+
+async def abandon_upload(record_id: str) -> None:
+    """Only a failure before provider submission is safe to reclaim."""
+    await InputReuseRecord.get_pymongo_collection().update_one(
+        {"uid": record_id, "state": "uploading"},
+        {"$set": {"state": "failed"}, "$unset": {"active_key": ""}},
+    )
+
+
+async def observe(task_uid: str, status: str) -> None:
+    """Failed generations stop accepting new subscribers, but keep old routing."""
+    if status not in {"completed", "error"}:
+        return
+    changes: dict = {"$set": {"state": "completed" if status == "completed" else "failed"}}
+    if status == "error":
+        changes["$unset"] = {"active_key": ""}
+    await InputReuseRecord.get_pymongo_collection().update_one(
+        {"task_uid": task_uid, "state": {"$in": ["submitting", "processing"]}}, changes
+    )
+
+
+async def source_task(record_id: str, user_id: str, workspace_id: str) -> str | None:
+    """Resolve only inside the exact account scope that owns the bytes."""
+    record = await InputReuseRecord.get_pymongo_collection().find_one({
+        "uid": record_id, "scope_user_id": user_id,
+        "scope_workspace_id": workspace_id, "is_deleted": False,
+    })
+    return str(record["task_uid"]) if record and record.get("task_uid") else None
+
+
+async def subscribe(record_id: str, task_type: str, user_id: str, meta: dict) -> str:
+    """Create a fresh delivery receipt and immediately check the shared result."""
+    import time
+
+    from apps.ai import pending_tasks
+    from apps.ai.task_poller import _poll_task
+
+    task_uid = f"reuse-{uuid4()}"
+    meta = {**meta, "input_reuse_id": record_id, "reused_input": True}
+    await pending_tasks.add(
+        task_uid=task_uid, task_type=task_type, user_id=user_id, meta_data=meta
+    )
+    from apps.bots.common.renderer_registry import get_renderer
+    from utils.i18n import text
+
+    renderer = get_renderer(str(meta.get("bot_name") or ""))
+    if renderer and meta.get("message_id"):
+        try:
+            await renderer.edit_message(
+                meta["chat_id"], meta["message_id"],
+                text("messages.input_reuse_waiting", locale=str(meta.get("locale") or "fa")),
+            )
+        except Exception:
+            # The durable subscriber still gets its final delivery attempt.
+            import logging
+
+            logging.getLogger(__name__).exception("Could not show input reuse status")
+    record = await pending_tasks.get(task_uid)
+    if record:
+        await _poll_task(record, time.time())
+    return task_uid
+
+
+async def prepare_shared_delivery(task: dict, source_uid: str) -> bool:
+    """Share the durable prepared output, so caption AI is not run twice."""
+    from apps.ai import delivery_ledger
+
+    source = await delivery_ledger.get(source_uid)
+    meta = task.get("meta_data") or {}
+    source_meta = (source or {}).get("meta_data") or {}
+    if (
+        not source
+        or source.get("user_id") != task.get("user_id")
+        or (source_meta.get("workspace_id") or source.get("user_id"))
+        != (meta.get("workspace_id") or task.get("user_id"))
+        or not source.get("prepared_artifact_id")
+    ):
+        return False
+    await delivery_ledger.collection().update_one(
+        {"task_uid": task["task_uid"]},
+        {"$set": {"prepared_artifact_id": source["prepared_artifact_id"]}},
+    )
+    return True

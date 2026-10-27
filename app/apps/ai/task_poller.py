@@ -334,9 +334,21 @@ async def _poll_task(task: dict, now: float) -> None:
             return
         endpoint, label = mapped
 
+        source_uid = task["task_uid"]
+        meta = task.get("meta_data") or {}
+        if meta.get("reused_input"):
+            from apps.ai import input_reuse
+
+            source_uid = await input_reuse.source_task(
+                str(meta.get("input_reuse_id") or ""), str(task.get("user_id") or ""),
+                str(meta.get("workspace_id") or task.get("user_id") or ""),
+            )
+            if not source_uid:
+                return
+
         try:
             async with toolkit_client() as c:
-                resp = await c.get(f"{endpoint}/{task['task_uid']}")
+                resp = await c.get(f"{endpoint}/{source_uid}")
                 resp.raise_for_status()
                 data = resp.json()
         except Exception:
@@ -363,6 +375,11 @@ async def _poll_task(task: dict, now: float) -> None:
 
         ct = _CONTENT_TYPE_MAP.get(task["task_type"], "document")
         if status == "completed":
+            if meta.get("reused_input"):
+                from apps.ai import input_reuse
+
+                if not await input_reuse.prepare_shared_delivery(task, source_uid):
+                    return
             await _handle_poll_completed(task, data, label, ct)
         elif status == "error":
             await _handle_poll_error(task, data, label, ct)

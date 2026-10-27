@@ -85,7 +85,8 @@ async def test_failed_upload_releases_claim_but_uncertain_submission_does_not():
     with patch.object(media_flow, "upload_bytes", AsyncMock(side_effect=TimeoutError)):
         with pytest.raises(TimeoutError):
             await media_flow.submit_file_bytes(**kwargs)
-    fresh, created = await input_reuse.claim(b"audio", user, "workspace", "transcribe")
+    options = {"locale": "fa", "user_prompt": "", "caption_metadata": "", "bot_name": "bot"}
+    fresh, created = await input_reuse.claim(b"audio", user, "workspace", "transcribe", options)
     assert created
     await input_reuse.abandon_upload(fresh)
     with (
@@ -94,5 +95,5 @@ async def test_failed_upload_releases_claim_but_uncertain_submission_does_not():
     ):
         with pytest.raises(TimeoutError):
             await media_flow.submit_file_bytes(**kwargs)
-    _, created = await input_reuse.claim(b"audio", user, "workspace", "transcribe")
+    _, created = await input_reuse.claim(b"audio", user, "workspace", "transcribe", options)
     assert not created

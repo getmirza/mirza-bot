@@ -48,6 +48,8 @@ APOLOGY_PREFIXES = ("هنوز نتونستم", "هنوز دارم", "پوزش", 
 NON_FINAL_PREFIXES = (
     "دارم",
     "درخواستت توی صف",
+    "این فایل رو قبلاً گرفتم",
+    "I've received this file before",
     "در حال",
     "Processing",
     *APOLOGY_PREFIXES,
@@ -125,7 +127,7 @@ async def auto_retry(task_uid: str, meta: dict[str, Any]) -> bool:
     A task that is itself a replay is not retried again, so a permanent
     failure reaches the admin after two attempts instead of looping.
     """
-    if meta.get("retry_of") or meta.get("blog_publish"):
+    if meta.get("retry_of") or meta.get("blog_publish") or meta.get("input_reuse_id"):
         return False
     from apps.ai.replay import ReplayError, replay_task
 

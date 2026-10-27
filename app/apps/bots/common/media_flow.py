@@ -506,17 +506,31 @@ async def submit_file_bytes(
         file_name=file_name,
         mime_type=mime,
     )
-    file_url = await upload_bytes(
-        file_bytes, upload_name, user_id=user_id, workspace_id=workspace_id
-    )
-
     audio_video_ct = {"voice", "audio", "video"}
-    if effective_type in audio_video_ct:
-        task_uid = await submit_transcribe_url(file_url, user_id, meta, workspace_id)
-        task_type = "transcribe"
-    else:
-        task_uid = await submit_ocr_url(file_url, user_id, meta, workspace_id)
-        task_type = "ocr"
+    task_type = "transcribe" if effective_type in audio_video_ct else "ocr"
+    from apps.ai import input_reuse
+
+    record_id, owner = await input_reuse.claim(
+        file_bytes, user_id, workspace_id or user_id, task_type,
+        options={"locale": locale, "user_prompt": user_prompt or "",
+                 "caption_metadata": caption_metadata or "", "bot_name": bot_name},
+    )
+    meta["input_reuse_id"] = record_id
+    if not owner:
+        return await input_reuse.subscribe(record_id, task_type, user_id, meta)
+
+    try:
+        file_url = await upload_bytes(
+            file_bytes, upload_name, user_id=user_id, workspace_id=workspace_id
+        )
+    except BaseException:
+        await input_reuse.abandon_upload(record_id)
+        raise
+    await input_reuse.begin_submission(record_id)
+    submit = submit_transcribe_url if task_type == "transcribe" else submit_ocr_url
+    task_uid = await submit(file_url, user_id, meta, workspace_id)
+    if task_uid:
+        await input_reuse.bind(record_id, task_uid)
 
     if task_uid:
         from apps.ai.pending_tasks import add as add_pending_task
