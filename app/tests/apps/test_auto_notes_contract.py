@@ -1,0 +1,67 @@
+"""Long audio/video returns notes while preserving the original transcript."""
+
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
+
+import pytest
+
+from apps.ai import delivery_ledger, pending_tasks
+from apps.ai.routes import TaskWebhookPayload, _deliver_result, _transform_completed_result
+from apps.bots.common.auto_structure import should_auto_structure_voice
+from apps.bots.common.delivery_types import DeliveryOutcome
+from apps.bots.common.renderer_registry import register_renderer
+from server.config import Settings
+
+
+@pytest.mark.parametrize("kind", ["voice", "audio", "video", "youtube"])
+@pytest.mark.parametrize("seconds,expected", [(599, False), (600, False), (600.1, True)])
+def test_only_over_ten_minutes_is_structured(kind, seconds, expected):
+    with patch.object(Settings, "auto_structure_enabled", True):
+        assert should_auto_structure_voice(
+            content_type=kind, duration_seconds=seconds, user_prompt=""
+        ) is expected
+
+
+async def test_provider_notes_do_not_replace_original_artifact_content():
+    payload = TaskWebhookPayload(uid="notes", task_status="completed", result="raw",
+        provider_meta={"structured_notes": "notes", "usage": {"audio_duration_seconds": 601}})
+    with patch.object(Settings, "auto_structure_enabled", True):
+        result = await _transform_completed_result(
+            payload=payload, content_type="voice", meta={}, result="raw", user_prompt="",
+            locale="fa", renderer=AsyncMock(), chat_id=1, user_id="owner",
+        )
+    assert result == ("notes", "raw")
+
+
+async def test_async_notes_chain_preserves_transcript_and_does_not_escalate_parent():
+    user = str(uuid4())
+    parent = "voice-" + user
+    child = "notes-" + user
+    name = "bot-" + user
+    renderer = AsyncMock()
+    register_renderer(name, renderer)
+    meta = {"chat_id": 1, "message_id": 2, "reply_to_message_id": 1,
+            "bot_name": name, "user_id": user, "workspace_id": user,
+            "locale": "fa", "audio_duration_seconds": 601}
+    await pending_tasks.add(parent, "transcribe", user, meta)
+
+    async def submit(**kwargs):
+        await pending_tasks.add(child, "promptic", user, kwargs["meta_data"])
+        return {"uid": child}
+
+    with (
+        patch.object(Settings, "auto_structure_enabled", True),
+        patch("apps.bots.common.actions.run_promptic_action", side_effect=submit),
+        patch("apps.ai.routes.deliver_md_result", AsyncMock(return_value=DeliveryOutcome(message_id=9))) as send,
+        patch("apps.ai.insights.emit_job_event", AsyncMock()),
+    ):
+        await _deliver_result(TaskWebhookPayload(uid=parent, task_status="completed", result="original transcript"), "voice")
+        row = await delivery_ledger.get(parent)
+        assert row["delivery_state"] == "chained"
+        send.assert_not_awaited()
+        await _deliver_result(TaskWebhookPayload(uid=child, task_status="completed", result="structured notes"), "promptic")
+    assert send.await_args.kwargs["result"] == "structured notes"
+    from apps.bots.common.context import get_artifact_by_platform_message
+
+    artifact = await get_artifact_by_platform_message("telegram", "1", "9", user_id=user, workspace_id=user)
+    assert artifact and artifact.content == "original transcript"

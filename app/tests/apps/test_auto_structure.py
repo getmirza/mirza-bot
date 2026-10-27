@@ -62,7 +62,7 @@ class TestAutoStructureHelpers:
         assert (
             should_auto_structure_voice(
                 content_type="voice",
-                duration_seconds=AUTO_STRUCTURE_VOICE_MIN_SECONDS,
+                duration_seconds=AUTO_STRUCTURE_VOICE_MIN_SECONDS + 1,
                 user_prompt="",
             )
             is True
@@ -95,11 +95,11 @@ class TestAutoStructureHelpers:
         )
 
     def test_should_auto_structure_long_youtube(self) -> None:
-        assert AUTO_STRUCTURE_YOUTUBE_MIN_SECONDS == 300
+        assert AUTO_STRUCTURE_YOUTUBE_MIN_SECONDS == 600
         assert (
             should_auto_structure_voice(
                 content_type="youtube",
-                duration_seconds=AUTO_STRUCTURE_YOUTUBE_MIN_SECONDS,
+                duration_seconds=AUTO_STRUCTURE_YOUTUBE_MIN_SECONDS + 1,
                 user_prompt="",
             )
             is True
@@ -121,7 +121,7 @@ class TestAutoStructureHelpers:
             is False
         )
 
-    def test_notes_force_auto_structure_even_without_duration(self) -> None:
+    def test_unknown_duration_does_not_trigger_auto_structure(self) -> None:
         assert (
             should_auto_structure_voice(
                 content_type="voice",
@@ -129,7 +129,7 @@ class TestAutoStructureHelpers:
                 user_prompt="",
                 structured_notes="## جزوه",
             )
-            is True
+            is False
         )
 
 
