@@ -92,7 +92,8 @@ class Artifact(UserOwnedEntity):
 
 
 class SavedNote(UserOwnedEntity):
-    """A result the user chose to keep. Holds a COPY of the text on purpose.
+    """
+    A result the user chose to keep. Holds a COPY of the text on purpose.
 
     Artifacts may be cleaned up later; a saved note must keep working.
     Scope is (user_id, workspace_id), checked on every read and delete.

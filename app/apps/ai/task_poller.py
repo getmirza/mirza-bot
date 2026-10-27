@@ -286,7 +286,10 @@ async def _handle_poll_error(task: dict, data: dict, label: str, ct: str) -> Non
     task_uid = task["task_uid"]
     task_meta = task.get("meta_data") or {}
     error_result = (
-        data.get("task_report") or data.get("result") or data.get("error") or "Unknown error"
+        data.get("task_report")
+        or data.get("result")
+        or data.get("error")
+        or "Unknown error"
     )
     logger.warning("Poller: %s task %s error: %s", label, task_uid, error_result[:200])
 

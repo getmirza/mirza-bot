@@ -102,7 +102,9 @@ async def run_promptic_action(
     )
     meta_data = {**meta_data, "input_reuse_id": record_id}
     if not owner:
-        task_uid = await input_reuse.subscribe(record_id, "promptic", user_id, meta_data)
+        task_uid = await input_reuse.subscribe(
+            record_id, "promptic", user_id, meta_data
+        )
         return {"uid": task_uid, "reused_input": True}
     await input_reuse.begin_submission(record_id)
     webhook_path = webhook_url_for("promptic_webhook")
