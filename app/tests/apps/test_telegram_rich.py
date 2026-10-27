@@ -42,6 +42,10 @@ class RichRenderer:
     async def delete_message(self, chat_id, message_id) -> None:
         pass
 
+    async def send_document(self, **kwargs):
+        self.document = kwargs
+        return SimpleNamespace(id=888)
+
 
 def _on(**overrides: object):
     values = {"telegram_rich_enabled": True, "telegram_rich_max_bytes": 30000, **overrides}
@@ -88,6 +92,30 @@ def test_rtl_detection() -> None:
 
 
 # --- delivery ---------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["", "a"])
+async def test_utf8_boundary_selects_rich_or_one_markdown_file(suffix):
+    renderer = RichRenderer()
+    body = "س" * 15000 + suffix
+    with _on(), patch.object(
+        delivery.MediaClient, "upload_with_id", AsyncMock(return_value=("u", "f"))
+    ):
+        outcome = await delivery.deliver_result(
+            renderer, chat_id=1, message_id=9, result=body,
+            content_type="voice", user_id="u1",
+        )
+    assert renderer.inline == []
+    if suffix:
+        assert renderer.rich == []
+        assert renderer.document["file_data"] == body.encode("utf-8")
+        assert renderer.document["file_name"].endswith(".md")
+        assert renderer.document["reply_to"] == 9
+        assert outcome.message_id == 888
+    else:
+        assert renderer.rich[0]["md"] == body
+        assert outcome.message_id == 777
 
 
 @pytest.mark.asyncio
