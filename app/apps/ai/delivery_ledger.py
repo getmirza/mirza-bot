@@ -199,6 +199,31 @@ async def note_part(index: int, total: int, message_id: object) -> None:
         raise RuntimeError("Delivery lease no longer belongs to this attempt")
 
 
+async def note_ambiguous_send(kind: str, exc: BaseException) -> None:
+    """
+    Record a send that may have arrived although no answer came back.
+
+    Delivery then continues with the fallback, so the user may see the result
+    twice; this record is what explains such a duplicate later.
+    """
+    active = _active.get()
+    if not active:
+        return
+    task_uid, token = active
+    await collection().update_one(
+        {"task_uid": task_uid, "lease": token, "delivery_state": "sending"},
+        {
+            "$push": {
+                "ambiguous_sends": {
+                    "kind": kind,
+                    "error": type(exc).__name__,
+                    "at": time.time(),
+                }
+            }
+        },
+    )
+
+
 async def confirmed_parts(total: int) -> dict[int, str]:
     """
     Parts of the active delivery already accepted in an earlier attempt.
@@ -382,6 +407,46 @@ async def reconcile(task_uid: str) -> bool:
     return bool(result.modified_count)
 
 
+async def _retry_unconfirmed_once(row: dict, now: float) -> bool:
+    """
+    Give an escalated, unconfirmed delivery one more try with the rich fallback.
+
+    Rows escalated as ``delivery_unconfirmed`` before the rich fallback existed
+    (their rich send timed out twice and nothing followed) never tried the
+    fallback. They get exactly one more resend from the cached result. Rows
+    whose attempt already fell back (an ``ambiguous_sends`` entry for "rich")
+    stay escalated.
+    """
+    if (
+        row.get("failure_type") != "delivery_unconfirmed"
+        or row.get("processing_state") != "completed"
+        or not row.get("prepared_artifact_id")
+        or int(row.get("fallback_resends") or 0) >= 1
+        or any(s.get("kind") == "rich" for s in row.get("ambiguous_sends") or ())
+        or now - float(row.get("submitted_at") or 0) > UNCERTAIN_RESEND_MAX_AGE
+    ):
+        return False
+    result = await collection().update_one(
+        {
+            "task_uid": row["task_uid"],
+            "delivery_state": "escalated",
+            "failure_type": "delivery_unconfirmed",
+            "fallback_resends": {"$in": [0, None]},
+        },
+        {
+            "$set": {
+                "delivery_state": "retry",
+                "retry_at": now + UNCERTAIN_RESEND_DELAY,
+                "retry_deadline": now + UNCERTAIN_RESEND_WINDOW,
+                "fallback_resends": 1,
+            }
+        },
+    )
+    if result.modified_count:
+        logger.warning("delivery_fallback_resend task=%s", row["task_uid"])
+    return bool(result.modified_count)
+
+
 async def _recover_uncertain(row: dict, now: float) -> str:
     """
     Settle one uncertain row: delivered, one resend of missing parts, or escalated.
@@ -478,6 +543,8 @@ async def recover_once() -> None:
         elif state == "uncertain":
             await _recover_uncertain(row, now)
         elif state == "escalated":
+            if await _retry_unconfirmed_once(row, now):
+                continue
             await feedback_cases.for_task(row, kind="technical")
     await feedback_cases.resolve_ready_once()
     await feedback_cases.resolve_recovered_once()
