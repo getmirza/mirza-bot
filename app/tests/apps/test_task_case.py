@@ -53,9 +53,10 @@ def test_long_voice_boundary_comes_from_settings() -> None:
 
 
 def test_task_size() -> None:
-    assert task_case.task_size(
-        {"audio_duration_seconds": 61.6, "source_type": "ogg"}
-    ) == {"duration_seconds": 62, "source_type": "ogg"}
+    assert task_case.task_size({
+        "audio_duration_seconds": 61.6,
+        "source_type": "ogg",
+    }) == {"duration_seconds": 62, "source_type": "ogg"}
     assert task_case.task_size({}) == {}
 
 
