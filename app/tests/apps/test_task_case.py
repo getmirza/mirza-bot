@@ -14,6 +14,14 @@ from server.config import Settings
 
 TRACE = "01a17eb6-d432-76dc-8cda-1f4a7095e527"
 REF = "7095e527"  # the tracking code users see: last 8 hex digits of the trace
+CHAT = "task-case-chat"
+
+
+@pytest.fixture(autouse=True)
+async def _clean_message_log():
+    """MessageLog is not reset by conftest; drop the rows these tests add."""
+    yield
+    await MessageLog.get_pymongo_collection().delete_many({"chat_id": CHAT})
 
 
 # ------------------------------------------------------------ categories
@@ -76,7 +84,7 @@ async def _register(uid: str, task_type: str = "transcribe", **meta: object) -> 
     base = {
         "trace_id": TRACE,
         "platform": "telegram",
-        "chat_id": 42,
+        "chat_id": CHAT,
         "reply_to_message_id": 7,
         "content_type": "voice",
     }
@@ -160,14 +168,14 @@ async def test_build_and_render_case_joins_every_store() -> None:
     await MessageLog(
         direction="inbound",
         platform="telegram",
-        chat_id="42",
+        chat_id=CHAT,
         message_id="7",
         content="ویس جلسه",
     ).insert()
     await MessageLog(
         direction="outbound",
         platform="telegram",
-        chat_id="42",
+        chat_id=CHAT,
         message_id="8",
         content="سرویس هوش مصنوعی الان در دسترس نیست",
         task_uid="t-voice",
