@@ -421,15 +421,26 @@ async def deliver_plain_text(
     message_id: int | str,
     text_value: str,
     locale: str = "fa",
+    user_id: str | None = None,
 ) -> DeliveryOutcome:
     """
-    Send stored text exactly as stored, in as many messages as it needs.
+    Deliver a stored transcript without running inference again.
 
-    The text is HTML-escaped and split below the platform limit, at a line
-    break or space where possible so words stay whole. It never goes through
-    rich Markdown or DOCX conversion, so what the user gets does not depend
-    on the converter being up.
+    Telegram follows the rich-message/Markdown-file contract. Other platforms
+    retain escaped text chunks without depending on a document converter.
     """
+    if getattr(renderer, "platform", None) == "telegram":
+        return await deliver_result(
+            renderer,
+            chat_id=chat_id,
+            message_id=message_id,
+            result=text_value,
+            content_type="voice",
+            locale=locale,
+            user_id=user_id,
+            include_actions=False,
+            file_name_hint="transcript",
+        )
     return await _deliver_chat_chunks(
         renderer,
         chat_id=chat_id,
@@ -442,46 +453,6 @@ async def deliver_plain_text(
         locale=locale,
         audio_button=False,
     )
-
-
-async def _deliver_telegram_chat_if_applicable(
-    renderer: BotRenderer,
-    *,
-    chat_id: int | str,
-    message_id: int | str,
-    result: str,
-    content_type: str,
-    user_id: str | None,
-    file_name_hint: str | None,
-    locale: str,
-    include_actions: bool,
-    processing_message_id: int | str | None,
-    force_docx: bool | None,
-    free_fallback: bool,
-    audio_button: bool,
-) -> DeliveryOutcome | None:
-    """Keep Telegram results readable in chat when a file was not requested."""
-    if getattr(renderer, "platform", None) != "telegram" or force_docx:
-        return None
-    chat_result = result
-    if free_fallback:
-        chat_result += "\n\n" + text("messages.free_fallback_notice", locale=locale)
-    outcome = await _deliver_chat_chunks(
-        renderer,
-        chat_id=chat_id,
-        message_id=message_id,
-        result=chat_result,
-        content_type=content_type,
-        include_actions=include_actions,
-        processing_message_id=processing_message_id,
-        locale=locale,
-        audio_button=audio_button,
-        free_fallback=free_fallback,
-    )
-    outcome.base_name = _result_name(
-        content_type, user_id or "", file_name_hint, content=result
-    )
-    return outcome
 
 
 async def deliver_result(
@@ -506,8 +477,9 @@ async def deliver_result(
     """
     Send AI result — always as reply to the original user message.
 
-    - Result ≤ 4096 chars → send as text
-    - Result > 4096 chars  → upload as a document
+    - Telegram: one rich message within the configured UTF-8 byte limit.
+    - Rich unavailable/rejected: one HTML message if it fits, otherwise a file.
+    - Other results exceeding the message limit → upload as a document
       (DOCX on Bale; Markdown ``.md`` on Telegram)
     - If docx_url is provided, send DOCX file along with the result
     - processing_message_id is deleted after successful delivery.
@@ -529,23 +501,6 @@ async def deliver_result(
     )
     if rich_outcome is not None:
         return rich_outcome
-    telegram_outcome = await _deliver_telegram_chat_if_applicable(
-        renderer,
-        chat_id=chat_id,
-        message_id=message_id,
-        result=result,
-        content_type=content_type,
-        user_id=user_id,
-        file_name_hint=file_name_hint,
-        locale=locale,
-        include_actions=include_actions,
-        processing_message_id=processing_message_id,
-        force_docx=force_docx,
-        free_fallback=free_fallback,
-        audio_button=audio_button,
-    )
-    if telegram_outcome is not None:
-        return telegram_outcome
     render_markdown = getattr(type(renderer), "render_markdown", None)
     rendered_result = (
         render_markdown(result)

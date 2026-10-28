@@ -35,6 +35,10 @@ _FORWARD_CLAIM_TTL = 6 * 60 * 60
 
 # Apologies promise a result later, so they never count as meeting the need.
 _PROCESSING_PREFIXES = (
+    "دارم",
+    "درخواستت توی صف",
+    "هنوز نتونستم",
+    "هنوز دارم",
     "در حال",
     "Processing",
     "هنوز در حال پردازش",
@@ -44,6 +48,10 @@ _PROCESSING_PREFIXES = (
     "Sorry",
 )
 _ERROR_SNIPPETS = (
+    "فعلاً نمی‌تونم این لینک رو بخونم",
+    "I can't read this link right now",
+    "اعتبارت برای این درخواست کافی نیست",
+    "از «خرید سکه» حسابت رو شارژ کن",
     "خطایی رخ داد",
     "نتونستم این درخواست رو کامل کنم",
     "خطایی در پردازش",

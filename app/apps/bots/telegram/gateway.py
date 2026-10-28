@@ -11,8 +11,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
+from datetime import datetime
 from typing import Final
 
 from pyrogram import Client, filters
@@ -66,6 +68,102 @@ def detach_pyrogram_sessions() -> None:
 
 detach_pyrogram_sessions()
 
+# Raw messages.* calls the user can see: a message sent, edited, deleted,
+# forwarded or pinned. Typing (SetTyping) and callback answers
+# (SetBotCallbackAnswer) are not answers and do not count.
+_VISIBLE_PREFIXES: Final[tuple[str, ...]] = (
+    "Send",
+    "Edit",
+    "Delete",
+    "Forward",
+    "UpdatePinned",
+)
+# channels.* calls that change what members see (bots in supergroups).
+_VISIBLE_CHANNEL_CALLS: Final[frozenset[str]] = frozenset({"DeleteMessages"})
+RESUME_INTERVAL_SECONDS: Final[float] = 5.0
+METRICS_INTERVAL_SECONDS: Final[float] = 15.0
+# Catch-up of updates missed while down: bounded, retried, never fatal.
+CATCHUP_TIMEOUT_SECONDS: Final[float] = 120.0
+CATCHUP_RETRY_DELAYS: Final[tuple[float, ...]] = (5.0, 30.0, 120.0)
+CATCHUP_CANCEL_WAIT_SECONDS: Final[float] = 1.0
+
+
+def _is_user_visible(query: object) -> bool:
+    cls = type(query)
+    module = cls.__module__
+    if module.startswith("pyrogram.raw.functions.messages"):
+        return cls.__name__.startswith(_VISIBLE_PREFIXES)
+    if module.startswith("pyrogram.raw.functions.channels"):
+        return cls.__name__ in _VISIBLE_CHANNEL_CALLS
+    return False
+
+
+def _read_session_update_state(path: str) -> list | None:
+    """
+    Read the saved update positions straight from the session file.
+
+    Runs before ``Client.start()`` opens it, so nothing has moved them yet.
+    None when there is no readable session (first start, new format): the
+    caller then falls back to the client's storage after start.
+    """
+    import sqlite3
+
+    from pyrogram.storage import UpdateState
+
+    if not os.path.exists(path):
+        return None
+    try:
+        conn = sqlite3.connect(path, timeout=5)
+        try:
+            rows = conn.execute(
+                "SELECT id, pts, qts, date, seq FROM update_state"
+            ).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        logger.warning(
+            "Telegram catch-up: could not read %s before start: %s: %s",
+            path,
+            type(exc).__name__,
+            exc,
+        )
+        return None
+    return [UpdateState(*row) for row in rows]
+
+
+async def _update_state_snapshot(client: Client) -> list | None:
+    """Return the session's saved update positions (None if unreadable)."""
+    try:
+        return list(await client.storage.get_update_states())
+    except Exception as exc:
+        logger.warning(
+            "Telegram catch-up: could not read the saved update state: %s: %s",
+            type(exc).__name__,
+            exc,
+        )
+        return None
+
+
+def _mark_visible_sends(client: Client) -> None:
+    """
+    Mark the inbox update being handled before any user-visible send.
+
+    Every high-level send of pyrogram goes through ``Client.invoke``, so a
+    message or callback cut after this point is never re-run into a second
+    reply (see ``apps.bots.runtime.inbox``).
+    """
+    original = client.invoke
+
+    async def invoke(query: object, *args: object, **kwargs: object) -> object:
+        if _is_user_visible(query):
+            from apps.bots.runtime.inbox import note_side_effect
+
+            await note_side_effect("reply")
+        return await original(query, *args, **kwargs)
+
+    client.invoke = invoke  # type: ignore[method-assign]
+
+
 MessageHandlerFn = Callable[[MessageEvent, Client], Awaitable[None]]
 CallbackHandlerFn = Callable[[CallbackEvent, Client], Awaitable[None]]
 InlineQueryHandlerFn = Callable[[InlineQueryEvent, Client], Awaitable[None]]
@@ -113,6 +211,11 @@ class KurigramGateway:
         self._inline_query_handler: InlineQueryHandlerFn | None = None
         self._started_handler: StartedHandlerFn | None = None
         self._background_tasks: set[asyncio.Task] = set()
+        # Handler runs of resumed messages; drained at shutdown like Bale's.
+        self.resume_tasks: set[asyncio.Task] = set()
+        self._resume_task: asyncio.Task | None = None
+        self._catchup_task: asyncio.Task | None = None
+        self._started_at = time.time()
         self._running = False
         self._client: Client | None = None
         self._stop_event: asyncio.Event | None = None
@@ -181,6 +284,54 @@ class KurigramGateway:
         # context to an update. A failure is recorded here, inside the scope;
         # pyrogram would log it after the scope with no trace ID.
         with work_scope("telegram.message"):
+            admitted, claim = await self._admit_message(message)
+            if not admitted:
+                return
+            await self._run_message(message, handler, claim)
+
+    async def _admit_message(self, message: Message) -> tuple[bool, object]:
+        """
+        Admit a message to the inbox: ``(handle it?, claim or None)``.
+
+        A replayed or stale message is not handled. Without usable ids, or if
+        the inbox cannot be written, it is handled without one (the update is
+        already acknowledged to Telegram, so dropping it would lose it).
+        """
+        from apps.bots.runtime import telegram_inbox
+
+        chat_id = message.chat.id if getattr(message, "chat", None) else None
+        message_id = getattr(message, "id", None)
+        if self._is_bot_authored_update(message) or not (
+            isinstance(chat_id, int) and isinstance(message_id, int)
+        ):
+            return True, None
+        sent = getattr(message, "date", None)
+        try:
+            claim = await telegram_inbox.admit_message(
+                self.bot_name,
+                chat_id,
+                message_id,
+                sent.timestamp() if isinstance(sent, datetime) else None,
+                started_at=self._started_at,
+            )
+        except Exception:
+            logger.exception(
+                "Telegram inbox: admission failed; handling without it bot=%s "
+                "chat_id=%s message_id=%s",
+                self.bot_name,
+                chat_id,
+                message_id,
+            )
+            return True, None
+        return claim is not None, claim
+
+    async def _run_message(
+        self, message: Message, handler: MessageHandlerFn, claim: object
+    ) -> None:
+        """Handle a message, recording the outcome on its inbox row if any."""
+        from apps.bots.runtime import inbox
+
+        async def handle(_payload: dict | None = None) -> None:
             try:
                 await self._handle_message(message, handler)
             except Exception:
@@ -191,6 +342,13 @@ class KurigramGateway:
                     message.chat.id if message.chat else None,
                     message.id,
                 )
+                raise
+
+        if isinstance(claim, inbox.Claim):
+            await inbox.run(claim, handle)
+            return
+        with suppress(Exception):
+            await handle()
 
     async def _handle_message(
         self, message: Message, handler: MessageHandlerFn
@@ -253,21 +411,49 @@ class KurigramGateway:
                 message_id,
                 action,
             )
-            try:
-                event = normalize_kurigram_callback(callback_query, self.bot_name)
-                client = self._client
-                if client is None:
-                    return
-                await handler(event, client)
-            except Exception:
-                logger.exception(
-                    "Kurigram callback handler failed bot=%s chat_id=%s "
-                    "message_id=%s action=%s",
-                    self.bot_name,
-                    chat_id,
-                    message_id,
-                    action,
-                )
+            from apps.bots.runtime import inbox, telegram_inbox
+
+            claim: inbox.Claim | None = None
+            callback_id = getattr(callback_query, "id", None)
+            if callback_id is not None:
+                try:
+                    claim = await telegram_inbox.admit_callback(
+                        self.bot_name, str(callback_id)
+                    )
+                except Exception:
+                    logger.exception(
+                        "Telegram inbox: callback admission failed; handling "
+                        "without it bot=%s action=%s",
+                        self.bot_name,
+                        action,
+                    )
+                else:
+                    if claim is None:
+                        return  # replayed: already handled once
+
+            async def handle(_payload: dict | None = None) -> None:
+                try:
+                    event = normalize_kurigram_callback(callback_query, self.bot_name)
+                    client = self._client
+                    if client is None:
+                        return
+                    await handler(event, client)
+                except Exception:
+                    logger.exception(
+                        "Kurigram callback handler failed bot=%s chat_id=%s "
+                        "message_id=%s action=%s",
+                        self.bot_name,
+                        chat_id,
+                        message_id,
+                        action,
+                    )
+                    raise
+
+            if claim is not None:
+                await inbox.run(claim, handle)
+                return
+            with suppress(Exception):
+                await handle()
 
     async def _dispatch_inline_query(
         self, _client: Client, inline_query: InlineQuery
@@ -304,6 +490,163 @@ class KurigramGateway:
             return
         await handler(query, client)
 
+    async def _catch_up(self, client: Client, snapshot: list | None) -> None:
+        """
+        Fetch the updates missed while the bot was down; never stop the bot.
+
+        Runs ``recover_gaps`` (getDifference from the saved position) with a
+        timeout, retried with backoff (at least as long as a FloodWait asks).
+        Recovered updates go through the normal handlers, so the inbox
+        deduplicates them and skips stale ones.
+        """
+        from apps.bots.runtime import telegram_inbox
+
+        delays = (*CATCHUP_RETRY_DELAYS, None)
+        for attempt, delay in enumerate(delays, start=1):
+            try:
+                recovered = await asyncio.wait_for(
+                    self._recover_once(client, snapshot),
+                    timeout=CATCHUP_TIMEOUT_SECONDS,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if delay is None:
+                    telegram_inbox.count_catchup("failed")
+                    logger.exception(
+                        "Telegram catch-up failed for %s after %d attempts; "
+                        "updates sent while the bot was down are not recovered",
+                        self.bot_name,
+                        attempt,
+                    )
+                    return
+                flood = getattr(exc, "value", None)
+                wait = delay
+                if isinstance(flood, int | float) and not isinstance(flood, bool):
+                    wait = max(delay, float(flood))
+                logger.warning(
+                    "Telegram catch-up attempt %d for %s failed (%s: %s); "
+                    "retrying in %.1fs",
+                    attempt,
+                    self.bot_name,
+                    type(exc).__name__,
+                    exc,
+                    wait,
+                )
+                await asyncio.sleep(wait)
+                continue
+            telegram_inbox.count_catchup("ok")
+            logger.info(
+                "Telegram catch-up for %s: recovered %s (messages, other updates)",
+                self.bot_name,
+                recovered,
+            )
+            return
+
+    async def _recover_once(self, client: Client, snapshot: list | None) -> object:
+        """
+        Run one gap recovery from ``snapshot`` without committing its position.
+
+        Live updates that arrived before this ran may have moved the saved
+        position past the gap; it is reset to the snapshot first (anything
+        seen twice is deduplicated). Kurigram commits the position at the end
+        of ``recover_gaps``, before the recovered updates were handled; that
+        commit is deferred to the clean stop (``Client.stop``), after the
+        queued updates were dispatched and admitted to the inbox. After a
+        crash the next start replays from the last clean stop instead.
+        """
+        storage = client.storage
+        if snapshot:
+            await storage.set_update_state(snapshot)
+        commit = storage.save
+
+        async def deferred() -> None:  # ruff: ignore[unused-async] - replaces save()
+            return None
+
+        storage.save = deferred  # type: ignore[method-assign]
+        try:
+            return await client.recover_gaps()
+        finally:
+            storage.save = commit  # type: ignore[method-assign]
+
+    async def _resume_loop(self) -> None:
+        """Resume cut or failed messages from the inbox; refresh its metrics."""
+        from apps.bots.runtime import inbox, telegram_inbox
+
+        next_metrics = 0.0
+        while True:
+            try:
+                await self._resume_once()
+                telegram_inbox.flush_stale_summary()
+                if time.monotonic() >= next_metrics:
+                    next_metrics = time.monotonic() + METRICS_INTERVAL_SECONDS
+                    await telegram_inbox.refresh_metrics()
+            except Exception:
+                inbox.log_error_throttled(
+                    logger, "telegram-resume", "Telegram inbox: resume pass failed"
+                )
+            await asyncio.sleep(RESUME_INTERVAL_SECONDS)
+
+    async def _resume_once(self) -> None:
+        from apps.bots.runtime import telegram_inbox
+
+        client = self._client
+        handler = self._message_handler
+        if client is None or handler is None:
+            return
+        for claim in await telegram_inbox.claim_resumable(self.bot_name):
+            task = asyncio.create_task(
+                self._resume(claim, client, handler),
+                name=f"telegram-resume-{claim.label}",
+            )
+            self.resume_tasks.add(task)
+            task.add_done_callback(self.resume_tasks.discard)
+
+    async def _resume(
+        self, claim: object, client: Client, handler: MessageHandlerFn
+    ) -> None:
+        """Re-read a queued message from Telegram and handle it."""
+        from apps.bots.runtime import inbox
+
+        if not isinstance(claim, inbox.Claim):
+            return
+        with work_scope("telegram.message"):
+            chat_id = claim.payload.get("chat_id")
+            message_id = claim.payload.get("message_id")
+            try:
+                message = await client.get_messages(chat_id, message_id)
+            except Exception as exc:
+                logger.warning(
+                    "Telegram inbox: could not re-read message bot=%s chat_id=%s "
+                    "message_id=%s: %s: %s",
+                    self.bot_name,
+                    chat_id,
+                    message_id,
+                    type(exc).__name__,
+                    exc,
+                )
+                await inbox.fail(claim, exc)
+                return
+            if message is None or getattr(message, "empty", False):
+                logger.warning(
+                    "Telegram inbox: queued message is gone (deleted?) bot=%s "
+                    "chat_id=%s message_id=%s",
+                    self.bot_name,
+                    chat_id,
+                    message_id,
+                )
+                await inbox.give_up(claim, "message_unavailable", "failed")
+                return
+            logger.info(
+                "Telegram inbox: resuming message bot=%s chat_id=%s message_id=%s "
+                "attempt=%d",
+                self.bot_name,
+                chat_id,
+                message_id,
+                claim.attempts,
+            )
+            await self._run_message(message, handler, claim)
+
     def _register_handlers(self, client: Client) -> None:
         # incoming only: bot sends must not re-enter the user message pipeline.
         client.add_handler(MessageHandler(self._dispatch_message, filters.incoming))
@@ -319,11 +662,23 @@ class KurigramGateway:
             api_hash=self.api_hash,
             bot_token=self.bot_token,
             workdir=self.session_dir,
+            # Kurigram's own catch-up runs inside start() and a failure there
+            # (FloodWait, -503, a timestamp loop) would fail startup; it runs
+            # in a guarded background task instead (``_catch_up``).
+            skip_updates=True,
         )
         self._client = client
+        self._started_at = time.time()
+        _mark_visible_sends(client)
         self._register_handlers(client)
         self._stop_event = asyncio.Event()
 
+        # Where the last clean stop left off, read before the client connects:
+        # live updates arriving during start() cannot move it past the gap.
+        snapshot = await asyncio.to_thread(
+            _read_session_update_state,
+            os.path.join(self.session_dir, f"kurigram_{self.bot_name}.session"),
+        )
         logger.info("Starting Kurigram client for %s", self.bot_name)
         try:
             await asyncio.wait_for(
@@ -348,6 +703,8 @@ class KurigramGateway:
             with suppress(Exception):
                 await client.stop()
             raise
+        if snapshot is None:  # no readable session file: second best
+            snapshot = await _update_state_snapshot(client)
         me = await client.get_me()
         self._bot_user_id = getattr(me, "id", None)
         self._bot_username = getattr(me, "username", None)
@@ -360,6 +717,15 @@ class KurigramGateway:
         )
 
         self._running = True
+        self._resume_task = asyncio.create_task(
+            self._resume_loop(), name=f"telegram-inbox-resume-{self.bot_name}"
+        )
+        # After get_me/register_renderer, so replayed group messages see the
+        # bot's own id when deciding whether they address it.
+        self._catchup_task = asyncio.create_task(
+            self._catch_up(client, snapshot),
+            name=f"telegram-catchup-{self.bot_name}",
+        )
         logger.info("Kurigram gateway started for %s", self.bot_name)
         started = self._started_handler
         if started is not None:
@@ -392,6 +758,13 @@ class KurigramGateway:
     async def stop(self) -> None:
         """Stop the gateway and disconnect the Kurigram client."""
         self._running = False
+        if self._resume_task is not None:
+            self._resume_task.cancel()  # no new resumes; running ones drain
+        catchup = self._catchup_task
+        if catchup is not None and not catchup.done():
+            # Let it restore storage.save before Client.stop() commits.
+            catchup.cancel()
+            await asyncio.wait({catchup}, timeout=CATCHUP_CANCEL_WAIT_SECONDS)
         if self._stop_event is not None:
             self._stop_event.set()
         if self._client is not None:

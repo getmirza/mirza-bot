@@ -51,8 +51,13 @@ buttons:
   save_note: "⭐ Save"
   note_delete_yes: "🗑 Yes, delete"
   note_delete_no: "No, keep it"
+  support: "💬 Support"
+  support_cancel: "Cancel"
 
 messages:
+  auto_structure_preparing_original: "Sorry, I couldn't prepare the notes. I'm sending the full transcript instead."
+  auto_structure_unavailable: "The notes couldn't be prepared, but I've sent the full transcript so you can still use it."
+  link_access_denied: "I can't read this link right now. You can paste the text or send the file here so I can work on it."
   start: |
     Hi. Send text, a file, voice, video, image, PDF, a YouTube link, or a Google Drive link.
 
@@ -66,6 +71,8 @@ messages:
 
     More detail:
     /help
+
+    Problem? Tap 💬 Support or send /support and the answer arrives here. You can also message @mahdikiani on Telegram.
   start_contact: |
     Hi, welcome.
 
@@ -80,6 +87,7 @@ messages:
     • Send a link: read and summarize
     • In groups, reply to a message and mention the bot
     • Tap ⭐ Save under a result to keep it, and open your list with /saved
+    • Support: tap 💬 Support or send /support, then send your message (text, voice, photo or file); it goes straight to the Mirza team and the answer arrives here. You can also message @mahdikiani on Telegram.
 
     Result buttons cover translate, summarize, notes, and questions.
 
@@ -145,7 +153,18 @@ messages:
   ai_error: "The AI service is temporarily unavailable. Please try again."
   ai_busy: "The AI service is busy right now and could not answer this message. Please send it again in a few minutes.\nReference code: {ref}"
   ai_busy_model: "The model you chose ({model}) is busy right now and could not answer this message. It may stay busy for a while: pick another model in ⚙️ Settings, or send the message again later.\nReference code: {ref}"
-  feedback_received: "Your feedback was received and sent straight to the Mirza team. We will review it shortly. 🙏"
+  feedback_received: "Your feedback was received and sent straight to the Mirza team. We will review it shortly. For urgent help you can also message @mahdikiani on Telegram. 🙏"
+  support_prompt: |
+    Send your problem or question to the Mirza support team in one message: text, voice, photo or file. The answer arrives right here in the bot.
+    You can also message @mahdikiani on Telegram directly.
+    Changed your mind? Tap Cancel.
+  support_cancelled: "Support request cancelled."
+  support_received: "Your message reached the Mirza support team as case {number}. You will get the answer right here."
+  support_appended: "Your message was added to case {number} and reached the Mirza support team. You will get the answer right here."
+  support_send_failed: "Your message was saved in case {number}, but it did not reach the support team just now. Please send it again in a few minutes."
+  support_rate_limited: "You sent several support messages in the last hour, and the earlier ones reached us. Please try again a little later."
+  support_answer_prefix: "Mirza support answer — case {number}:"
+  support_closed: "Support case {number} is closed. Thank you for telling us 🙏 If you need help again, tap 💬 Support."
   context_limit_exceeded: "This conversation or document is too long for the model. Send a shorter message, reply to a shorter chain, or use a smaller document."
   file_processing_error: "An error occurred while processing the file."
   convert_failed_service: "Could not convert to {format}: the conversion service returned an error. Please press the button again in a few minutes. Reference: {ref}"

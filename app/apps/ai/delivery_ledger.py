@@ -26,7 +26,15 @@ LEASE_SECONDS = 300
 _active: ContextVar[tuple[str, str] | None] = ContextVar(
     "delivery_receipt", default=None
 )
-DELIVERY_STATES = ("pending", "sending", "retry", "uncertain", "escalated", "delivered")
+DELIVERY_STATES = (
+    "pending",
+    "sending",
+    "retry",
+    "uncertain",
+    "escalated",
+    "delivered",
+    "chained",
+)
 BACKLOG = REGISTRY.register(
     Gauge(
         "mirza_bot_delivery_backlog",
@@ -312,6 +320,12 @@ async def recover_once() -> None:
         })
     )
     OVERDUE.set(await collection().count_documents({"processing_state": "timeout"}))
+    try:
+        from apps.bots.common import support
+
+        await support.refresh_metrics()
+    except Exception:
+        logger.warning("support metrics refresh failed", exc_info=True)
 
 
 async def _run() -> None:

@@ -112,6 +112,7 @@ async def _send_raw_transcript(
         message_id=event.message_id,
         text_value=content,
         locale=locale,
+        user_id=user_id,
     )
     logger.info(
         "raw_transcript delivered chat_id=%s message_id=%s chars=%s parts=%s",

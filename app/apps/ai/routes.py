@@ -48,6 +48,10 @@ __all__ = [
 _PAGE_PROGRESS_RE = re.compile(r"^(\d+)/(\d+)")
 
 
+class BlogPublishFailedError(RuntimeError):
+    """A completed blog draft was not published (retry offered to the admin)."""
+
+
 def _blog_publish_error_message(error: Exception) -> str:
     response = getattr(error, "response", None)
     status_code = getattr(response, "status_code", None)
@@ -198,6 +202,8 @@ async def _transform_completed_result(
     user_id: str | None,
 ) -> tuple[str, str] | None:
     """Apply caption prompt or long-voice جزوه before the first send."""
+    if meta.get("auto_structure_source_uid"):
+        return result, await _original_transcript(meta, user_id)
     if user_prompt:
         prompted = await _apply_user_prompt(
             result,
@@ -218,7 +224,35 @@ async def _transform_completed_result(
     )
     if structured is None:
         return None
-    return structured, structured
+    if meta.get("auto_structure_submission_failed"):
+        try:
+            await renderer.send_text(
+                chat_id,
+                text("messages.auto_structure_preparing_original", locale=locale),
+                reply_to=meta.get("reply_to_message_id"),
+            )
+        except Exception:
+            logger.exception(
+                "Could not explain notes submission fallback for %s", payload.uid
+            )
+    return structured, result
+
+
+async def _original_transcript(meta: dict, user_id: str | None) -> str:
+    """Read a chained task's original transcript inside its trusted account scope."""
+    from apps.bots.common.models import Artifact
+
+    artifact = await Artifact.get(str(meta.get("raw_transcript_artifact_id") or ""))
+    workspace = str(meta.get("workspace_id") or user_id)
+    if (
+        not artifact
+        or artifact.user_id != str(user_id)
+        or artifact.workspace_id != workspace
+    ):
+        raise RuntimeError(
+            "Original transcript is missing or belongs to another account"
+        )
+    return artifact.content
 
 
 async def _prepare_completed_result_for_delivery(
@@ -318,6 +352,7 @@ async def _maybe_deliver_auto_structure(
         return result
 
     hint = str(meta.get("file_name_hint") or "") or None
+    meta["transcript_file_name_hint"] = hint
     prefixed = action_file_name_hint(STRUCTURE_PROMPT_NAME, hint, locale)
     if prefixed:
         meta["file_name_hint"] = prefixed
@@ -336,6 +371,7 @@ async def _maybe_deliver_auto_structure(
         return notes
 
     if not user_id:
+        _restore_transcript_meta(meta, hint)
         logger.warning(
             "%s auto_structure_chain_skipped task_uid=%s reason=missing_user",
             MANUAL_VERIFY_MARKER,
@@ -344,11 +380,22 @@ async def _maybe_deliver_auto_structure(
         return result
 
     from apps.ai import pending_tasks
+    from apps.bots.common.models import Artifact
+
+    original = Artifact(
+        user_id=user_id,
+        workspace_id=str(meta.get("workspace_id") or user_id),
+        source_type="auto_structure_original",
+        content=result,
+    )
+    await original.save()
 
     promptic_meta = {
         **meta,
         "action_name": STRUCTURE_PROMPT_NAME,
         "file_name_hint": meta.get("file_name_hint"),
+        "auto_structure_source_uid": payload.uid,
+        "raw_transcript_artifact_id": str(original.id),
     }
     try:
         submitted = await run_promptic_action(
@@ -360,6 +407,7 @@ async def _maybe_deliver_auto_structure(
             workspace_id=str(meta.get("workspace_id") or "") or None,
         )
     except Exception:
+        _restore_transcript_meta(meta, hint)
         logger.exception(
             "%s auto_structure_chain_failed task_uid=%s duration_s=%s",
             MANUAL_VERIFY_MARKER,
@@ -370,6 +418,7 @@ async def _maybe_deliver_auto_structure(
 
     promptic_uid = str(submitted.get("uid") or submitted.get("id") or "")
     if not promptic_uid:
+        _restore_transcript_meta(meta, hint)
         logger.warning(
             "%s auto_structure_chain_failed task_uid=%s duration_s=%s reason=empty_uid",
             MANUAL_VERIFY_MARKER,
@@ -386,8 +435,29 @@ async def _maybe_deliver_auto_structure(
         promptic_uid,
     )
     await pending_tasks.remove(payload.uid)
+    from apps.ai import delivery_ledger
+
+    await delivery_ledger.collection().update_one(
+        {"task_uid": payload.uid},
+        {
+            "$set": {
+                "delivery_state": "chained",
+                "processing_state": "chained",
+                "linked_child_task_uid": promptic_uid,
+                "raw_transcript_artifact_id": str(original.id),
+            }
+        },
+    )
     task_lifecycle.mark_chained()
     return None
+
+
+def _restore_transcript_meta(meta: dict, file_name_hint: str | None) -> None:
+    """Avoid labeling raw output as notes when notes submission fails."""
+    meta["auto_structured"] = False
+    meta["auto_structure_submission_failed"] = True
+    meta["file_name_hint"] = file_name_hint
+    meta.pop("action_name", None)
 
 
 async def _store_completed_delivery(
@@ -554,7 +624,9 @@ async def _deliver_completed_content(
                 result=artifact_content,
                 user_id=user_id,
                 content_type=content_type,
-                message_content=result if user_prompt else "",
+                message_content=result
+                if user_prompt or meta.get("auto_structured")
+                else "",
                 toolkit_artifact_id=artifact_id,
                 delivery=delivery,
             )
@@ -600,7 +672,9 @@ async def _deliver_completed_content(
                 result=artifact_content,
                 user_id=user_id,
                 content_type=content_type,
-                message_content=result if user_prompt else "",
+                message_content=result
+                if user_prompt or meta.get("auto_structured")
+                else "",
                 toolkit_artifact_id=artifact_id,
                 delivery=delivery,
             )
@@ -638,7 +712,9 @@ async def _deliver_completed_content(
             result=artifact_content,
             user_id=user_id,
             content_type=content_type,
-            message_content=result if user_prompt else "",
+            message_content=result
+            if user_prompt or meta.get("auto_structured")
+            else "",
             toolkit_artifact_id=artifact_id,
             delivery=delivery,
         )
@@ -765,6 +841,8 @@ async def _deliver_result(
                 )
                 await _deliver_result_inner(payload, content_type)
                 current = await delivery_ledger.get(payload.uid)
+                if current and current.get("delivery_state") == "chained":
+                    return
                 if current and current.get("message_ids"):
                     await delivery_ledger.finish(payload.uid, token)
                 else:
@@ -784,12 +862,12 @@ async def _deliver_blog_publish_result(
     renderer: BotRenderer,
     chat_id: int | str,
     response_message_id: int | str | None,
-) -> None:
-    """Complete blog publishing and report its failure without aborting cleanup."""
+) -> bool:
+    """Complete blog publishing; True only when the article was published."""
     from apps.bots.blog_automation import finish_async_publish
 
     try:
-        await finish_async_publish(
+        return await finish_async_publish(
             result_text=result,
             meta=meta,
             renderer=renderer,
@@ -810,6 +888,7 @@ async def _deliver_blog_publish_result(
             )
         except Exception:
             logger.exception("Failed to notify blog publish error for %s", payload.uid)
+        return False
 
 
 async def _deliver_result_inner(payload: TaskWebhookPayload, content_type: str) -> None:
@@ -856,7 +935,7 @@ async def _deliver_result_inner(payload: TaskWebhookPayload, content_type: str) 
         return
 
     if meta.get("blog_publish"):
-        await _deliver_blog_publish_result(
+        published = await _deliver_blog_publish_result(
             payload=payload,
             result=result,
             meta=meta,
@@ -865,6 +944,19 @@ async def _deliver_result_inner(payload: TaskWebhookPayload, content_type: str) 
             response_message_id=response_message_id,
         )
         await pending_tasks.remove(payload.uid)
+        if not published:
+            # The admin already has retry controls; escalate this task once.
+            raise BlogPublishFailedError(f"Blog article {payload.uid} not published")
+        # The admin status edit is not a send, so it leaves no messenger
+        # receipt. Record the published outcome so the ledger ends delivered
+        # instead of escalating "No confirmed final output".
+        from apps.ai.delivery_ledger import note_receipt
+
+        await note_receipt(
+            response_message_id
+            if response_message_id is not None
+            else f"blog:{payload.uid}"
+        )
         return
 
     prepared = await _prepare_completed_result_for_delivery(
@@ -955,6 +1047,7 @@ async def _insufficient_quota_message(
                 locale=locale,
                 headroom=headroom,
                 debt=debt,
+                quota=quota,
                 required=required,
                 shortfall=shortfall,
                 unit=unit,
@@ -973,6 +1066,7 @@ async def _insufficient_quota_message(
             locale=locale,
             headroom=headroom,
             debt=debt,
+            quota=quota,
             unit=unit,
         )
     return text(
@@ -1046,14 +1140,25 @@ async def _notify_admin_task_error(
     )
 
 
+def _task_failure_reason(
+    *, upstream_credit: bool, insufficient: bool, reader_access_denied: bool
+) -> str:
+    """Keep actionable failure categories distinct in the event stream."""
+    if upstream_credit:
+        return "upstream_credit"
+    if insufficient:
+        return "insufficient_quota"
+    if reader_access_denied:
+        return "link_access_denied"
+    return "processing_error"
+
+
 async def _notify_task_error(payload: TaskWebhookPayload) -> None:
     from apps.ai import pending_tasks
 
     meta = await _resolve_delivery_meta(payload)
     task_lifecycle.attach_meta(meta)
 
-    chat_id = _as_chat_id(meta.get("chat_id"))
-    message_id = _as_message_id(meta.get("message_id"))
     bot_name = meta.get("bot_name")
     user_id = meta.get("user_id")
 
@@ -1068,6 +1173,9 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
         raw_error = str(payload.result)
     upstream_credit = bool(raw_error) and is_upstream_credit_error(raw_error)
     insufficient = bool(raw_error) and is_insufficient_credit_error(raw_error)
+    reader_access_denied = bool(
+        re.fullmatch(r"Jina Reader error:\s*403", raw_error.strip(), re.IGNORECASE)
+    )
     should_notify_admin = not insufficient and not upstream_credit
 
     if user_id:
@@ -1090,12 +1198,10 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
             telegram_user_id=str(meta.get("telegram_user_id") or "") or None,
             workspace_name=str(meta.get("workspace_name") or "") or None,
             attributes={
-                "reason": (
-                    "upstream_credit"
-                    if upstream_credit
-                    else "insufficient_quota"
-                    if insufficient
-                    else "processing_error"
+                "reason": _task_failure_reason(
+                    upstream_credit=upstream_credit,
+                    insufficient=insufficient,
+                    reader_access_denied=reader_access_denied,
                 ),
                 "provider_report_present": bool(raw_error),
                 "prompt_title": prompt_title(
@@ -1106,25 +1212,54 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
         )
 
     renderer = get_renderer(str(bot_name)) if bot_name else None
-    if meta.get("blog_publish") and chat_id and bot_name and renderer:
-        from apps.bots.blog_automation import notify_async_publish_failure
-
-        try:
-            await notify_async_publish_failure(
-                renderer=renderer,
-                chat_id=chat_id,
-                message_id=message_id,
-                title=str(meta.get("blog_title") or meta.get("blog_topic") or "مقاله"),
-                token=str(meta.get("blog_token") or ""),
-            )
-        except Exception:
-            logger.exception("Failed to notify blog retry controls for %s", payload.uid)
+    if await _handle_auxiliary_task_error(
+        payload, meta, renderer, raw_error=raw_error, insufficient=insufficient
+    ):
         await pending_tasks.remove(payload.uid)
         return
 
-    # Most processing failures are transient: retry once before the user
-    # sees anything. A failed retry apologises and promises the result,
-    # which the admin delivers with the replay button.
+    # Quota is an account action, not a transient processing failure. Show the
+    # actual billing scope and payment controls without submitting another task.
+    if insufficient:
+        await _show_task_error(
+            renderer,
+            payload=payload,
+            meta=meta,
+            error_text=await _insufficient_quota_message(
+                str(user_id) if user_id else None,
+                str(meta.get("locale") or "fa"),
+                workspace_id=str(meta.get("workspace_id") or "") or None,
+                raw_error=raw_error,
+            ),
+            raw_error=raw_error,
+            upstream_credit=False,
+            insufficient=True,
+            notify_admin=False,
+        )
+        await pending_tasks.remove(payload.uid)
+        return
+
+    # Neither provider funding nor Reader access denial is fixed by charging
+    # the user or submitting the same request again. A Reader 403 also does
+    # not imply that the entire site is unsupported.
+    if upstream_credit or reader_access_denied:
+        await _show_task_error(
+            renderer,
+            payload=payload,
+            meta=meta,
+            error_text=text(
+                "messages.openrouter_unavailable"
+                if upstream_credit
+                else "messages.link_access_denied",
+                locale=str(meta.get("locale") or "fa"),
+            ),
+            raw_error=raw_error,
+            upstream_credit=upstream_credit,
+            insufficient=False,
+            notify_admin=False,
+        )
+        await pending_tasks.remove(payload.uid)
+        return
 
     # Delivery retries must not create another billable provider task.
     from apps.ai import recovery
@@ -1148,6 +1283,116 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
             notify_admin=should_notify_admin,
         )
     await pending_tasks.remove(payload.uid)
+
+
+async def _handle_auxiliary_task_error(
+    payload: TaskWebhookPayload,
+    meta: dict,
+    renderer: BotRenderer | None,
+    *,
+    raw_error: str,
+    insufficient: bool,
+) -> bool:
+    """Keep notes/blog failures within their own user-facing recovery paths."""
+    chat_id = _as_chat_id(meta.get("chat_id"))
+    if not renderer or chat_id is None:
+        return False
+    if meta.get("auto_structure_source_uid"):
+        await _deliver_original_after_notes_failure(
+            payload, meta, renderer, raw_error=raw_error, insufficient=insufficient
+        )
+        return True
+    if not meta.get("blog_publish"):
+        return False
+    from apps.bots.blog_automation import notify_async_publish_failure
+
+    try:
+        await notify_async_publish_failure(
+            renderer=renderer,
+            chat_id=chat_id,
+            message_id=_as_message_id(meta.get("message_id")),
+            title=str(meta.get("blog_title") or meta.get("blog_topic") or "مقاله"),
+            token=str(meta.get("blog_token") or ""),
+        )
+    except Exception:
+        logger.exception("Failed to notify blog retry controls for %s", payload.uid)
+    return True
+
+
+async def _deliver_original_after_notes_failure(
+    payload: TaskWebhookPayload,
+    meta: dict,
+    renderer: BotRenderer,
+    *,
+    raw_error: str,
+    insufficient: bool,
+) -> None:
+    """Keep a successful transcript usable even if the optional notes job fails."""
+    from apps.ai import delivery_ledger
+
+    user_id = str(meta.get("user_id") or "")
+    chat_id = _as_chat_id(meta.get("chat_id"))
+    if chat_id is None:
+        raise RuntimeError("Missing transcript delivery chat")
+    raw = await _original_transcript(meta, user_id)
+    fallback_meta = {
+        **meta,
+        "auto_structured": False,
+        "auto_structure_failed": True,
+        "file_name_hint": meta.get("transcript_file_name_hint"),
+        "task_uid": payload.uid,
+    }
+    await delivery_ledger.collection().update_one(
+        {"task_uid": payload.uid},
+        {
+            "$set": {
+                "meta_data": fallback_meta,
+                "prepared_artifact_id": meta["raw_transcript_artifact_id"],
+            }
+        },
+    )
+    await _deliver_completed_content(
+        payload=payload.model_copy(update={"provider_meta": {}}),
+        content_type="voice",
+        meta=fallback_meta,
+        renderer=renderer,
+        chat_id=chat_id,
+        response_message_id=_as_message_id(meta.get("message_id")),
+        result=raw,
+        artifact_content=raw,
+        user_id=user_id,
+        locale=str(meta.get("locale") or "fa"),
+        user_prompt="",
+    )
+    delivered = await delivery_ledger.get(payload.uid)
+    if not delivered or not delivered.get("message_ids"):
+        return
+    notice = text(
+        "messages.auto_structure_unavailable", locale=str(meta.get("locale") or "fa")
+    )
+    if insufficient:
+        notice += "\n\n" + await _insufficient_quota_message(
+            user_id,
+            str(meta.get("locale") or "fa"),
+            workspace_id=meta.get("workspace_id"),
+            raw_error=raw_error,
+        )
+    try:
+        if insufficient:
+            await renderer.send_inline_text(
+                chat_id,
+                notice,
+                kb.buy_credits_keyboard(),
+                reply_to=meta.get("reply_to_message_id"),
+            )
+        else:
+            await renderer.send_text(
+                chat_id,
+                notice,
+                reply_to=meta.get("reply_to_message_id"),
+            )
+    except Exception:
+        logger.exception("Could not explain notes fallback for %s", payload.uid)
 
 
 async def _show_task_error(

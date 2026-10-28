@@ -9,7 +9,6 @@ renderer-level guard that splits (or refuses) any text over the limit.
 
 from __future__ import annotations
 
-import html
 import logging
 from collections.abc import Iterator
 from types import SimpleNamespace
@@ -43,7 +42,7 @@ from utils.i18n import text
 
 # 10,000+ characters of Persian with markup-like text that must reach the
 # user literally, never be interpreted as HTML.
-TRANSCRIPT = ("سلام <b>دنیا</b> & این یک متن آزمایشی است.\n" * 260).strip()
+TRANSCRIPT = ("سلام <b>دنیا</b> & این یک متن آزمایشی است.\n" * 520).strip()
 KEYBOARD = InlineKeyboard(rows=[[InlineButton("ok", callback_data="ok")]])
 _LOGGERS = (
     "apps.bots.telegram.renderer",
@@ -133,6 +132,11 @@ class RecordingRenderer:
 
     def __init__(self) -> None:
         self.texts: list[str] = []
+        self.documents: list[dict] = []
+
+    async def send_document(self, **kwargs):
+        self.documents.append(kwargs)
+        return SimpleNamespace(id=199)
 
     async def send_text(self, chat_id, text_value, reply_to=None, reply_keyboard=None):
         self.texts.append(text_value)
@@ -180,6 +184,11 @@ async def _press_raw_transcript(
             "apps.bots.common.callbacks.chat.get_content",
             AsyncMock(return_value=content),
         ),
+        patch.object(
+            delivery.MediaClient,
+            "upload_with_id",
+            AsyncMock(return_value=("url", "file")),
+        ),
     ):
         handled = await handle_action_callback(
             "action:raw_transcript",
@@ -192,31 +201,25 @@ async def _press_raw_transcript(
 
 
 @pytest.mark.asyncio
-async def test_raw_transcript_is_sent_escaped_in_parts_under_the_limit() -> None:
+async def test_long_raw_transcript_is_sent_as_one_markdown_file() -> None:
     assert len(TRANSCRIPT) > 10_000
     renderer = RecordingRenderer()
 
     await _press_raw_transcript(renderer, TRANSCRIPT)
 
-    assert len(renderer.texts) > 1
-    for body in renderer.texts:
-        assert utf16_len(html_visible_text(body)) <= TEXT_LIMIT
-        assert "<b>" not in body
-    assert "&lt;b&gt;" in renderer.texts[0]
-    assert "".join(html.unescape(body) for body in renderer.texts) == TRANSCRIPT
+    assert renderer.texts == []
+    assert len(renderer.documents) == 1
+    assert renderer.documents[0]["file_data"] == TRANSCRIPT.encode("utf-8")
+    assert renderer.documents[0]["file_name"].endswith(".md")
 
 
 @pytest.mark.asyncio
-async def test_raw_transcript_parts_end_at_line_breaks() -> None:
+async def test_raw_transcript_preserves_line_breaks_in_file() -> None:
     renderer = RecordingRenderer()
 
     await _press_raw_transcript(renderer, TRANSCRIPT)
 
-    parts = [html.unescape(body) for body in renderer.texts]
-    assert len(parts) > 1
-    # Lines stay whole: no part ends in the middle of a word.
-    assert all(part.endswith("\n") for part in parts[:-1])
-    assert all(utf16_len(part) <= SAFE_SPLIT_LIMIT for part in parts)
+    assert renderer.documents[0]["file_data"].decode("utf-8") == TRANSCRIPT
 
 
 @pytest.mark.asyncio
@@ -252,12 +255,15 @@ def _telegram_like_client() -> tuple[AsyncMock, list[SimpleNamespace]]:
 @pytest.mark.asyncio
 async def test_raw_transcript_reaches_telegram_in_full() -> None:
     client, sent = _telegram_like_client()
+    client.send_document.return_value = SimpleNamespace(id=9)
 
     await _press_raw_transcript(KurigramEventRenderer(client, "bot"), TRANSCRIPT)
 
-    assert len(sent) > 1
-    visible = "".join(html_visible_text(item.text) for item in sent)
-    assert visible == TRANSCRIPT
+    assert sent == []
+    client.send_document.assert_awaited_once()
+    assert client.send_document.await_args.kwargs[
+        "document"
+    ].getvalue() == TRANSCRIPT.encode("utf-8")
 
 
 def _bale_markdown_bot() -> tuple[BaleBot, list[SimpleNamespace]]:
