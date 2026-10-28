@@ -25,7 +25,10 @@ async def clean(db):
 async def test_task_without_trace_gets_the_active_one():
     trace = new_trace_id()
     meta = {"chat_id": 12, "action_name": "summarize"}
-    with trace_scope(trace), patch.object(pending_tasks, "get_redis", return_value=None):
+    with (
+        trace_scope(trace),
+        patch.object(pending_tasks, "get_redis", return_value=None),
+    ):
         await pending_tasks.add("button-task", "promptic", "owner", meta)
     row = await ledger.get("button-task")
     assert row["meta_data"]["trace_id"] == trace
@@ -34,8 +37,13 @@ async def test_task_without_trace_gets_the_active_one():
 
 async def test_task_keeps_its_own_trace():
     mine, active = new_trace_id(), new_trace_id()
-    with trace_scope(active), patch.object(pending_tasks, "get_redis", return_value=None):
-        await pending_tasks.add("media-task", "transcribe", "owner", {"trace_id": mine})
+    with (
+        trace_scope(active),
+        patch.object(pending_tasks, "get_redis", return_value=None),
+    ):
+        await pending_tasks.add(
+            "media-task", "transcribe", "owner", {"trace_id": mine}
+        )
     row = await ledger.get("media-task")
     assert row["meta_data"]["trace_id"] == mine
 
