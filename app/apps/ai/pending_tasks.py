@@ -19,6 +19,7 @@ from redis.asyncio import Redis
 
 from apps.ai import task_lifecycle
 from server.db import RedisNotConfiguredError, get_redis
+from utils.tracing import stamp_meta
 
 _KEY_PREFIX = "pending_task:"
 _INDEX_KEY = "pending_tasks:index"
@@ -60,6 +61,12 @@ async def add(
     meta_data: dict | None = None,
 ) -> None:
     """Register a new pending task."""
+    # Every task keeps the trace it was submitted under (buttons, blog,
+    # chains), so polling, delivery and recovery stay on that trace.
+    if meta_data is None:
+        meta_data = stamp_meta() or None
+    else:
+        meta_data.update(stamp_meta(meta_data))
     task_lifecycle.stamp_submission(meta_data)
     from apps.ai import delivery_ledger
 

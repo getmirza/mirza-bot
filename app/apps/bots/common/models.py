@@ -196,6 +196,7 @@ class FeedbackCase(BaseEntity):
     user_id: str
     platform_user_id: str
     task_uid: str | None = None
+    trace_id: str | None = None
     kind: str = "unclassified"
     status: str = "registered"
     admin_notified: bool = False
@@ -283,6 +284,7 @@ class SupportMessage(BaseEntity):
     admin_message_ids: list[str] = Field(default_factory=list)
     user_message_ids: list[str] = Field(default_factory=list)
     error: str | None = None
+    trace_id: str | None = None
 
     class Settings:
         """Unique identity and lookup indexes."""
