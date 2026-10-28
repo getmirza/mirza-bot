@@ -513,6 +513,7 @@ async def _store_completed_delivery(
         media_url=delivery.media_url,
         meta_data={
             "task_uid": meta.get("task_uid"),
+            "trace_id": meta.get("trace_id"),
             "source_kind": meta.get("source_type"),
             "media_message_id": meta.get("media_message_id"),
             "caption_metadata": meta.get("caption_metadata"),

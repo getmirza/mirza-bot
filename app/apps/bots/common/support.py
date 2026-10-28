@@ -57,6 +57,7 @@ from apps.bots.common.models import (
 from server.config import Settings
 from utils.i18n import button, text
 from utils.prom import REGISTRY, Counter, Gauge
+from utils.tracing import get_trace_id
 
 logger = logging.getLogger(__name__)
 
@@ -270,7 +271,9 @@ async def _claim(key: str, **fields: object) -> bool:
     """
     now = time.time()
     try:
-        await SupportMessage(source_key=key, started_at=now, **fields).insert()
+        await SupportMessage(
+            source_key=key, started_at=now, trace_id=get_trace_id(), **fields
+        ).insert()
     except DuplicateKeyError:
         taken = await _messages().find_one_and_update(
             {"source_key": key, "state": "sending"},

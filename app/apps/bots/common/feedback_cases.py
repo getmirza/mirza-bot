@@ -17,6 +17,7 @@ from pymongo.errors import DuplicateKeyError
 from apps.bots.common.events import CallbackEvent
 from apps.bots.common.handler_context import BotRuntimeContext, EventRenderer
 from apps.bots.common.models import FeedbackCase
+from utils.tracing import get_trace_id, sanitize_trace_id
 
 logger = logging.getLogger(__name__)
 LABELS = {
@@ -49,6 +50,7 @@ async def register(
     platform_user_id: str,
     task_uid: str | None = None,
     kind: str = "unclassified",
+    trace_id: str | None = None,
 ) -> dict:
     """Persist one case per source message; never copy private content."""
     key = hashlib.sha256(
@@ -65,6 +67,7 @@ async def register(
             user_id=user_id,
             platform_user_id=platform_user_id,
             task_uid=task_uid,
+            trace_id=sanitize_trace_id(trace_id) or get_trace_id(),
             kind=kind,
         ).insert()
     return await collection().find_one({"source_key": key})
@@ -94,6 +97,7 @@ async def for_task(row: dict, *, kind: str = "technical") -> dict:
         platform_user_id=str(meta.get("platform_user_id") or ""),
         task_uid=row["task_uid"],
         kind=kind,
+        trace_id=meta.get("trace_id"),
     )
     await collection().update_one(
         {"case_id": case["case_id"], "status": "registered"},

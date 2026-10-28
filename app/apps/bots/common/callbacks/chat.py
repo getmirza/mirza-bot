@@ -14,8 +14,38 @@ from apps.bots.common.handler_context import (
     sent_message_id,
 )
 from utils.i18n import text
+from utils.tracing import get_trace_id, sanitize_trace_id
 
 logger = logging.getLogger(__name__)
+
+
+async def _parent_trace(artifact: object | None) -> dict:
+    """
+    Link a button's task to the request that produced the result it acts on.
+
+    The button starts its own trace; this records the source result's trace
+    and task so one case file can show both. Never raises.
+    """
+    meta = (getattr(artifact, "meta_data", None) or {}) if artifact else {}
+    parent_task = meta.get("task_uid")
+    parent_trace = sanitize_trace_id(meta.get("trace_id"))
+    if parent_task and not parent_trace:
+        try:
+            from apps.ai import delivery_ledger
+
+            row = await delivery_ledger.get(str(parent_task)) or {}
+            parent_trace = sanitize_trace_id((row.get("meta_data") or {}).get("trace_id"))
+        except Exception:
+            logger.debug("parent trace lookup failed task=%s", parent_task, exc_info=True)
+    if not parent_trace and not parent_task:
+        return {}
+    logger.info(
+        "trace linked: parent=%s child=%s parent_task=%s",
+        parent_trace,
+        get_trace_id(),
+        parent_task,
+    )
+    return {"parent_trace_id": parent_trace, "parent_task_uid": parent_task}
 
 
 async def handle_chat_callback(
@@ -211,6 +241,7 @@ async def _submit_promptic_action(
             action_name, source_name, name_locale
         ),
         "target_language": target_lang,
+        **await _parent_trace(artifact),
     }
     await _run_promptic_action(
         event=event,
