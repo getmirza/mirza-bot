@@ -280,9 +280,9 @@ async def _deliver_rich(
     sent_id = getattr(sent, "id", None) or getattr(sent, "message_id", None)
     if sent_id is None:
         raise RuntimeError("Rich send returned no receipt")
-    from apps.ai.delivery_ledger import note_receipt
+    from apps.ai.delivery_ledger import note_part
 
-    await note_receipt(sent_id)
+    await note_part(0, 1, sent_id)
 
     media_url: str | None = None
     media_file_id: str | None = None
@@ -382,10 +382,12 @@ async def _deliver_chat_chunks(
 
     ``chunks`` overrides the default fixed-size split of ``result``.
     """
-    from apps.ai.delivery_ledger import note_receipt
+    from apps.ai.delivery_ledger import confirmed_parts, note_part
 
     if chunks is None:
         chunks = chat_chunks(result)
+    # A resend after an uncertain attempt skips parts that already arrived.
+    confirmed = await confirmed_parts(len(chunks))
     ids: list[int | str] = []
     keyboard = _result_keyboard(
         kb.md_result_keyboard(content_type, audio_button=audio_button)
@@ -395,6 +397,9 @@ async def _deliver_chat_chunks(
         locale,
     )
     for index, chunk in enumerate(chunks):
+        if index in confirmed:
+            ids.append(confirmed[index])
+            continue
         # Renderers use HTML; escape plain text so source markup is never executed.
         body = escape(chunk)
         if index == len(chunks) - 1 and keyboard:
@@ -406,7 +411,7 @@ async def _deliver_chat_chunks(
         sent_id = getattr(sent, "id", None) or getattr(sent, "message_id", None)
         if sent_id is None:
             raise RuntimeError("Chat send returned no receipt")
-        await note_receipt(sent_id)
+        await note_part(index, len(chunks), sent_id)
         ids.append(sent_id)
     await _try_delete(renderer, chat_id, processing_message_id)
     return DeliveryOutcome(

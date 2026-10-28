@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
+from datetime import UTC
 from uuid import uuid4
 
 from pymongo import ReturnDocument
@@ -220,6 +222,118 @@ async def resolve_ready_once() -> None:
             return getattr(sent, "id", None) or getattr(sent, "message_id", None)
 
         await resolve(case["case_id"], case["evidence"], notify)
+
+
+# Kinds the bot opens by itself for a failed or unconfirmed task. Cases a user
+# opens by writing to support ("user_support", "unclassified") are never
+# closed automatically.
+AUTO_KINDS = ("technical", "delivery_uncertain")
+# A task in one of these states may still reach the user; its case waits for
+# the task's own outcome instead of closing on an unrelated newer result.
+_TASK_IN_RECOVERY = ("pending", "sending", "retry", "uncertain")
+
+
+async def _recovery_evidence(case: dict) -> tuple[str, str] | None:
+    """Return (reason, task_uid) when the user has since received a result."""
+    from apps.bots.common.models import TaskDelivery
+
+    tasks = TaskDelivery.get_pymongo_collection()
+    task_uid = case.get("task_uid") or ""
+    task = await tasks.find_one({"task_uid": task_uid}) if task_uid else None
+    if task and task.get("delivery_state") == "delivered":
+        return "task_delivered", task_uid
+    if task and task.get("delivery_state") in _TASK_IN_RECOVERY:
+        return None
+    since = float(task.get("submitted_at") or 0) if task else 0.0
+    if not since:
+        created = case.get("created_at")
+        if hasattr(created, "timestamp"):
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=UTC)
+            since = created.timestamp()
+    if not since:
+        return None
+    user_id = str(case.get("user_id") or "")
+    if user_id:
+        owner: dict = {"user_id": user_id}
+    elif case.get("chat_id") and case.get("bot_name"):
+        owner = {
+            "meta_data.chat_id": {"$in": [case["chat_id"], _as_int(case["chat_id"])]},
+            "meta_data.bot_name": case["bot_name"],
+        }
+    else:
+        return None
+    later = await tasks.find_one(
+        {
+            **owner,
+            "task_uid": {"$ne": task_uid},
+            "delivery_state": "delivered",
+            "submitted_at": {"$gt": since},
+        },
+        sort=[("submitted_at", 1)],
+    )
+    if later:
+        return "later_result_delivered", str(later["task_uid"])
+    return None
+
+
+def _as_int(value: str) -> int | str:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return value
+
+
+async def resolve_recovered_once(limit: int = 200) -> int:
+    """
+    Close bot-opened technical cases once the user actually got a result.
+
+    Either the same task was delivered later, or the same user received a
+    successful result for a newer request after the failure. No message is
+    sent to the user; the case records why it closed. Cases a user wrote to
+    support about are left for the owner.
+    """
+    rows = (
+        await collection()
+        .find({
+            "kind": {"$in": list(AUTO_KINDS)},
+            "status": {"$ne": "resolved"},
+            "task_uid": {"$ne": None},
+            "resolution_claimed": {"$ne": True},
+        })
+        .to_list(length=limit)
+    )
+    closed = 0
+    for case in rows:
+        evidence = await _recovery_evidence(case)
+        if not evidence:
+            continue
+        reason, by_task = evidence
+        result = await collection().update_one(
+            {
+                "case_id": case["case_id"],
+                "kind": {"$in": list(AUTO_KINDS)},
+                "status": {"$ne": "resolved"},
+                "resolution_claimed": {"$ne": True},
+            },
+            {
+                "$set": {
+                    "status": "resolved",
+                    "resolved_reason": reason,
+                    "resolved_by_task_uid": by_task,
+                    "closed_at": time.time(),
+                }
+            },
+        )
+        if result.modified_count:
+            closed += 1
+            logger.info(
+                "feedback_case_auto_resolved case=%s reason=%s task=%s",
+                case["case_id"],
+                reason,
+                by_task,
+            )
+    return closed
 
 
 async def handle_status_callback(event: CallbackEvent, ctx: BotRuntimeContext) -> bool:

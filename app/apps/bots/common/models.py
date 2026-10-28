@@ -163,6 +163,14 @@ class TaskDelivery(BaseEntity):
     message_ids: list[str] = Field(default_factory=list)
     failure_type: str | None = None
     recovery_started_at: float = 0
+    # Per-part receipts for a result sent as several messages: part index
+    # (as a string) -> message id, and how many parts the result has.
+    parts: dict[str, str] = Field(default_factory=dict)
+    parts_total: int = 0
+    # Bounded resend of an uncertain delivery (see delivery_ledger).
+    uncertain_resends: int = 0
+    uncertain_failure_type: str | None = None
+    retry_deadline: float | None = None
 
     class Settings:
         indexes: ClassVar[list[IndexModel]] = [
@@ -197,6 +205,9 @@ class FeedbackCase(BaseEntity):
     waiting_since: float | None = None  # set while a user message is unanswered
     answered_at: float | None = None
     closed_at: float | None = None
+    # Automatic closing of bot-opened cases (feedback_cases.resolve_recovered_once).
+    resolved_reason: str | None = None
+    resolved_by_task_uid: str | None = None
 
     class Settings:
         indexes: ClassVar[list[IndexModel]] = [
