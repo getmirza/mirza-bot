@@ -103,9 +103,12 @@ async def test_register_stores_category_and_size() -> None:
 async def test_classification_bug_never_blocks_registration() -> None:
     with patch.object(task_case, "task_category", side_effect=ValueError("bug")):
         await _register("t-safe", audio_duration_seconds=400)
-        assert task_case.completion_fields("transcribe", {}, {"usage": {
-            "audio_duration_seconds": 400
-        }}) == {}
+        assert (
+            task_case.completion_fields(
+                "transcribe", {}, {"usage": {"audio_duration_seconds": 400}}
+            )
+            == {}
+        )
     row = await delivery_ledger.get("t-safe")
     assert row is not None
     assert row["category"] is None
