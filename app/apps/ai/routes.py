@@ -835,9 +835,20 @@ async def _deliver_result(
                         processing_phase="delivery",
                     )
                 )
+                from apps.ai import task_case
+
                 await delivery_ledger.collection().update_one(
                     {"task_uid": payload.uid},
-                    {"$set": {"processing_state": payload.task_status}},
+                    {
+                        "$set": {
+                            "processing_state": payload.task_status,
+                            **task_case.completion_fields(
+                                record.get("task_type", content_type),
+                                meta,
+                                payload.provider_meta,
+                            ),
+                        }
+                    },
                 )
                 await _deliver_result_inner(payload, content_type)
                 current = await delivery_ledger.get(payload.uid)
@@ -1177,6 +1188,18 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
         re.fullmatch(r"Jina Reader error:\s*403", raw_error.strip(), re.IGNORECASE)
     )
     should_notify_admin = not insufficient and not upstream_credit
+
+    from apps.ai import task_case
+
+    await task_case.note_failure(
+        payload.uid,
+        _task_failure_reason(
+            upstream_credit=upstream_credit,
+            insufficient=insufficient,
+            reader_access_denied=reader_access_denied,
+        ),
+        raw_error,
+    )
 
     if user_id:
         from apps.ai.insights import emit_job_event, prompt_title

@@ -218,6 +218,23 @@ async def _write(task_uid: str, fields: dict[str, str]) -> None:
         logger.warning("task timeline write failed for %s", task_uid, exc_info=True)
 
 
+async def read_timeline(task_uid: str) -> dict[str, str]:
+    """Return a task's timeline fields (empty without Redis or on error)."""
+    redis = _redis()
+    if redis is None:
+        return {}
+    try:
+        raw = await redis.hgetall(f"{TIMELINE_PREFIX}{task_uid}")
+    except Exception:
+        logger.warning("task timeline read failed for %s", task_uid, exc_info=True)
+        return {}
+
+    def _text(value: object) -> str:
+        return value.decode() if isinstance(value, bytes) else str(value)
+
+    return {_text(key): _text(value) for key, value in (raw or {}).items()}
+
+
 async def claim_outcome(task_uid: str, outcome: str, source: str) -> bool:
     """
     Record the terminal outcome once; True only for the first caller.

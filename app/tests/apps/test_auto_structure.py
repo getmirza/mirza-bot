@@ -7,9 +7,6 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from apps.bots.common.auto_structure import (
-    AUTO_STRUCTURE_MIN_SECONDS,
-    AUTO_STRUCTURE_VOICE_MIN_SECONDS,
-    AUTO_STRUCTURE_YOUTUBE_MIN_SECONDS,
     audio_duration_seconds,
     should_auto_structure_voice,
     structured_notes_text,
@@ -58,11 +55,11 @@ class TestAutoStructureHelpers:
         assert structured_notes_text({"structured_notes": "## جزوه"}) == "## جزوه"
 
     def test_should_auto_structure_long_voice(self) -> None:
-        assert AUTO_STRUCTURE_MIN_SECONDS == AUTO_STRUCTURE_VOICE_MIN_SECONDS == 600
+        assert Settings.voice_long_min_seconds == 300
         assert (
             should_auto_structure_voice(
                 content_type="voice",
-                duration_seconds=AUTO_STRUCTURE_VOICE_MIN_SECONDS + 1,
+                duration_seconds=Settings.voice_long_min_seconds + 1,
                 user_prompt="",
             )
             is True
@@ -72,7 +69,7 @@ class TestAutoStructureHelpers:
         assert (
             should_auto_structure_voice(
                 content_type="voice",
-                duration_seconds=AUTO_STRUCTURE_VOICE_MIN_SECONDS - 1,
+                duration_seconds=Settings.voice_long_min_seconds - 1,
                 user_prompt="",
             )
             is False
@@ -95,11 +92,11 @@ class TestAutoStructureHelpers:
         )
 
     def test_should_auto_structure_long_youtube(self) -> None:
-        assert AUTO_STRUCTURE_YOUTUBE_MIN_SECONDS == 600
+        assert Settings.youtube_long_min_seconds == 600
         assert (
             should_auto_structure_voice(
                 content_type="youtube",
-                duration_seconds=AUTO_STRUCTURE_YOUTUBE_MIN_SECONDS + 1,
+                duration_seconds=Settings.youtube_long_min_seconds + 1,
                 user_prompt="",
             )
             is True
@@ -107,7 +104,7 @@ class TestAutoStructureHelpers:
         assert (
             should_auto_structure_voice(
                 content_type="youtube",
-                duration_seconds=AUTO_STRUCTURE_YOUTUBE_MIN_SECONDS - 1,
+                duration_seconds=Settings.youtube_long_min_seconds - 1,
                 user_prompt="",
             )
             is False

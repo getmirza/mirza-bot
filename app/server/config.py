@@ -122,9 +122,16 @@ class Settings(config.Settings):
     file_download_max_attempts: int = int(
         os.getenv("FILE_DOWNLOAD_MAX_ATTEMPTS", "3")
     )
-    # Notes-first for audio/video over ten minutes, retaining the raw transcript.
+    # Notes-first for long audio/video, retaining the raw transcript.
     # Root Compose enables this; keep an explicit switch for operational rollback.
     auto_structure_enabled: bool = os.getenv("AUTO_STRUCTURE_ENABLED", "0") == "1"
+    # One boundary for "long" voice/audio/video: at or above it the first
+    # delivery is structured notes, and task files and reports count it as a
+    # long voice. YouTube links have their own boundary.
+    voice_long_min_seconds: int = int(os.getenv("VOICE_LONG_MIN_SECONDS", "300"))
+    youtube_long_min_seconds: int = int(
+        os.getenv("YOUTUBE_LONG_MIN_SECONDS", "600")
+    )
     # Admin DM if a user request stays unanswered this long (pending or silence).
     unanswered_watchdog_seconds: int = int(
         os.getenv("UNANSWERED_WATCHDOG_SECONDS", "600")

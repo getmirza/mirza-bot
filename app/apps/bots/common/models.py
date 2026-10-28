@@ -175,11 +175,19 @@ class TaskDelivery(BaseEntity):
     # the one extra resend given to rows escalated before the rich fallback.
     ambiguous_sends: list[dict] = Field(default_factory=list)
     fallback_resends: int = 0
+    # Task file (see apps.ai.task_case): what kind of work this was, how big,
+    # and why it failed, in fixed vocabularies the admin view translates.
+    category: str | None = None
+    size: dict = Field(default_factory=dict)
+    failure_reason: str | None = None
+    provider_error: str | None = None
+    result_empty: bool = False
 
     class Settings:
         indexes: ClassVar[list[IndexModel]] = [
             *BaseEntity.Settings.indexes,
             IndexModel([("task_uid", ASCENDING)], unique=True),
+            IndexModel([("meta_data.trace_id", ASCENDING)]),
             IndexModel([("delivery_state", ASCENDING), ("retry_at", ASCENDING)]),
         ]
 

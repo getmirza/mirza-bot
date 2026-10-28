@@ -100,6 +100,8 @@ async def advance_progress(task_uid: str, phase: str) -> bool:
 
 async def register(task_uid: str, task_type: str, user_id: str, meta: dict) -> None:
     """Insert trusted routing once; never overwrite it on callback or retry."""
+    from apps.ai import task_case
+
     with suppress(DuplicateKeyError):
         await TaskDelivery(
             task_uid=task_uid,
@@ -107,6 +109,8 @@ async def register(task_uid: str, task_type: str, user_id: str, meta: dict) -> N
             user_id=user_id,
             meta_data=dict(meta),
             submitted_at=time.time(),
+            category=task_case.task_category(task_type, meta),
+            size=task_case.task_size(meta),
         ).insert()
 
 
