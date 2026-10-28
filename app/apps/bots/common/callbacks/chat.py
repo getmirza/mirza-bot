@@ -34,9 +34,12 @@ async def _parent_trace(artifact: object | None) -> dict:
             from apps.ai import delivery_ledger
 
             row = await delivery_ledger.get(str(parent_task)) or {}
-            parent_trace = sanitize_trace_id((row.get("meta_data") or {}).get("trace_id"))
+            row_meta = row.get("meta_data") or {}
+            parent_trace = sanitize_trace_id(row_meta.get("trace_id"))
         except Exception:
-            logger.debug("parent trace lookup failed task=%s", parent_task, exc_info=True)
+            logger.debug(
+                "parent trace lookup failed task=%s", parent_task, exc_info=True
+            )
     if not parent_trace and not parent_task:
         return {}
     logger.info(
