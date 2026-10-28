@@ -13,6 +13,7 @@ from apps.ai.clients import failure_kind
 from apps.ai.schemas import TaskWebhookPayload
 from apps.bots.common import keyboards as kb
 from apps.bots.common.audio_export import wants_audio_button
+from apps.bots.common.subtitle_export import wants_subtitle_button
 from apps.bots.common.delivery import (
     _result_name,
     deliver_docx_first_result,
@@ -513,6 +514,9 @@ async def _store_completed_delivery(
         media_url=delivery.media_url,
         meta_data={
             "task_uid": meta.get("task_uid"),
+            # The YouTube/transcription task a structured result was made from.
+            "source_task_uid": meta.get("auto_structure_source_uid")
+            or meta.get("task_uid"),
             "source_kind": meta.get("source_type"),
             "media_message_id": meta.get("media_message_id"),
             "caption_metadata": meta.get("caption_metadata"),
@@ -698,6 +702,7 @@ async def _deliver_completed_content(
         artifact_id=str(artifact_id) if artifact_id else None,
         free_fallback=payload.ran_on_free_fallback,
         audio_button=wants_audio_button(content_type, meta.get("source_type")),
+        subtitle_button=wants_subtitle_button(content_type, meta.get("source_type")),
     )
     if delivery:
         from apps.ai.delivery_ledger import note_receipt

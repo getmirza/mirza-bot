@@ -10,6 +10,7 @@ from apps.bots.common.callbacks.convert import handle_convert_callback
 from apps.bots.common.callbacks.notes import handle_notes_callback
 from apps.bots.common.callbacks.prefs import handle_settings_callback
 from apps.bots.common.callbacks.team import handle_team_callback
+from apps.bots.common.subtitle_export import handle_subtitle_callback
 from apps.bots.common.events import CallbackEvent
 from apps.bots.common.handler_context import (
     BotRuntimeContext,
@@ -98,6 +99,8 @@ async def _handle_callback_event(
         if await handle_convert_callback(data, event, ctx, locale, lookup_user_id):
             return
         if await handle_audio_callback(data, event, ctx, locale):
+            return
+        if await handle_subtitle_callback(data, event, ctx, locale):
             return
         if await handle_chat_callback(data, event, ctx, locale):
             return
