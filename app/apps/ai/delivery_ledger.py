@@ -109,8 +109,7 @@ async def register(task_uid: str, task_type: str, user_id: str, meta: dict) -> N
             user_id=user_id,
             meta_data=dict(meta),
             submitted_at=time.time(),
-            category=task_case.task_category(task_type, meta),
-            size=task_case.task_size(meta),
+            **task_case.ledger_fields(task_type, meta),
         ).insert()
 
 

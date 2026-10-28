@@ -125,7 +125,7 @@ class Settings(config.Settings):
     # Notes-first for long audio/video, retaining the raw transcript.
     # Root Compose enables this; keep an explicit switch for operational rollback.
     auto_structure_enabled: bool = os.getenv("AUTO_STRUCTURE_ENABLED", "0") == "1"
-    # One boundary for "long" voice/audio/video: at or above it the first
+    # One boundary for "long" voice/audio/video: over it the first
     # delivery is structured notes, and task files and reports count it as a
     # long voice. YouTube links have their own boundary.
     voice_long_min_seconds: int = int(os.getenv("VOICE_LONG_MIN_SECONDS", "300"))

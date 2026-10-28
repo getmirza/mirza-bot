@@ -132,23 +132,42 @@ def task_size(meta: dict) -> dict:
     return size
 
 
+def ledger_fields(task_type: str, meta: dict) -> dict:
+    """
+    Category and size for a new ledger row.
+
+    The task file is observability: a bug here must never stop a task from
+    being registered, so any error leaves the fields empty.
+    """
+    try:
+        return {"category": task_category(task_type, meta), "size": task_size(meta)}
+    except Exception:
+        logger.warning("task case classification failed", exc_info=True)
+        return {}
+
+
 def completion_fields(task_type: str, meta: dict, provider_meta: dict | None) -> dict:
     """
     Ledger fields to set when the processing result arrives.
 
     The messenger often does not report the length of an audio file; the
     processing service does. When it does, the category is recomputed.
+    Never raises, for the same reason as ``ledger_fields``.
     """
     from apps.bots.common.auto_structure import audio_duration_seconds
 
-    duration = audio_duration_seconds(provider_meta=provider_meta, meta=meta)
-    if not duration:
+    try:
+        duration = audio_duration_seconds(provider_meta=provider_meta, meta=meta)
+        if not duration:
+            return {}
+        measured = {**meta, "audio_duration_seconds": duration}
+        return {
+            "size.duration_seconds": round(duration),
+            "category": task_category(task_type, measured),
+        }
+    except Exception:
+        logger.warning("task case completion fields failed", exc_info=True)
         return {}
-    measured = {**meta, "audio_duration_seconds": duration}
-    return {
-        "size.duration_seconds": round(duration),
-        "category": task_category(task_type, measured),
-    }
 
 
 async def note_failure(task_uid: str, reason: str, raw_error: str) -> None:
