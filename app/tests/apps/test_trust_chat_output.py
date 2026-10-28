@@ -4,7 +4,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx
-import pytest
 
 from apps.bots.common import delivery
 from apps.bots.common.callbacks.content import get_content
@@ -36,10 +35,20 @@ async def test_long_telegram_fallback_is_one_markdown_file():
     renderer.send_inline_text.assert_not_awaited()
 
 
-async def test_rich_timeout_does_not_fall_back_and_duplicate_message():
-    renderer = SimpleNamespace(platform="telegram", send_rich_text=AsyncMock(side_effect=httpx.ReadTimeout("uncertain")))
-    with patch.object(delivery.Settings, "telegram_rich_enabled", True), pytest.raises(httpx.ReadTimeout):
-        await delivery.deliver_result(renderer, chat_id=1, message_id=2, result="hello", content_type="text")
+async def test_rich_timeout_falls_back_to_the_normal_path():
+    # Owner rule (2026-10-28): a duplicate is acceptable, a missing result is not.
+    renderer = SimpleNamespace(
+        platform="telegram",
+        send_rich_text=AsyncMock(side_effect=httpx.ReadTimeout("uncertain")),
+        send_text=AsyncMock(return_value=SimpleNamespace(id=91)),
+        delete_message=AsyncMock(),
+    )
+    with patch.object(delivery.Settings, "telegram_rich_enabled", True):
+        result = await delivery.deliver_result(
+            renderer, chat_id=1, message_id=2, result="hello", content_type="text",
+            include_actions=False,
+        )
+    assert result.message_id == 91
 
 
 async def test_expired_callback_never_processes_display_text_or_downloads():

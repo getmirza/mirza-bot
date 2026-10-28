@@ -267,10 +267,19 @@ async def _deliver_rich(
             is_rtl=is_mostly_rtl(result),
         )
     except Exception as exc:
-        from apps.ai.delivery_ledger import ambiguous
+        from apps.ai.delivery_ledger import ambiguous, note_ambiguous_send
 
         if ambiguous(exc):
-            raise
+            # Telegram may have accepted it without answering. The owner's
+            # rule: a rare duplicate is acceptable, a missing result is not, so
+            # record the uncertainty and send the normal fallback.
+            await note_ambiguous_send("rich", exc)
+            logger.warning(
+                "Rich message unconfirmed for chat %s (%s); sending the fallback",
+                chat_id,
+                type(exc).__name__,
+            )
+            return None
         logger.warning(
             "Rich message rejected for chat %s; falling back to chat text",
             chat_id,

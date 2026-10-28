@@ -171,6 +171,10 @@ class TaskDelivery(BaseEntity):
     uncertain_resends: int = 0
     uncertain_failure_type: str | None = None
     retry_deadline: float | None = None
+    # Sends that may have arrived without an answer (kind, error, at), and
+    # the one extra resend given to rows escalated before the rich fallback.
+    ambiguous_sends: list[dict] = Field(default_factory=list)
+    fallback_resends: int = 0
 
     class Settings:
         indexes: ClassVar[list[IndexModel]] = [
