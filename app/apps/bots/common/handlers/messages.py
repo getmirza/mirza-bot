@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 
 from apps.ai.clients import (
@@ -257,12 +258,8 @@ async def _handle_slash_commands(
     locale: str,
 ) -> bool:
     """Handle built-in slash commands. Return True if consumed."""
-    if is_command(text_value, "/replay"):
-        return await _handle_replay_command(event, ctx, text_value)
-    if is_command(text_value, "/track"):
-        from apps.ai.task_case import handle_track_command
-
-        return await handle_track_command(event, ctx, text_value)
+    if admin_command := _admin_task_command(text_value):
+        return await admin_command(event, ctx, text_value)
     if is_command(text_value, "/start"):
         await _handle_start_command(event, ctx, text_value, locale)
         return True
@@ -290,6 +287,17 @@ async def _handle_slash_commands(
     return False
 
 
+def _admin_task_command(
+    text_value: str,
+) -> Callable[[MessageEvent, BotRuntimeContext, str], Awaitable[bool]] | None:
+    """Return the handler of an admin task command (/replay, /track), if any."""
+    if is_command(text_value, "/replay"):
+        return _handle_replay_command
+    if is_command(text_value, "/track"):
+        return _handle_track_command
+    return None
+
+
 async def _handle_replay_command(
     event: MessageEvent, ctx: BotRuntimeContext, text_value: str
 ) -> bool:
@@ -297,6 +305,15 @@ async def _handle_replay_command(
     from apps.ai.replay import handle_replay_command
 
     return await handle_replay_command(event, ctx, text_value)
+
+
+async def _handle_track_command(
+    event: MessageEvent, ctx: BotRuntimeContext, text_value: str
+) -> bool:
+    """Open a task file for the admin (``/track <code>``)."""
+    from apps.ai.task_case import handle_track_command
+
+    return await handle_track_command(event, ctx, text_value)
 
 
 async def _send_help(event: MessageEvent, ctx: BotRuntimeContext, locale: str) -> None:

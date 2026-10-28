@@ -63,7 +63,7 @@ def long_min_seconds(content_type: str) -> float | None:
 
 
 def is_long(content_type: str, duration_seconds: float) -> bool:
-    """True when a known duration is over the content type's boundary."""
+    """Tell whether a known duration is over the content type's boundary."""
     threshold = long_min_seconds(content_type)
     return (
         threshold is not None

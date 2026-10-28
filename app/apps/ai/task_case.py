@@ -368,11 +368,12 @@ def render_case(case: dict) -> str:
     meta = first.get("meta_data") or {}
     trace = str(meta.get("trace_id") or "")
     platform = str(meta.get("platform") or "telegram")
+    channel = PLATFORM_LABELS.get(platform, html.escape(platform))
+    user = html.escape(str(first.get("user_id") or "—"))
     lines = [
         "📁 پروندهٔ کار",
         f"کد پیگیری: {html.escape(trace.replace('-', '')[-8:] or case['code'])}",
-        f"کانال: {PLATFORM_LABELS.get(platform, html.escape(platform))}"
-        f" · کاربر: {html.escape(str(first.get('user_id') or '—'))}",
+        f"کانال: {channel} · کاربر: {user}",
         _caption_line(meta),
     ]
     if inbound := case.get("inbound"):
@@ -399,10 +400,10 @@ def render_case(case: dict) -> str:
         lines.append("• هیچ پیامی برای این کار ثبت نشده است")
     if support := case.get("support"):
         lines += ["", "پرونده‌های پشتیبانی:"]
-        lines += [
-            f"• {html.escape(str(item.get('kind')))}: {html.escape(str(item.get('status')))}"
-            for item in support
-        ]
+        for item in support:
+            kind = html.escape(str(item.get("kind")))
+            status = html.escape(str(item.get("status")))
+            lines.append(f"• {kind}: {status}")
     lines += [
         "",
         "شناسهٔ فنی:",
