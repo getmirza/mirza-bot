@@ -200,9 +200,7 @@ class TestCallback:
 
     async def test_non_video_result_is_refused(self) -> None:
         renderer = AsyncMock()
-        verified, artifact, export = _patches(
-            _artifact("voice", source_kind="ogg")
-        )
+        verified, artifact, export = _patches(_artifact("voice", source_kind="ogg"))
         with verified, artifact, export as requested:
             await handle_subtitle_callback(
                 "subtitle:menu", _event(), _ctx(renderer), "fa"
@@ -214,7 +212,9 @@ class TestCallback:
 
     async def test_toolkit_failure_replaces_the_picker_with_the_reason(self) -> None:
         renderer = AsyncMock()
-        failing = AsyncMock(side_effect=SubtitleExportError("messages.subtitle_no_credit"))
+        failing = AsyncMock(
+            side_effect=SubtitleExportError("messages.subtitle_no_credit")
+        )
         verified, artifact, export = _patches(_artifact(), failing)
         with verified, artifact, export:
             await handle_subtitle_callback(
