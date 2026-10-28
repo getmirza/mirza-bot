@@ -13,7 +13,6 @@ from apps.ai.clients import failure_kind
 from apps.ai.schemas import TaskWebhookPayload
 from apps.bots.common import keyboards as kb
 from apps.bots.common.audio_export import wants_audio_button
-from apps.bots.common.subtitle_export import wants_subtitle_button
 from apps.bots.common.delivery import (
     _result_name,
     deliver_docx_first_result,
@@ -23,6 +22,7 @@ from apps.bots.common.delivery import (
 )
 from apps.bots.common.delivery_types import DeliveryOutcome
 from apps.bots.common.renderer_registry import BotRenderer, get_renderer
+from apps.bots.common.subtitle_export import wants_subtitle_button
 from server.config import Settings
 from utils.i18n import text
 from utils.tracing import adopt_trace_id

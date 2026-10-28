@@ -10,7 +10,6 @@ from apps.bots.common.callbacks.convert import handle_convert_callback
 from apps.bots.common.callbacks.notes import handle_notes_callback
 from apps.bots.common.callbacks.prefs import handle_settings_callback
 from apps.bots.common.callbacks.team import handle_team_callback
-from apps.bots.common.subtitle_export import handle_subtitle_callback
 from apps.bots.common.events import CallbackEvent
 from apps.bots.common.handler_context import (
     BotRuntimeContext,
@@ -18,6 +17,7 @@ from apps.bots.common.handler_context import (
     event_user_id,
     require_verified_callback,
 )
+from apps.bots.common.subtitle_export import handle_subtitle_callback
 from apps.bots.common.typing_keepalive import keep_typing
 
 

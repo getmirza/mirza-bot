@@ -98,7 +98,7 @@ def _failure_key(status_code: int) -> str:
 async def request_subtitles(
     task_type: str, task_uid: str, user_id: str, language: str | None
 ) -> dict[str, Any]:
-    """Ask AI Toolkit for the SRT of a task."""
+    """Ask AI Toolkit for the SRT of a task; the answer always has content."""
     try:
         async with toolkit_client(request_timeout=EXPORT_TIMEOUT_SECONDS) as client:
             response = await client.post(
@@ -111,13 +111,16 @@ async def request_subtitles(
                 },
             )
             response.raise_for_status()
-            return response.json()
+            body = response.json()
     except httpx.HTTPStatusError as exc:
         logger.warning("subtitle export refused: %s", exc.response.status_code)
         raise SubtitleExportError(_failure_key(exc.response.status_code)) from exc
     except (httpx.HTTPError, ValueError) as exc:
         logger.warning("subtitle export unavailable", exc_info=True)
         raise SubtitleExportError("messages.subtitle_failed") from exc
+    if not isinstance(body, dict) or not str(body.get("content") or "").strip():
+        raise SubtitleExportError("messages.subtitle_failed")
+    return body
 
 
 async def _source_task(
@@ -170,7 +173,7 @@ async def handle_subtitle_callback(
         result_id = str(event.message_id)
         language = None
     else:
-        _, language, result_id = (data.split(":", 2) + ["", ""])[:3]
+        _, language, result_id = [*data.split(":", 2), "", ""][:3]
         if language != ORIGINAL and language not in LANGUAGES:
             language = None
             result_id = ""
@@ -211,9 +214,6 @@ async def handle_subtitle_callback(
             usso_uid,
             None if language == ORIGINAL else language,
         )
-        content = str(export.get("content") or "")
-        if not content.strip():
-            raise SubtitleExportError("messages.subtitle_failed")
     except SubtitleExportError as exc:
         await ctx.renderer.edit_message(
             event.chat_id, event.message_id, text=text(exc.key, locale=ui_locale)
@@ -231,7 +231,7 @@ async def handle_subtitle_callback(
     )
     await ctx.renderer.send_document(
         event.chat_id,
-        content.encode("utf-8"),
+        str(export["content"]).encode("utf-8"),
         str(export.get("filename") or f"subtitles.{language}.srt"),
         caption=caption,
         reply_to=_message_id(result_id),
