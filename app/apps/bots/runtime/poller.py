@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import dataclasses
 import logging
+import re
 import time
 from typing import Protocol, cast
 
@@ -88,7 +89,29 @@ def _is_transient(exc: Exception) -> bool:
         }
         or name.endswith("TimeoutError")
         or "aiohttp" in module
+        or _is_server_busy(exc)
     )
+
+
+_HTTP_STATUS_RE = re.compile(r"\bHTTP (\d{3})\b")
+
+
+def _is_server_busy(exc: Exception) -> bool:
+    """
+    A 5xx or 429 from the messenger's server: its problem, and it passes.
+
+    One Bale 502 on getUpdates (2026-10-29) reached GlitchTip as an error and
+    paged the owner, though the next poll worked. A long run of them is still
+    reported once, as an outage, by ``_record_failure``.
+    """
+    status = getattr(exc, "error_code", None)
+    if not isinstance(status, int):
+        result = getattr(exc, "result", None)
+        status = getattr(result, "status", None) or getattr(result, "status_code", None)
+    if not isinstance(status, int):
+        match = _HTTP_STATUS_RE.search(str(exc))
+        status = int(match.group(1)) if match else None
+    return isinstance(status, int) and (status == 429 or 500 <= status < 600)
 
 
 def _record_failure(bot: PollingBot, exc: Exception) -> None:
