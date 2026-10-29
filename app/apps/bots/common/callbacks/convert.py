@@ -329,11 +329,11 @@ async def handle_convert_callback(  # ruff: ignore[complex-structure]
             )
             if artifact:
                 content_type = artifact.source_type or content_type
-                media_url = media_url or artifact.media_url
-                docx_url = docx_url or (artifact.meta_data or {}).get("docx_url")
                 source_kind = source_kind or (artifact.meta_data or {}).get(
                     "source_kind"
                 )
+                media_url = media_url or artifact.media_url
+                docx_url = docx_url or (artifact.meta_data or {}).get("docx_url")
         except Exception:
             logger.debug("Could not restore result metadata for %s", event.message_id)
         # Same buttons as the delivered result: Back must not drop the audio
