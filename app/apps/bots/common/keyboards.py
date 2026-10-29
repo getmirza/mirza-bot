@@ -245,9 +245,13 @@ def convert_keyboard(
     file_id: str | None = None,
     view_callback: bool = True,
     current_format: str | None = None,
+    subtitle_button: bool = False,
 ) -> InlineKeyboard:
     """
     Build the conversion and online-view sub-menu keyboard.
+
+    A video result also lists the subtitle file here, next to the other
+    output formats, since that is where users look for it.
 
     Viewer only accepts ``?url=`` (it has no Media API access). Prefer a
     durable Media HTTPS URL button so every click opens the viewer. Never
@@ -278,6 +282,10 @@ def convert_keyboard(
             rows.append([
                 InlineButton(button("view_online"), callback_data="convert:view")
             ])
+    if subtitle_button:
+        rows.append([
+            InlineButton(button("get_subtitles"), callback_data="subtitle:menu")
+        ])
     rows.append([InlineButton(button("back"), callback_data="convert:back")])
     return InlineKeyboard(rows=rows)
 
