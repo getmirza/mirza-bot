@@ -517,6 +517,7 @@ async def _store_completed_delivery(
             # The YouTube/transcription task a structured result was made from.
             "source_task_uid": meta.get("auto_structure_source_uid")
             or meta.get("task_uid"),
+            "trace_id": meta.get("trace_id"),
             "source_kind": meta.get("source_type"),
             "media_message_id": meta.get("media_message_id"),
             "caption_metadata": meta.get("caption_metadata"),
