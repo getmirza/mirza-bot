@@ -756,8 +756,7 @@ async def _report_facts(
 
 async def run_needs_digest_once(*, send_report: bool = True) -> dict[str, int]:
     """
-    Classify the lookback window, forward newly unmet items, and (when asked)
-    send the admin report.
+    Classify the window, forward unmet items, and maybe send the report.
 
     The loop asks for the report once a day; unmet items are forwarded on
     every tick, so a stuck user never waits for the daily report.
