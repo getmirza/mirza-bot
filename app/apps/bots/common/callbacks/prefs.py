@@ -9,7 +9,42 @@ from apps.bots.common.handler_context import (
     BotRuntimeContext,
     require_verified_callback,
 )
-from utils.i18n import text
+from utils.i18n import button, text
+
+
+async def _handle_stt_callback(
+    data: str,
+    event: CallbackEvent,
+    ctx: BotRuntimeContext,
+    locale: str,
+    user_id: str | None,
+) -> None:
+    """Show the speech-to-text model choice, or save the one picked."""
+    engine = data.rsplit(":", 1)[-1]
+    if engine != "menu" and engine not in settings.STT_ENGINES:
+        return
+    if engine != "menu" and user_id:
+        await settings.set_preferred_stt_engine(user_id, engine)
+    current = (
+        await settings.get_stt_engine(user_id)
+        if user_id
+        else settings.DEFAULT_STT_ENGINE
+    )
+    message = (
+        text("messages.stt_engine_prompt", locale=locale)
+        if engine == "menu"
+        else text(
+            "messages.stt_engine_changed",
+            locale=locale,
+            engine=button(f"stt_{current}", locale=locale),
+        )
+    )
+    await ctx.renderer.edit_message(
+        event.chat_id,
+        event.message_id,
+        message,
+        inline_keyboard=kb.settings_stt_keyboard(current),
+    )
 
 
 async def handle_settings_callback(
@@ -38,6 +73,10 @@ async def handle_settings_callback(
             text("messages.language_changed", locale=lang),
             reply_to=event.message_id,
         )
+        return True
+
+    if data.startswith("settings:stt:"):
+        await _handle_stt_callback(data, event, ctx, locale, user_id)
         return True
 
     if data == "settings:model:menu":

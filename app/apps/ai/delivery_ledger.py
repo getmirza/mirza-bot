@@ -64,6 +64,7 @@ _PROGRESS_PHASE_RANK = {
     "queued": 10,
     "video_audio_extraction": 20,
     "soniox_transcription": 30,
+    "economy_transcription": 30,
     "structuring": 40,
     "delivery": 50,
 }
