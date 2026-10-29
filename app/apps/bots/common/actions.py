@@ -143,28 +143,34 @@ def processing_status_text(
     *,
     locale: str = "fa",
     minutes: int | None = None,
+    elapsed_seconds: float | None = None,
 ) -> str:
     """
     User-facing status while an order runs.
 
     Named when we know the order (خلاصه/جزوه/…); generic otherwise.
-    When ``minutes`` is set, use the still-processing heartbeat form.
+    With ``elapsed_seconds`` (or ``minutes``), the still-processing form,
+    showing the time to the half minute.
     """
+    from apps.bots.common.progress_text import elapsed_text
     from utils.i18n import text
 
     label = progress_action_label(action_key, locale)
-    if minutes is not None:
+    if elapsed_seconds is None and minutes is not None:
+        elapsed_seconds = minutes * 60
+    if elapsed_seconds is not None:
+        elapsed = elapsed_text(elapsed_seconds, locale)
         if label:
             return text(
                 "messages.task_still_processing_named",
                 locale=locale,
                 action=label,
-                minutes=minutes,
+                elapsed=elapsed,
             )
         return text(
             "messages.task_still_processing",
             locale=locale,
-            minutes=minutes,
+            elapsed=elapsed,
         )
     if label:
         return text("messages.processing_named", locale=locale, action=label)

@@ -126,6 +126,9 @@ def _parse_task(data: dict) -> dict:
         data["last_progress_notified_at"] = float(data["last_progress_notified_at"])
     if "last_real_progress_at" in data:
         data["last_real_progress_at"] = float(data["last_real_progress_at"])
+    for key in ("pages_done", "pages_total"):
+        if key in data:
+            data[key] = int(data[key])
     return data
 
 
@@ -170,6 +173,20 @@ async def mark_progress_notified(task_uid: str, at: float) -> None:
     redis = get_redis()
     if redis is not None:
         await redis.hset(_key(task_uid), key="last_progress_notified_at", value=str(at))
+
+
+async def set_page_progress(task_uid: str, done: int, total: int) -> None:
+    """Remember "page done of total", so every status line can show it."""
+    from apps.ai import delivery_ledger
+
+    await delivery_ledger.collection().update_one(
+        {"task_uid": task_uid}, {"$set": {"pages_done": done, "pages_total": total}}
+    )
+    redis = get_redis()
+    if redis is not None:
+        await redis.hset(
+            _key(task_uid), mapping={"pages_done": str(done), "pages_total": str(total)}
+        )
 
 
 async def mark_real_progress(task_uid: str, at: float) -> None:
