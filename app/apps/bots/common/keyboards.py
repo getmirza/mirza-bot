@@ -100,8 +100,26 @@ def settings_language_keyboard(current_lang: str = "fa") -> InlineKeyboard:
                 for lang in LANGUAGES
             ],
             [InlineButton(button("change_model"), callback_data="settings:model:menu")],
+            [InlineButton(button("stt_engine"), callback_data="settings:stt:menu")],
         ]
     )
+
+
+def settings_stt_keyboard(current_engine: str) -> InlineKeyboard:
+    """Build the speech-to-text engine choice (standard / economy)."""
+    from apps.bots.common.settings import STT_ENGINES
+
+    rows = [
+        [
+            InlineButton(
+                f"{'✅ ' if engine == current_engine else ''}{button(f'stt_{engine}')}",
+                callback_data=f"settings:stt:{engine}",
+            )
+        ]
+        for engine in STT_ENGINES
+    ]
+    rows.append([InlineButton(button("back"), callback_data="settings:lang:menu")])
+    return InlineKeyboard(rows=rows)
 
 
 def settings_model_keyboard(current_model: str) -> InlineKeyboard:

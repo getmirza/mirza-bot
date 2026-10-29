@@ -28,6 +28,8 @@ class BotUser(UserOwnedEntity):
     owned_workspace_ids: list[str] = Field(default_factory=list)
     preferred_language: str = "fa"
     preferred_model: str = "openai/gpt-5.6-luna"
+    # Speech-to-text engine: "standard" (Soniox) or "economy" (Shenava, 1/10 price).
+    preferred_stt_engine: str = "standard"
     phone_verified: bool = False
     phone_number: str | None = None
     platform: str = "telegram"

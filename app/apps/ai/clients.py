@@ -223,6 +223,7 @@ class TranscribeClient:
         webhook_url: str,
         meta_data: dict | None = None,
         workspace_id: str | None = None,
+        provider: str | None = None,
     ) -> dict:
         """Submit a transcription task to AI Toolkit."""
         payload: dict[str, object] = {
@@ -231,6 +232,8 @@ class TranscribeClient:
             "webhook_url": webhook_url,
             "meta_data": stamp_meta(meta_data),
         }
+        if provider:
+            payload["provider"] = provider
         duration = (meta_data or {}).get("audio_duration_seconds")
         if isinstance(duration, int | float) and not isinstance(duration, bool):
             payload["audio_duration_seconds"] = float(duration)

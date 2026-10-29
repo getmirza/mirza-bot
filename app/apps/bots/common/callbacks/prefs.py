@@ -9,7 +9,7 @@ from apps.bots.common.handler_context import (
     BotRuntimeContext,
     require_verified_callback,
 )
-from utils.i18n import text
+from utils.i18n import button, text
 
 
 async def handle_settings_callback(
@@ -37,6 +37,43 @@ async def handle_settings_callback(
             event.chat_id,
             text("messages.language_changed", locale=lang),
             reply_to=event.message_id,
+        )
+        return True
+
+    if data == "settings:stt:menu":
+        current = (
+            await settings.get_stt_engine(user_id)
+            if user_id
+            else settings.DEFAULT_STT_ENGINE
+        )
+        await ctx.renderer.edit_message(
+            event.chat_id,
+            event.message_id,
+            text("messages.stt_engine_prompt", locale=locale),
+            inline_keyboard=kb.settings_stt_keyboard(current),
+        )
+        return True
+
+    if data.startswith("settings:stt:"):
+        engine = data.rsplit(":", 1)[-1]
+        if engine not in settings.STT_ENGINES:
+            return True
+        if user_id:
+            await settings.set_preferred_stt_engine(user_id, engine)
+        current = (
+            await settings.get_stt_engine(user_id)
+            if user_id
+            else settings.DEFAULT_STT_ENGINE
+        )
+        await ctx.renderer.edit_message(
+            event.chat_id,
+            event.message_id,
+            text(
+                "messages.stt_engine_changed",
+                locale=locale,
+                engine=button(f"stt_{current}", locale=locale),
+            ),
+            inline_keyboard=kb.settings_stt_keyboard(current),
         )
         return True
 
