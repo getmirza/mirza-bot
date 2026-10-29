@@ -472,6 +472,27 @@ async def deliver_plain_text(
             include_actions=False,
             file_name_hint="transcript",
         )
+    if utf16_len(text_value) > SAFE_SPLIT_LIMIT:
+        # More than one message: one Markdown file, not a wall of parts
+        # (2026-10-29: a 42K-character text went to Bale as 13 messages).
+        file_name = _markdown_file_name(
+            _result_name("text", user_id or "", "transcript", content=text_value)
+        )
+        try:
+            sent = await renderer.send_document(
+                chat_id=chat_id,
+                file_data=text_value.encode("utf-8"),
+                file_name=file_name,
+                caption=_document_caption(locale, False),
+                reply_to=message_id,
+            )
+            sent_id = getattr(sent, "id", None) or getattr(sent, "message_id", None)
+            if sent_id is not None:
+                return DeliveryOutcome(
+                    message_id=sent_id, message_ids=[sent_id], current_format="md"
+                )
+        except Exception:
+            logger.exception("Raw text file failed; sending it as messages")
     return await _deliver_chat_chunks(
         renderer,
         chat_id=chat_id,

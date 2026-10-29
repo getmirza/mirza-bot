@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -555,14 +556,17 @@ async def test_notify_task_progress_edits_message_with_page_counts() -> None:
         patch("apps.ai.pending_tasks.remove", AsyncMock()) as remove,
         patch(
             "apps.ai.pending_tasks.get",
-            AsyncMock(return_value={"meta_data": meta}),
+            AsyncMock(return_value={"meta_data": meta, "submitted_at": time.time() - 300}),
         ),
+        patch("apps.ai.pending_tasks.set_page_progress", AsyncMock()) as stored,
     ):
         await _notify_task_progress(payload)
 
     renderer.edit_message.assert_awaited_once()
     _, _, text_arg = renderer.edit_message.await_args.args
-    assert "30/100" in text_arg
+    # pages, elapsed and time left in one line
+    assert "۳۰ از ۱۰۰" in text_arg and "۵ دقیقه" in text_arg and "مونده" in text_arg
+    stored.assert_awaited_once_with("p3", 30, 100)
     touch.assert_awaited_once_with("p3")
     remove.assert_not_awaited()
 
