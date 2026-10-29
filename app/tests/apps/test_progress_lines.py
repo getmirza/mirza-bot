@@ -39,7 +39,8 @@ def test_pdf_estimate_up_front():
     assert pricing.pdf_page_count(_pdf(117)) == 117
     assert pricing.pdf_page_count(b"PK\x03\x04 docx") is None
     line = pricing.document_estimate_line(_pdf(117), "fa")
-    assert line == "📄 ۱۱۷ صفحه | ⏳ زمان تقریبی انجام کار: حدود ۱۸ دقیقه"
+    # 30 s + 117 x 9 s = 1083 s, rounded up to whole minutes
+    assert line == "📄 ۱۱۷ صفحه | ⏳ زمان تقریبی انجام کار: حدود ۱۹ دقیقه"
     assert pricing.document_estimate_line(b"not a pdf", "fa") is None
 
 

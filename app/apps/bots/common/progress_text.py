@@ -23,7 +23,7 @@ def elapsed_text(seconds: float, locale: str = "fa") -> str:
     """"۷ دقیقه و ۳۰ ثانیه" / "45 s": half-minute steps after the first minute."""
     seconds = max(0, int(seconds))
     if seconds < 60:
-        rounded = max(10, int(round(seconds / 10.0)) * 10)
+        rounded = max(10, int(seconds / 10.0 + 0.5) * 10)
         return (
             f"{_digits(rounded, locale)} ثانیه" if locale == "fa" else f"{rounded} s"
         )
