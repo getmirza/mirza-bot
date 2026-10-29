@@ -17,6 +17,7 @@ from apps.bots.common.handler_context import (
     event_user_id,
     require_verified_callback,
 )
+from apps.bots.common.subtitle_export import handle_subtitle_callback
 from apps.bots.common.typing_keepalive import keep_typing
 
 
@@ -98,6 +99,8 @@ async def _handle_callback_event(
         if await handle_convert_callback(data, event, ctx, locale, lookup_user_id):
             return
         if await handle_audio_callback(data, event, ctx, locale):
+            return
+        if await handle_subtitle_callback(data, event, ctx, locale):
             return
         if await handle_chat_callback(data, event, ctx, locale):
             return

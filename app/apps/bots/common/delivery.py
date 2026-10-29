@@ -487,6 +487,7 @@ async def deliver_result(
     force_docx: bool | None = None,
     free_fallback: bool = False,
     audio_button: bool = False,
+    subtitle_button: bool = False,
 ) -> DeliveryOutcome:
     """
     Send AI result — always as reply to the original user message.
@@ -571,7 +572,11 @@ async def deliver_result(
         return outcome
 
     keyboard = _result_keyboard(
-        kb.md_result_keyboard(content_type, audio_button=audio_button)
+        kb.md_result_keyboard(
+            content_type,
+            audio_button=audio_button,
+            subtitle_button=subtitle_button,
+        )
         if include_actions
         else None,
         free_fallback,
@@ -637,6 +642,7 @@ async def deliver_result(
         artifact_id=artifact_id,
         free_fallback=free_fallback,
         audio_button=audio_button,
+        subtitle_button=subtitle_button,
     )
     outcome.base_name = generated_name
     return outcome
@@ -659,6 +665,7 @@ async def _deliver_as_file(
     artifact_id: str | None,
     free_fallback: bool = False,
     audio_button: bool = False,
+    subtitle_button: bool = False,
 ) -> DeliveryOutcome:
     base_name = _result_name(content_type, user_id, file_name_hint, content=result)
     file_name = _markdown_file_name(base_name)
@@ -682,6 +689,7 @@ async def _deliver_as_file(
             media_url=media_url,
             docx_url=docx_url,
             audio_button=audio_button,
+            subtitle_button=subtitle_button,
         )
         if include_actions
         else None,
@@ -871,6 +879,7 @@ async def deliver_md_result(
     artifact_id: str | None = None,
     free_fallback: bool = False,
     audio_button: bool = False,
+    subtitle_button: bool = False,
 ) -> DeliveryOutcome:
     """Legacy wrapper; delegates to deliver_result."""
     return await deliver_result(
@@ -889,6 +898,7 @@ async def deliver_md_result(
         artifact_id=artifact_id,
         free_fallback=free_fallback,
         audio_button=audio_button,
+        subtitle_button=subtitle_button,
     )
 
 
