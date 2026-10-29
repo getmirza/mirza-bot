@@ -1119,7 +1119,7 @@ async def refresh_metrics(now: float | None = None) -> None:
     """Export open support cases and the oldest unanswered message's age."""
     now = time.time() if now is None else now
     base = {"kind": SUPPORT_KIND, "status": {"$ne": "resolved"}}
-    waiting = waiting_user_cases()
+    waiting = waiting_cases()
     OPEN_CASES.set(await _cases().count_documents(waiting), state="waiting")
     OPEN_CASES.set(
         await _cases().count_documents({**base, "waiting_since": None}),
@@ -1196,7 +1196,7 @@ async def remind_waiting(now: float | None = None) -> int:
     sending twice; a failed send gives the claim back for the next round.
     """
     now = time.time() if now is None else now
-    query = waiting_user_cases()
+    query = waiting_cases()
     query["waiting_since"] = {"$ne": None, "$lte": now - REMIND_AFTER_SECONDS}
     sent = 0
     for case in await _cases().find(query).to_list(length=50):
