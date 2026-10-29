@@ -1467,6 +1467,7 @@ async def _notify_task_progress(payload: TaskWebhookPayload) -> None:
         "queued": "messages.transcribe_queued",
         "video_audio_extraction": "messages.transcribe_extracting_audio",
         "soniox_transcription": "messages.transcribe_running",
+        "economy_transcription": "messages.transcribe_running",
         "structuring": "messages.transcribe_structuring",
         "delivery": "messages.transcribe_delivering",
     }

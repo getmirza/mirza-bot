@@ -40,6 +40,9 @@ buttons:
   models: "🧠 Models"
   info: "ℹ️ Info"
   change_model: "Change Model"
+  stt_engine: "🎙 Speech-to-text model"
+  stt_standard: "Standard"
+  stt_economy: "Economy (1/10 price)"
   convert: "🔄 Convert"
   team: "🏢 Team"
   invite: "👥 Invite Friends"
@@ -139,6 +142,7 @@ messages:
     Pricing (unit: coins)
 
     • Speech to text: 1.2 coins per minute (a 5-minute voice note ≈ 6 coins)
+    • Speech to text, economy model: 0.12 coins per minute (Persian only; turn it on in Settings)
     • Image or PDF text extraction: 1.2 coins per page (a 10-page handout ≈ 12 coins)
     • Webpage or YouTube link summary: 1.2 coins per link
     • Text chat: under 1 coin per short conversation
@@ -269,6 +273,12 @@ messages:
   model_prompt: "Choose your model:"
   model_changed: "Model changed to {model}."
   model_not_allowed: "That model is not allowed."
+  stt_engine_prompt: |
+    Which model should turn your audio and video into text?
+
+    • Standard: most accurate, every language; 1.2 coins per minute.
+    • Economy: one tenth of the price (0.12 coins per minute); Persian only, less accurate, lighter punctuation.
+  stt_engine_changed: "Speech to text now uses the {engine} model."
   insufficient_credits: "You're out of coins. Top up a bit and try again."
   openrouter_unavailable: "The AI system has run out of credits, and the admin has been notified. Please try again later."
   insufficient_quota_task: "Not enough coins for this. Your balance is <b>{quota}</b> {unit} — top up and try again."
