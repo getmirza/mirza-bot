@@ -13,7 +13,11 @@ from apps.bots.common.document_parsers import (
 )
 from apps.bots.common.events import MessageEvent
 from apps.bots.common.handler_context import BotRuntimeContext
-from apps.bots.common.pricing import processing_estimate_line, with_estimate
+from apps.bots.common.pricing import (
+    document_estimate_line,
+    processing_estimate_line,
+    with_estimate,
+)
 from apps.bots.common.progress_heartbeat import await_with_status_heartbeat
 from utils.i18n import text
 
@@ -173,6 +177,9 @@ async def handle_file_event(  # ruff: ignore[complex-structure]
         raise RuntimeError("Could not download attached file")
 
     file_bytes, resolved_name = downloaded
+    if eta_line is None:
+        # A PDF's page count is known once it is here: say how long to wait.
+        eta_line = document_estimate_line(file_bytes, locale)
     try:
         await ctx.renderer.edit_message(
             event.chat_id,

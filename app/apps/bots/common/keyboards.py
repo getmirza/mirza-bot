@@ -100,8 +100,26 @@ def settings_language_keyboard(current_lang: str = "fa") -> InlineKeyboard:
                 for lang in LANGUAGES
             ],
             [InlineButton(button("change_model"), callback_data="settings:model:menu")],
+            [InlineButton(button("stt_engine"), callback_data="settings:stt:menu")],
         ]
     )
+
+
+def settings_stt_keyboard(current_engine: str) -> InlineKeyboard:
+    """Build the speech-to-text engine choice (standard / economy)."""
+    from apps.bots.common.settings import STT_ENGINES
+
+    rows = [
+        [
+            InlineButton(
+                f"{'✅ ' if engine == current_engine else ''}{button(f'stt_{engine}')}",
+                callback_data=f"settings:stt:{engine}",
+            )
+        ]
+        for engine in STT_ENGINES
+    ]
+    rows.append([InlineButton(button("back"), callback_data="settings:lang:menu")])
+    return InlineKeyboard(rows=rows)
 
 
 def settings_model_keyboard(current_model: str) -> InlineKeyboard:
@@ -128,6 +146,7 @@ def md_result_keyboard(
     media_url: str | None = None,
     docx_url: str | None = None,
     audio_button: bool = False,
+    subtitle_button: bool = False,
 ) -> InlineKeyboard:
     """Build action buttons for OCR/transcribe results."""
     rows = [
@@ -162,6 +181,10 @@ def md_result_keyboard(
         )
     if audio_button:
         rows.append([InlineButton(button("get_audio"), callback_data="audio:get")])
+    if subtitle_button:
+        rows.append([
+            InlineButton(button("get_subtitles"), callback_data="subtitle:menu")
+        ])
     rows.append([InlineButton(button("save_note"), callback_data="note:save")])
     if docx_url:
         rows.append([
@@ -222,9 +245,13 @@ def convert_keyboard(
     file_id: str | None = None,
     view_callback: bool = True,
     current_format: str | None = None,
+    subtitle_button: bool = False,
 ) -> InlineKeyboard:
     """
     Build the conversion and online-view sub-menu keyboard.
+
+    A video result also lists the subtitle file here, next to the other
+    output formats, since that is where users look for it.
 
     Viewer only accepts ``?url=`` (it has no Media API access). Prefer a
     durable Media HTTPS URL button so every click opens the viewer. Never
@@ -255,6 +282,10 @@ def convert_keyboard(
             rows.append([
                 InlineButton(button("view_online"), callback_data="convert:view")
             ])
+    if subtitle_button:
+        rows.append([
+            InlineButton(button("get_subtitles"), callback_data="subtitle:menu")
+        ])
     rows.append([InlineButton(button("back"), callback_data="convert:back")])
     return InlineKeyboard(rows=rows)
 

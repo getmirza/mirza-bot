@@ -22,6 +22,7 @@ from apps.bots.common.delivery import (
 )
 from apps.bots.common.delivery_types import DeliveryOutcome
 from apps.bots.common.renderer_registry import BotRenderer, get_renderer
+from apps.bots.common.subtitle_export import wants_subtitle_button
 from server.config import Settings
 from utils.i18n import text
 from utils.tracing import adopt_trace_id
@@ -513,6 +514,10 @@ async def _store_completed_delivery(
         media_url=delivery.media_url,
         meta_data={
             "task_uid": meta.get("task_uid"),
+            # The YouTube/transcription task a structured result was made from.
+            "source_task_uid": meta.get("auto_structure_source_uid")
+            or meta.get("task_uid"),
+            "trace_id": meta.get("trace_id"),
             "source_kind": meta.get("source_type"),
             "media_message_id": meta.get("media_message_id"),
             "caption_metadata": meta.get("caption_metadata"),
@@ -698,6 +703,7 @@ async def _deliver_completed_content(
         artifact_id=str(artifact_id) if artifact_id else None,
         free_fallback=payload.ran_on_free_fallback,
         audio_button=wants_audio_button(content_type, meta.get("source_type")),
+        subtitle_button=wants_subtitle_button(content_type, meta.get("source_type")),
     )
     if delivery:
         from apps.ai.delivery_ledger import note_receipt
@@ -986,6 +992,27 @@ async def _deliver_result_inner(payload: TaskWebhookPayload, content_type: str) 
         locale=str(locale),
         user_prompt=user_prompt,
     )
+    if payload.ran_on_hedge:
+        await _send_hedge_notice(renderer, chat_id, meta, str(locale))
+
+
+async def _send_hedge_notice(
+    renderer: BotRenderer, chat_id: int | str, meta: dict, locale: str
+) -> None:
+    """
+    Tell the user the transcript came from the backup engine (owner, 2026-10-29).
+
+    A separate short message, so the stored transcript (used by every later
+    button) stays the text alone. Best effort: the result is already sent.
+    """
+    try:
+        await renderer.send_text(
+            chat_id,
+            text("messages.hedge_notice", locale=locale),
+            reply_to=_as_message_id(meta.get("reply_to_message_id")),
+        )
+    except Exception:
+        logger.warning("hedge notice not sent chat=%s", chat_id, exc_info=True)
 
 
 _INSUFFICIENT_QUOTA_DETAIL_RE = re.compile(r"insufficient_quota:([\d.]+):([\d.]+)")
@@ -1126,6 +1153,10 @@ async def _notify_admin_task_error(
     if content_type:
         lines.append(f"type: {content_type}")
     lines.extend(["error:", detail])
+    from apps.ai.recovery import failure_ref
+
+    # The same code the user sees, so a forwarded notice and this alert meet.
+    lines.append(f"پرونده: /trace {failure_ref({**meta, 'task_uid': payload.uid})}")
     context = "\n".join(lines)
 
     user_message_id = meta.get("reply_to_message_id")
@@ -1138,6 +1169,10 @@ async def _notify_admin_task_error(
         platform=platform,
         inline_keyboard=kb.replay_task_keyboard(payload.uid),
     )
+
+
+# Our own fixed failure codes; anything else stays out of the stored reason.
+_PLAIN_FAILURE_CODES = frozenset({"completed_without_result"})
 
 
 def _task_failure_reason(
@@ -1177,6 +1212,21 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
         re.fullmatch(r"Jina Reader error:\s*403", raw_error.strip(), re.IGNORECASE)
     )
     should_notify_admin = not insufficient and not upstream_credit
+
+    from apps.ai import delivery_ledger as _ledger
+
+    try:
+        await _ledger.note_failed(
+            payload.uid,
+            _task_failure_reason(
+                upstream_credit=upstream_credit,
+                insufficient=insufficient,
+                reader_access_denied=reader_access_denied,
+            )
+            + (f":{raw_error}" if raw_error in _PLAIN_FAILURE_CODES else ""),
+        )
+    except Exception:
+        logger.warning("could not record failed outcome for %s", payload.uid)
 
     if user_id:
         from apps.ai.insights import emit_job_event, prompt_title
@@ -1461,6 +1511,7 @@ async def _notify_task_progress(payload: TaskWebhookPayload) -> None:
         "queued": "messages.transcribe_queued",
         "video_audio_extraction": "messages.transcribe_extracting_audio",
         "soniox_transcription": "messages.transcribe_running",
+        "economy_transcription": "messages.transcribe_running",
         "structuring": "messages.transcribe_structuring",
         "delivery": "messages.transcribe_delivering",
     }
@@ -1483,16 +1534,23 @@ async def _notify_task_progress(payload: TaskWebhookPayload) -> None:
         match = _PAGE_PROGRESS_RE.match(payload.task_report or "")
         if phase in phase_keys:
             progress_text = text(phase_keys[phase], locale=locale)
+        elif match:
+            # Same line the 30-second heartbeat shows: pages, elapsed, left.
+            from apps.bots.common.progress_text import page_status_text
+
+            done, total = int(match.group(1)), int(match.group(2))
+            pending = await pending_tasks.get(payload.uid) or {}
+            submitted = float(pending.get("submitted_at") or time.time())
+            progress_text = page_status_text(
+                done, total, time.time() - submitted, locale
+            )
+            try:
+                await pending_tasks.set_page_progress(payload.uid, done, total)
+            except Exception:
+                logger.warning("could not store page progress for %s", payload.uid)
         else:
             progress_text = (
                 text(
-                    "messages.processing_progress",
-                    locale=locale,
-                    completed=match.group(1),
-                    total=match.group(2),
-                )
-                if match
-                else text(
                     "messages.processing_progress_percent",
                     locale=locale,
                     progress=payload.task_progress,

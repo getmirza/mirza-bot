@@ -76,7 +76,8 @@ def _admin_headers(
 ) -> dict[str, str]:
     """Return auth headers using the provided key or the default AI API key."""
     key = api_key if api_key is not None else (Settings.ai_api_key or "")
-    headers = {"x-api-key": key}
+    # Names the caller in ai-toolkit's request log (``meta_data.client``).
+    headers = {"x-api-key": key, "x-mirza-client": "bot"}
     if trace_id:
         headers["x-trace-id"] = trace_id
     return headers

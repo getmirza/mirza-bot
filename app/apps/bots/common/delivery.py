@@ -251,10 +251,18 @@ async def _deliver_rich(
     include_actions: bool,
     processing_message_id: int | str | None,
     artifact_id: str | None,
+    audio_button: bool = False,
+    subtitle_button: bool = False,
 ) -> DeliveryOutcome | None:
     """Send ``result`` as a rich message; None means "use the normal path"."""
     keyboard = _result_keyboard(
-        kb.md_result_keyboard(content_type) if include_actions else None,
+        kb.md_result_keyboard(
+            content_type,
+            audio_button=audio_button,
+            subtitle_button=subtitle_button,
+        )
+        if include_actions
+        else None,
         False,
         "fa",
     )
@@ -267,10 +275,19 @@ async def _deliver_rich(
             is_rtl=is_mostly_rtl(result),
         )
     except Exception as exc:
-        from apps.ai.delivery_ledger import ambiguous
+        from apps.ai.delivery_ledger import ambiguous, note_ambiguous_send
 
         if ambiguous(exc):
-            raise
+            # Telegram may have accepted it without answering. The owner's
+            # rule: a rare duplicate is acceptable, a missing result is not, so
+            # record the uncertainty and send the normal fallback.
+            await note_ambiguous_send("rich", exc)
+            logger.warning(
+                "Rich message unconfirmed for chat %s (%s); sending the fallback",
+                chat_id,
+                type(exc).__name__,
+            )
+            return None
         logger.warning(
             "Rich message rejected for chat %s; falling back to chat text",
             chat_id,
@@ -280,9 +297,9 @@ async def _deliver_rich(
     sent_id = getattr(sent, "id", None) or getattr(sent, "message_id", None)
     if sent_id is None:
         raise RuntimeError("Rich send returned no receipt")
-    from apps.ai.delivery_ledger import note_receipt
+    from apps.ai.delivery_ledger import note_part
 
-    await note_receipt(sent_id)
+    await note_part(0, 1, sent_id)
 
     media_url: str | None = None
     media_file_id: str | None = None
@@ -327,6 +344,8 @@ async def _deliver_rich_if_eligible(
     processing_message_id: int | str | None,
     artifact_id: str | None,
     free_fallback: bool,
+    audio_button: bool = False,
+    subtitle_button: bool = False,
 ) -> DeliveryOutcome | None:
     """Try rich delivery only when this renderer and result support it."""
     if not rich_eligible(renderer, result, free_fallback=free_fallback):
@@ -343,6 +362,8 @@ async def _deliver_rich_if_eligible(
         include_actions=include_actions,
         processing_message_id=processing_message_id,
         artifact_id=artifact_id,
+        audio_button=audio_button,
+        subtitle_button=subtitle_button,
     )
 
 
@@ -376,25 +397,35 @@ async def _deliver_chat_chunks(
     audio_button: bool,
     free_fallback: bool = False,
     chunks: list[str] | None = None,
+    subtitle_button: bool = False,
 ) -> DeliveryOutcome:
     """
     Keep every Telegram result readable in chat, including rich fallback.
 
     ``chunks`` overrides the default fixed-size split of ``result``.
     """
-    from apps.ai.delivery_ledger import note_receipt
+    from apps.ai.delivery_ledger import confirmed_parts, note_part
 
     if chunks is None:
         chunks = chat_chunks(result)
+    # A resend after an uncertain attempt skips parts that already arrived.
+    confirmed = await confirmed_parts(len(chunks))
     ids: list[int | str] = []
     keyboard = _result_keyboard(
-        kb.md_result_keyboard(content_type, audio_button=audio_button)
+        kb.md_result_keyboard(
+            content_type,
+            audio_button=audio_button,
+            subtitle_button=subtitle_button,
+        )
         if include_actions
         else None,
         free_fallback,
         locale,
     )
     for index, chunk in enumerate(chunks):
+        if index in confirmed:
+            ids.append(confirmed[index])
+            continue
         # Renderers use HTML; escape plain text so source markup is never executed.
         body = escape(chunk)
         if index == len(chunks) - 1 and keyboard:
@@ -406,7 +437,7 @@ async def _deliver_chat_chunks(
         sent_id = getattr(sent, "id", None) or getattr(sent, "message_id", None)
         if sent_id is None:
             raise RuntimeError("Chat send returned no receipt")
-        await note_receipt(sent_id)
+        await note_part(index, len(chunks), sent_id)
         ids.append(sent_id)
     await _try_delete(renderer, chat_id, processing_message_id)
     return DeliveryOutcome(
@@ -441,6 +472,27 @@ async def deliver_plain_text(
             include_actions=False,
             file_name_hint="transcript",
         )
+    if utf16_len(text_value) > SAFE_SPLIT_LIMIT:
+        # More than one message: one Markdown file, not a wall of parts
+        # (2026-10-29: a 42K-character text went to Bale as 13 messages).
+        file_name = _markdown_file_name(
+            _result_name("text", user_id or "", "transcript", content=text_value)
+        )
+        try:
+            sent = await renderer.send_document(
+                chat_id=chat_id,
+                file_data=text_value.encode("utf-8"),
+                file_name=file_name,
+                caption=_document_caption(locale, False),
+                reply_to=message_id,
+            )
+            sent_id = getattr(sent, "id", None) or getattr(sent, "message_id", None)
+            if sent_id is not None:
+                return DeliveryOutcome(
+                    message_id=sent_id, message_ids=[sent_id], current_format="md"
+                )
+        except Exception:
+            logger.exception("Raw text file failed; sending it as messages")
     return await _deliver_chat_chunks(
         renderer,
         chat_id=chat_id,
@@ -473,6 +525,7 @@ async def deliver_result(
     force_docx: bool | None = None,
     free_fallback: bool = False,
     audio_button: bool = False,
+    subtitle_button: bool = False,
 ) -> DeliveryOutcome:
     """
     Send AI result — always as reply to the original user message.
@@ -498,6 +551,8 @@ async def deliver_result(
         processing_message_id=processing_message_id,
         artifact_id=artifact_id,
         free_fallback=free_fallback,
+        audio_button=audio_button,
+        subtitle_button=subtitle_button,
     )
     if rich_outcome is not None:
         return rich_outcome
@@ -552,12 +607,18 @@ async def deliver_result(
             artifact_id=artifact_id,
             fallback_to_markdown=True,
             free_fallback=free_fallback,
+            audio_button=audio_button,
+            subtitle_button=subtitle_button,
         )
         outcome.base_name = outcome.base_name or generated_name
         return outcome
 
     keyboard = _result_keyboard(
-        kb.md_result_keyboard(content_type, audio_button=audio_button)
+        kb.md_result_keyboard(
+            content_type,
+            audio_button=audio_button,
+            subtitle_button=subtitle_button,
+        )
         if include_actions
         else None,
         free_fallback,
@@ -623,6 +684,7 @@ async def deliver_result(
         artifact_id=artifact_id,
         free_fallback=free_fallback,
         audio_button=audio_button,
+        subtitle_button=subtitle_button,
     )
     outcome.base_name = generated_name
     return outcome
@@ -645,6 +707,7 @@ async def _deliver_as_file(
     artifact_id: str | None,
     free_fallback: bool = False,
     audio_button: bool = False,
+    subtitle_button: bool = False,
 ) -> DeliveryOutcome:
     base_name = _result_name(content_type, user_id, file_name_hint, content=result)
     file_name = _markdown_file_name(base_name)
@@ -668,6 +731,7 @@ async def _deliver_as_file(
             media_url=media_url,
             docx_url=docx_url,
             audio_button=audio_button,
+            subtitle_button=subtitle_button,
         )
         if include_actions
         else None,
@@ -716,6 +780,8 @@ async def deliver_docx_first_result(
     docx_url: str | None = None,
     artifact_id: str | None = None,
     fallback_to_markdown: bool = True,
+    audio_button: bool = False,
+    subtitle_button: bool = False,
     free_fallback: bool = False,
 ) -> DeliveryOutcome:
     """
@@ -781,6 +847,8 @@ async def deliver_docx_first_result(
                 artifact_id=artifact_id,
                 force_docx=not fallback_to_markdown,
                 free_fallback=free_fallback,
+                audio_button=audio_button,
+                subtitle_button=subtitle_button,
             )
 
     base_name = _result_name(content_type, user_id, file_name_hint, content=result)
@@ -794,7 +862,13 @@ async def deliver_docx_first_result(
     # problem -- reuse it here instead of a second, buggy implementation.
     file_name = _named_file(base_name, ".docx")
     keyboard = _result_keyboard(
-        kb.md_result_keyboard(content_type) if include_actions else None,
+        kb.md_result_keyboard(
+            content_type,
+            audio_button=audio_button,
+            subtitle_button=subtitle_button,
+        )
+        if include_actions
+        else None,
         free_fallback,
         locale,
     )
@@ -857,6 +931,7 @@ async def deliver_md_result(
     artifact_id: str | None = None,
     free_fallback: bool = False,
     audio_button: bool = False,
+    subtitle_button: bool = False,
 ) -> DeliveryOutcome:
     """Legacy wrapper; delegates to deliver_result."""
     return await deliver_result(
@@ -875,6 +950,7 @@ async def deliver_md_result(
         artifact_id=artifact_id,
         free_fallback=free_fallback,
         audio_button=audio_button,
+        subtitle_button=subtitle_button,
     )
 
 

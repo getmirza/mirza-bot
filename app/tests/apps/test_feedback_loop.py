@@ -23,7 +23,7 @@ from apps.bots.common.feedback import (
         "پیشنهاد دارم",
         "با پشتیبانی صحبت کنم",
         "ادمین کجاست",
-        "نظرم اینه که خوبه",
+        "ربات مشکل داره",
         "this is a bug",
         "The bot is not working",
     ],
@@ -34,7 +34,20 @@ def test_feedback_detected(msg: str) -> None:
 
 @pytest.mark.parametrize(
     "msg",
-    ["hi", "خلاصه کن", "/start", "debugging tips please", "", None, "باگ " * 600],
+    [
+        "hi",
+        "خلاصه کن",
+        "/start",
+        "debugging tips please",
+        "",
+        None,
+        "باگ " * 600,
+        # 2026-10-26: these opened support cases instead of being answered.
+        "ترجمه انگلیسی :نه مشکلی نداره بنظرم",
+        "به نظرم خوبه",
+        "ترجمه کن: این اشتباه رایجه",
+        "translate: the app is broken",
+    ],
 )
 def test_non_feedback_ignored(msg: str | None) -> None:
     assert not is_feedback_text(msg)
@@ -135,7 +148,7 @@ async def test_digest_has_feedback_bucket() -> None:
         counts = await una.run_needs_digest_once()
     assert counts["feedback"] == 1
     body = renderer.send_text.call_args.args[1]
-    assert "💬 بازخوردها و پیام‌های کاربران: 1" in body
+    assert "🗣 حرف کاربرها (1):" in body
     assert "@ali" in body
 
 
@@ -169,9 +182,6 @@ async def test_digest_reports_spam_activity_and_cumulative() -> None:
     assert counts["active_users"] == 2
     assert counts["inbound_total"] == 3
     body = renderer.send_text.call_args.args[1]
-    assert "👥 کاربران فعال در این بازه: 2 نفر" in body
-    assert "📩 کل پیام‌های دریافتی: 3 پیام (شامل 1 اسپم)" in body
-    assert "🚫 هرزنامه / اسپم: 1" in body
-    assert "درخواست‌های محتوایی: 1" in body
-    assert "کل کاربران ثبت‌شده: 1,234 نفر" in body
-    assert "5,678" in body
+    assert "👥 2 کاربر فعال · 1 درخواست" in body
+    assert "اسپم" not in body  # zero-value and noise lines are left out
+    assert "👤 کل کاربران: 1,234" in body

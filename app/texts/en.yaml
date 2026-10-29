@@ -1,6 +1,16 @@
 buttons:
   raw_transcript: "📄 Raw Transcript"
   get_audio: "🎧 Get audio"
+  get_subtitles: "🎬 Subtitles (SRT)"
+  subtitle_original: "Video's own language (free)"
+  subtitle_lang_fa: "Persian"
+  subtitle_lang_en: "English"
+  subtitle_lang_ar: "Arabic"
+  subtitle_lang_tr: "Turkish"
+  subtitle_lang_de: "German"
+  subtitle_lang_fr: "French"
+  subtitle_lang_es: "Spanish"
+  subtitle_lang_ru: "Russian"
   new_chat: "New chat"
   my_chats: "My Chats"
   upload_file: "Upload File"
@@ -30,6 +40,9 @@ buttons:
   models: "🧠 Models"
   info: "ℹ️ Info"
   change_model: "Change Model"
+  stt_engine: "🎙 Speech-to-text model"
+  stt_standard: "Standard"
+  stt_economy: "Economy (1/10 price)"
   convert: "🔄 Convert"
   team: "🏢 Team"
   invite: "👥 Invite Friends"
@@ -107,6 +120,13 @@ messages:
   audio_failed: "I could not prepare the audio. Please try again in a moment."
   audio_too_long: "This video is too long for its audio to fit the messenger's upload limit."
   audio_rate_limited: "You requested audio several times already; please try again later."
+  subtitle_choose_language: "🎬 Which language should the subtitles be in?\nThe video's own language is free; a translation uses your credit like other translations."
+  subtitle_preparing: "🎬 Preparing the subtitles; a translation can take a minute or two..."
+  subtitle_caption_original: "🎬 Subtitles in the video's own language"
+  subtitle_caption_translated: "🎬 Subtitles translated into {language}"
+  subtitle_unavailable: "Timed subtitles are not available for this message. If you send the video again, this button works on the new result."
+  subtitle_no_credit: "You don't have enough credit to translate the subtitles. The video's own language is free."
+  subtitle_failed: "I could not prepare the subtitles. Please try again in a moment."
   processing_estimate: "⏱ Duration: {duration} | 💳 Estimated cost: {coins} {unit}"
   note_saved: "⭐ Saved. Open it any time from the Saved menu or with /saved."
   note_already_saved: "This is already in your Saved list."
@@ -122,6 +142,7 @@ messages:
     Pricing (unit: coins)
 
     • Speech to text: 1.2 coins per minute (a 5-minute voice note ≈ 6 coins)
+    • Speech to text, economy model: 0.12 coins per minute (Persian only; turn it on in Settings)
     • Image or PDF text extraction: 1.2 coins per page (a 10-page handout ≈ 12 coins)
     • Webpage or YouTube link summary: 1.2 coins per link
     • Text chat: under 1 coin per short conversation
@@ -131,13 +152,16 @@ messages:
   processing_named: "{action}..."
   processing_progress: "Processing... ({completed}/{total} pages)"
   processing_progress_percent: "Processing... ({progress}%)"
+  processing_pages: "Reading pages: {done} of {total} · {elapsed} elapsed{remaining}"
+  progress_remaining: " · about {time} left"
+  document_estimate: "📄 {pages} pages | ⏳ Estimated time to finish: about {duration}"
   transcribe_queued: "Transcription is waiting in the queue..."
   transcribe_extracting_audio: "Extracting audio from the video..."
   transcribe_running: "Transcribing the audio..."
   transcribe_structuring: "Organizing the transcript into notes..."
   transcribe_delivering: "Preparing your transcription for delivery..."
-  task_still_processing: "Still processing... ({minutes} min elapsed)"
-  task_still_processing_named: "Still {action}... ({minutes} min elapsed)"
+  task_still_processing: "Still processing... ({elapsed} elapsed)"
+  task_still_processing_named: "Still {action}... ({elapsed} elapsed)"
   receiving_file: "Receiving file... ({seconds}s)"
   receiving_file_timeout: "Receiving the file from the messenger stopped (download stalled or timed out). Please send it again. This applies only to receiving the file, not processing."
   uploading_file: "Preparing file... ({seconds}s)"
@@ -178,6 +202,7 @@ messages:
   result_ready_full: "The result is ready. Use the button below to view the full version:"
   result_document_caption: "📄 Result file"
   free_fallback_notice: "⚠️ This was processed at basic (free) quality.\nYour credit has run out. Top up your account for instant, higher-quality processing."
+  hedge_notice: "⚡ The main speech-to-text service was slow, so to save you the wait this text was made with our second engine. It may be slightly less accurate, and it was billed at the lower rate."
   result_sent_as_file: "✅ The result has been sent as a file"
   account_error: "Could not fetch account data. Please try again."
   balance: "Your balance: <b>{quota}</b> {unit}"
@@ -252,6 +277,12 @@ messages:
   model_prompt: "Choose your model:"
   model_changed: "Model changed to {model}."
   model_not_allowed: "That model is not allowed."
+  stt_engine_prompt: |
+    Which model should turn your audio and video into text?
+
+    • Standard: most accurate, every language; 1.2 coins per minute.
+    • Economy: one tenth of the price (0.12 coins per minute); Persian only, less accurate, lighter punctuation.
+  stt_engine_changed: "Speech to text now uses the {engine} model."
   insufficient_credits: "You're out of coins. Top up a bit and try again."
   openrouter_unavailable: "The AI system has run out of credits, and the admin has been notified. Please try again later."
   insufficient_quota_task: "Not enough coins for this. Your balance is <b>{quota}</b> {unit} — top up and try again."
@@ -265,8 +296,11 @@ messages:
   convert_prompt: "Convert to:"
   task_error: "I couldn't complete this request. Please try again shortly. If it keeps failing, send this message to support."
   task_timeout: "Processing took too long. Please try again."
-  task_failed_apology: "Sorry, something went wrong while processing this request. Our team has been notified, and we'll send the result here once it's fixed. No need to resend it."
-  task_delayed_apology: "Sorry, this request is taking longer than usual. We're looking into it and will send the result here. No need to resend it."
+  task_failed_apology: |-
+    Sorry, I couldn't complete this request; the problem was on our side, not yours.
+    To have it checked, forward this message: tap 💬 Support and send it, or forward it to @mahdikiani on Telegram.
+    Reference: {ref}
+  task_delayed_apology: "Sorry, this request is taking longer than usual. If you want it followed up, tap 💬 Support."
   team_menu: |
     🏢 Active workspace: <b>{name}</b>
 

@@ -92,3 +92,9 @@ venv/
 logs/
 
 sessions
+# Not needed at runtime: tests and tool caches (.mypy_cache alone was 56 MB)
+tests/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/

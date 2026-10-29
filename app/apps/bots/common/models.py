@@ -28,6 +28,8 @@ class BotUser(UserOwnedEntity):
     owned_workspace_ids: list[str] = Field(default_factory=list)
     preferred_language: str = "fa"
     preferred_model: str = "openai/gpt-5.6-luna"
+    # Speech-to-text engine: "standard" (Soniox) or "economy" (Shenava, 1/10 price).
+    preferred_stt_engine: str = "standard"
     phone_verified: bool = False
     phone_number: str | None = None
     platform: str = "telegram"
@@ -162,7 +164,23 @@ class TaskDelivery(BaseEntity):
     retry_at: float = 0
     message_ids: list[str] = Field(default_factory=list)
     failure_type: str | None = None
+    # "failed" when the task itself failed (the user got an error notice, so
+    # delivery_state can still be "delivered"); unset for a delivered result.
+    outcome: str | None = None
+    failure_reason: str | None = None
     recovery_started_at: float = 0
+    # Per-part receipts for a result sent as several messages: part index
+    # (as a string) -> message id, and how many parts the result has.
+    parts: dict[str, str] = Field(default_factory=dict)
+    parts_total: int = 0
+    # Bounded resend of an uncertain delivery (see delivery_ledger).
+    uncertain_resends: int = 0
+    uncertain_failure_type: str | None = None
+    retry_deadline: float | None = None
+    # Sends that may have arrived without an answer (kind, error, at), and
+    # the one extra resend given to rows escalated before the rich fallback.
+    ambiguous_sends: list[dict] = Field(default_factory=list)
+    fallback_resends: int = 0
 
     class Settings:
         indexes: ClassVar[list[IndexModel]] = [
@@ -184,6 +202,7 @@ class FeedbackCase(BaseEntity):
     user_id: str
     platform_user_id: str
     task_uid: str | None = None
+    trace_id: str | None = None
     kind: str = "unclassified"
     status: str = "registered"
     admin_notified: bool = False
@@ -197,6 +216,9 @@ class FeedbackCase(BaseEntity):
     waiting_since: float | None = None  # set while a user message is unanswered
     answered_at: float | None = None
     closed_at: float | None = None
+    # Automatic closing of bot-opened cases (feedback_cases.resolve_recovered_once).
+    resolved_reason: str | None = None
+    resolved_by_task_uid: str | None = None
 
     class Settings:
         indexes: ClassVar[list[IndexModel]] = [
@@ -268,6 +290,7 @@ class SupportMessage(BaseEntity):
     admin_message_ids: list[str] = Field(default_factory=list)
     user_message_ids: list[str] = Field(default_factory=list)
     error: str | None = None
+    trace_id: str | None = None
 
     class Settings:
         """Unique identity and lookup indexes."""

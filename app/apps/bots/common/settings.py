@@ -83,6 +83,36 @@ async def get_user_locale(platform_user_id: str) -> str:
     return "fa"
 
 
+# Speech-to-text engines a user can pick, mapped to the AI Toolkit provider.
+STT_ENGINES: dict[str, str] = {
+    "standard": "soniox",
+    "economy": "shenava",
+}
+DEFAULT_STT_ENGINE = "standard"
+
+
+async def set_preferred_stt_engine(
+    platform_user_id: str,
+    engine: str,
+) -> models.BotUser | None:
+    """Persist the speech-to-text engine choice; unknown engines are ignored."""
+    if engine not in STT_ENGINES:
+        return None
+    bot_user = await get_bot_user(platform_user_id)
+    if not bot_user:
+        return None
+    bot_user.preferred_stt_engine = engine
+    await bot_user.save()
+    return bot_user
+
+
+async def get_stt_engine(platform_user_id: str) -> str:
+    """Return the user's speech-to-text engine, else the standard one."""
+    bot_user = await get_bot_user(platform_user_id)
+    engine = getattr(bot_user, "preferred_stt_engine", None) if bot_user else None
+    return engine if engine in STT_ENGINES else DEFAULT_STT_ENGINE
+
+
 async def get_user_model(platform_user_id: str) -> str:
     """Return preferred model for a messenger user."""
     bot_user = await get_bot_user(platform_user_id)
