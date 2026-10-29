@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from apps.ai import request_events
 from apps.bots.common.events import MessageEvent, media_source_message_id
 from apps.bots.common.handler_context import EventRenderer, sent_message_id
 from apps.bots.common.keyboards import InlineKeyboard, ReplyKeyboard
@@ -72,6 +73,40 @@ async def log_inbound(
         ).save()
     except Exception:
         logger.exception("Failed to log inbound message for chat %s", event.chat_id)
+    kind = content_type or (event.content_type if event.file else "text")
+    request_events.emit(
+        "message.in",
+        refs=[
+            request_events.msg_ref(
+                event.platform, bot_name, event.chat_id, event.message_id
+            ),
+            f"chat:{event.platform}:{event.chat_id}",
+        ],
+        detail=_inbound_detail(event, kind),
+    )
+
+
+def _inbound_detail(event: MessageEvent, kind: str) -> str:
+    """Kind of message and, for a command or menu tap, which one (never text)."""
+    value = (event.text or "").strip()
+    if kind == "text" and value.startswith("/"):
+        return f"command {value.split(maxsplit=1)[0][:40]}"
+    if kind == "text" and len(value) <= 40 and value in _menu_labels():
+        return f"menu {value}"
+    if event.file and event.file.file_name and "." in event.file.file_name:
+        return f"{kind} .{event.file.file_name.rsplit('.', 1)[-1][:10].lower()}"
+    return kind
+
+
+def _menu_labels() -> frozenset[str]:
+    """Reply-keyboard button labels (safe to log: they are our own words)."""
+    try:
+        from utils.i18n import _load_locale
+
+        buttons = _load_locale("fa").get("buttons", {})
+        return frozenset(str(v) for v in buttons.values())
+    except Exception:
+        return frozenset()
 
 
 async def log_outbound(
@@ -115,6 +150,19 @@ async def log_outbound(
         ).save()
     except Exception:
         logger.exception("Failed to log outbound message for chat %s", chat_id)
+    from apps.ai.recovery import APOLOGY_PREFIXES
+
+    task_uid = active_task_uid()
+    failure = (content or "").startswith(APOLOGY_PREFIXES)
+    request_events.emit(
+        "message.out",
+        status="fail" if failure else "ok",
+        refs=[
+            request_events.msg_ref(platform, bot_name, chat_id, message_id or "-"),
+            *([f"task:{task_uid}"] if task_uid else []),
+        ],
+        detail=f"{content_type}{' failure notice' if failure else ''}",
+    )
 
 
 class LoggingRenderer:

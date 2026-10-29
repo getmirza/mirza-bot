@@ -1272,7 +1272,8 @@ async def test_notify_task_error_non_credit_error_is_sanitized() -> None:
     # The automatic retry failed, so the user gets an apology that promises
     # the result instead of being asked to try again.
     user_text = renderer.edit_message.await_args.args[2]
-    assert user_text == i18n_text("messages.task_failed_apology", locale="fa")
+    assert user_text.startswith("هنوز نتونستم این درخواستت")
+    assert "کد پیگیری: " in user_text and "{ref}" not in user_text
     assert "Upstream HTTP" not in user_text
     assert "credentials" not in user_text
     assert renderer.edit_message.await_args.kwargs["inline_keyboard"] is None
@@ -1316,9 +1317,9 @@ async def test_empty_task_result_is_reported_to_admin() -> None:
     ):
         await _empty_result_error(payload, meta)
 
-    assert renderer.edit_message.await_args.args[2] == i18n_text(
-        "messages.task_failed_apology", locale="fa"
-    )
+    shown = renderer.edit_message.await_args.args[2]
+    assert shown.startswith("هنوز نتونستم این درخواستت")
+    assert "کد پیگیری: " in shown and "{ref}" not in shown
     assert renderer.send_inline_text.await_args.args[0] == 99
     assert "completed_without_result" in renderer.send_inline_text.await_args.args[1]
 

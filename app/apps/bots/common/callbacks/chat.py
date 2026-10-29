@@ -196,7 +196,7 @@ async def _submit_promptic_action(
     if not await action_requests.claim(action_key):
         await ctx.renderer.send_text(
             event.chat_id,
-            "این اقدام قبلاً ثبت شده و هنوز در حال پیگیری است.",
+            "این رو قبلاً زدی و دارم انجامش می‌دم؛ لازم نیست دوباره بزنی.",
             reply_to=event.message_id,
         )
         return
@@ -330,8 +330,9 @@ async def _report_unconfirmed_action(
     await ctx.renderer.edit_message(
         event.chat_id,
         processing_msg_id,
-        f"ثبت درخواست تأیید نشد؛ برای جلوگیری از هزینهٔ تکراری در حال پیگیری است. "
-        f"گزارش: {case['case_id']}",
+        "مطمئن نیستم درخواستت ثبت شده یا نه؛ برای اینکه دوبار ازت هزینه کم نشه، "
+        "دوباره نفرستادمش و دارم پیگیریش می‌کنم. لازم نیست دوباره بزنی.\n"
+        f"کد پیگیری: {case['case_id']}",
     )
 
 

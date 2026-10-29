@@ -104,6 +104,7 @@ async def for_task(row: dict, *, kind: str = "technical") -> dict:
         {"$set": {"status": "escalated"}},
     )
     if not case.get("admin_notified"):
+        from apps.ai.recovery import failure_ref
         from apps.ai.routes import _admin_chat_id_for_platform
         from apps.bots.common.admin_notify import notify_admin_with_user_message
         from apps.bots.common.renderer_registry import get_renderer
@@ -120,6 +121,7 @@ async def for_task(row: dict, *, kind: str = "technical") -> dict:
                 context_text=(
                     f"گزارش نیازمند پیگیری\nreport: {case['case_id']}"
                     f"\ntask: {row['task_uid']}\nkind: {kind}"
+                    f"\nپرونده: /trace {failure_ref({**meta, 'task_uid': row['task_uid']})}"
                 ),
             )
             await collection().update_one(

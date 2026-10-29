@@ -46,6 +46,8 @@ class _TypingSession:
 
 _sessions: dict[tuple[str, str], _TypingSession] = {}
 _task_keys: dict[str, tuple[str, str]] = {}
+_task_timers: dict[str, asyncio.TimerHandle] = {}
+TASK_TYPING_MAX_SECONDS = 180.0
 
 
 def reset_for_tests() -> None:
@@ -56,6 +58,9 @@ def reset_for_tests() -> None:
             session.task.cancel()
     _sessions.clear()
     _task_keys.clear()
+    for timer in _task_timers.values():
+        timer.cancel()
+    _task_timers.clear()
 
 
 def _session_key(bot_name: str | None, chat_id: int | str) -> tuple[str, str]:
@@ -158,12 +163,31 @@ async def acquire_for_task(task_uid: str, meta_data: dict | None) -> None:
     renderer = get_renderer(bot_name)
     if renderer is None:
         return
+    if task_uid in _task_keys:
+        return
     await acquire_typing(renderer, chat_id, bot_name=bot_name)
     _task_keys[task_uid] = _session_key(bot_name, chat_id)
+    # «typing…» is for the first minutes; after that the progress message
+    # speaks. Without a cap a lost task kept Bale showing typing for 45+
+    # minutes (2026-10-29).
+    timer = asyncio.get_running_loop().call_later(
+        TASK_TYPING_MAX_SECONDS,
+        lambda: asyncio.ensure_future(release_for_task(task_uid)),
+    )
+    _task_timers[task_uid] = timer
+
+
+async def release_stale_tasks(live_task_uids: set[str]) -> None:
+    """Stop typing for tasks that are no longer pending (removed elsewhere)."""
+    for task_uid in [uid for uid in _task_keys if uid not in live_task_uids]:
+        await release_for_task(task_uid)
 
 
 async def release_for_task(task_uid: str) -> None:
     """Stop typing started by ``acquire_for_task``."""
+    timer = _task_timers.pop(task_uid, None)
+    if timer is not None:
+        timer.cancel()
     key = _task_keys.pop(task_uid, None)
     if key is None:
         return

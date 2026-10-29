@@ -1132,6 +1132,10 @@ async def _notify_admin_task_error(
     if content_type:
         lines.append(f"type: {content_type}")
     lines.extend(["error:", detail])
+    from apps.ai.recovery import failure_ref
+
+    # The same code the user sees, so a forwarded notice and this alert meet.
+    lines.append(f"پرونده: /trace {failure_ref({**meta, 'task_uid': payload.uid})}")
     context = "\n".join(lines)
 
     user_message_id = meta.get("reply_to_message_id")
@@ -1144,6 +1148,10 @@ async def _notify_admin_task_error(
         platform=platform,
         inline_keyboard=kb.replay_task_keyboard(payload.uid),
     )
+
+
+# Our own fixed failure codes; anything else stays out of the stored reason.
+_PLAIN_FAILURE_CODES = frozenset({"completed_without_result"})
 
 
 def _task_failure_reason(
@@ -1183,6 +1191,21 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
         re.fullmatch(r"Jina Reader error:\s*403", raw_error.strip(), re.IGNORECASE)
     )
     should_notify_admin = not insufficient and not upstream_credit
+
+    from apps.ai import delivery_ledger as _ledger
+
+    try:
+        await _ledger.note_failed(
+            payload.uid,
+            _task_failure_reason(
+                upstream_credit=upstream_credit,
+                insufficient=insufficient,
+                reader_access_denied=reader_access_denied,
+            )
+            + (f":{raw_error}" if raw_error in _PLAIN_FAILURE_CODES else ""),
+        )
+    except Exception:
+        logger.warning("could not record failed outcome for %s", payload.uid)
 
     if user_id:
         from apps.ai.insights import emit_job_event, prompt_title

@@ -164,6 +164,10 @@ class TaskDelivery(BaseEntity):
     retry_at: float = 0
     message_ids: list[str] = Field(default_factory=list)
     failure_type: str | None = None
+    # "failed" when the task itself failed (the user got an error notice, so
+    # delivery_state can still be "delivered"); unset for a delivered result.
+    outcome: str | None = None
+    failure_reason: str | None = None
     recovery_started_at: float = 0
     # Per-part receipts for a result sent as several messages: part index
     # (as a string) -> message id, and how many parts the result has.

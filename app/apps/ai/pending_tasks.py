@@ -71,6 +71,20 @@ async def add(
     from apps.ai import delivery_ledger
 
     await delivery_ledger.register(task_uid, task_type, user_id, meta_data or {})
+    from apps.ai import request_events
+
+    meta = meta_data or {}
+    request_events.emit(
+        f"task.submitted.{task_type}",
+        status="start",
+        refs=[
+            f"task:{task_uid}",
+            *([f"task:{meta['parent_task_uid']}"] if meta.get("parent_task_uid") else []),
+        ],
+        trace_id=meta.get("trace_id"),
+        parent_trace_id=meta.get("parent_trace_id"),
+        detail=meta.get("action_name") or meta.get("source_type"),
+    )
     redis = get_redis()
     if redis is None:
         return

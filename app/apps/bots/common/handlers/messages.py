@@ -359,7 +359,7 @@ async def _send_models(
 async def _processing_text(event: MessageEvent, locale: str) -> tuple[str, str | None]:
     """Acknowledge text, with duration, coin estimate and time estimate when known."""
     lines = [
-        "درخواست دریافت شد؛ در حال دریافت فایل هستم."
+        "دارم فایلت رو دریافت می‌کنم."
         if locale == "fa"
         else "Request received; receiving the file."
     ]

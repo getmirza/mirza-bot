@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from apps.bots.common import actions, settings
 from apps.bots.common.audio_export import handle_audio_callback
 from apps.bots.common.callbacks.billing import handle_billing_callback
@@ -50,6 +52,18 @@ async def _handle_callback_event(
     ctx: BotRuntimeContext,
 ) -> None:
     """Handle inline keyboard callback queries."""
+    from apps.ai import request_events
+
+    action = (event.data or "").split(":", 1)[0].lower()[:40] or "unknown"
+    request_events.emit(
+        f"button.{re.sub(r'[^a-z0-9_]', '_', action)}",
+        refs=[
+            request_events.msg_ref(
+                event.platform, ctx.bot_name, event.chat_id, event.message_id
+            ),
+            f"chat:{event.platform}:{event.chat_id}",
+        ],
+    )
     platform_user_id = event_user_id(event)
     locale = "fa"
     if platform_user_id:
@@ -71,9 +85,13 @@ async def _handle_callback_event(
         from apps.bots.common import support
         from apps.bots.common.feedback_cases import handle_status_callback
 
-        if await support.handle_callback(
-            event, ctx, locale
-        ) or await handle_status_callback(event, ctx):
+        from apps.bots.common import trace_view
+
+        if (
+            await support.handle_callback(event, ctx, locale)
+            or await handle_status_callback(event, ctx)
+            or await trace_view.handle_callback(event, ctx)
+        ):
             return
         from apps.ai.replay import handle_replay_callback
         from apps.bots.blog_automation import handle_callback as handle_blog_callback
