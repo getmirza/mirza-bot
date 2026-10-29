@@ -419,6 +419,11 @@ def _header(
         lines.append(f"متن کاربر:\n{esc(body)}")
     if note:
         lines.append(note)
+    from apps.bots.common.trace_view import handle_from_text
+
+    # A forwarded failure notice carries the request's code.
+    if code := handle_from_text(text_value or ""):
+        lines.append(f"🧾 پرونده‌ی درخواست: /trace {esc(code)}")
     if recent:
         lines.append("سابقه‌ی اخیر:\n" + "\n".join(esc(r) for r in recent))
     lines.append(
@@ -632,6 +637,13 @@ async def _submit(
         },
     )
     await clear_pending(event, ctx.bot_name)
+    _case_event(
+        case,
+        "support.message",
+        "ok" if ids else "fail",
+        f"{'new' if created else 'follow-up'} case #{_number(case)}"
+        + ("" if ids else " (not delivered to admin)"),
+    )
     if target is None or not ids:
         await _finish(
             key,
@@ -798,6 +810,11 @@ async def _handle_admin(
     if command == "/close":
         await _guarded(_close(event, ctx, text_value), "close")
         return True
+    if command == "/trace":
+        from apps.bots.common import trace_view
+
+        await _guarded(trace_view.handle_command(event, ctx, text_value), "trace")
+        return True
     if event.reply_to is None:
         return False
     case = await _case_for_admin_reply(event, event.reply_to.message_id)
@@ -914,6 +931,7 @@ async def _answer(
             {"$set": {"status": "answered", "answered_at": now, "waiting_since": None}},
         )
         ANSWERS.inc(platform=case["platform"], outcome="delivered")
+        _case_event(case, "support.answered", "ok", f"case #{number}")
         receipt = f"✅ به کاربر رسید — پرونده #{number}"
         if error:
             receipt = (
@@ -963,7 +981,7 @@ async def _list_cases(event: MessageEvent, ctx: BotRuntimeContext) -> None:
         platform = _PLATFORM_FA.get(row.get("platform", ""), row.get("platform"))
         who = html.escape(str(row.get("user_label") or row.get("chat_id")))
         lines.append(f"#{_number(row)} · {platform} · {who} · {state}")
-    lines.append("بستن: /close شماره")
+    lines.append("بستن: /close شماره · پرونده‌ی درخواست: /trace شماره یا کد")
     await _admin_reply(event, ctx, "\n".join(lines))
 
 
@@ -990,6 +1008,23 @@ async def _case_to_close(
     if case is None:
         await _admin_reply(event, ctx, "این پرونده پیدا نشد.")
     return case
+
+
+def _case_event(case: dict, step: str, status: str, detail: str) -> None:
+    """Record a support step on the case's request trace (never raises)."""
+    from apps.ai import request_events
+
+    request_events.emit(
+        step,
+        status=status,
+        refs=[
+            f"case:{_number(case)}",
+            f"chat:{case.get('platform')}:{case.get('chat_id')}",
+            *([f"task:{case['task_uid']}"] if case.get("task_uid") else []),
+        ],
+        trace_id=case.get("trace_id"),
+        detail=detail,
+    )
 
 
 def _unanswered_flag(text_value: str) -> bool:
@@ -1029,6 +1064,12 @@ async def _close(event: MessageEvent, ctx: BotRuntimeContext, text_value: str) -
     if closed is None:
         await _admin_reply(event, ctx, f"پرونده #{number} قبلاً بسته شده است.")
         return
+    _case_event(
+        case,
+        "support.closed",
+        "skip" if unanswered else "ok",
+        f"case #{number}" + (" without an answer" if unanswered else ""),
+    )
     if unanswered:
         await _admin_reply(
             event,
