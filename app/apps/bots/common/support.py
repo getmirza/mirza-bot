@@ -1101,26 +1101,18 @@ async def _close(event: MessageEvent, ctx: BotRuntimeContext, text_value: str) -
 # --- metrics -------------------------------------------------------------
 
 
-def waiting_user_cases() -> dict:
+def waiting_cases() -> dict:
     """
-    Filter for cases a real user is waiting on.
+    Filter for open cases still waiting for an answer.
 
-    Cases the owner opens from an admin chat are tests: on 2026-10-29 one
-    such case (#3) paged the owner every 4 hours about himself.
+    The owner's own test cases count too (he tests the real path on purpose);
+    the reminder only labels them as tests.
     """
-    query: dict = {
+    return {
         "kind": SUPPORT_KIND,
         "status": {"$ne": "resolved"},
         "waiting_since": {"$ne": None},
     }
-    admins = [
-        {"platform": platform, "chat_id": str(chat)}
-        for platform in _PLATFORM_FA
-        if (chat := admin_chat_for(platform)) is not None
-    ]
-    if admins:
-        query["$nor"] = admins
-    return query
 
 
 async def refresh_metrics(now: float | None = None) -> None:
@@ -1151,8 +1143,10 @@ def reminder_text(case: dict, now: float) -> str:
     platform = _PLATFORM_FA.get(str(case.get("platform")), str(case.get("platform")))
     who = html.escape(str(case.get("user_label") or case.get("chat_id")))
     waited = _age(now - float(case["waiting_since"]))
+    test = is_admin_chat(str(case.get("platform")), str(case.get("chat_id")))
     return "\n".join([
-        f"⏳ یادآوری پشتیبانی — پرونده #{number}",
+        f"⏳ یادآوری پشتیبانی — پرونده #{number}"
+        + (" (تست از حساب ادمین)" if test else ""),
         f"{who} ({platform}) {waited} است منتظر جواب توست.",
         "پیامش همان پیامی است که این یادآوری زیرش آمده.",
         "",

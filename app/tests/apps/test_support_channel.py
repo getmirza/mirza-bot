@@ -851,13 +851,15 @@ async def test_failed_reminder_is_retried(world):
     assert await support.remind_waiting(now + 60) == 1
 
 
-async def test_owner_test_case_is_not_a_waiting_user(world):
+async def test_owner_test_case_still_reminds_labelled_as_test(world):
     await open_case_via_button(world)
     now = await _age_case(13)
     await FeedbackCase.get_pymongo_collection().update_many(
         {}, {"$set": {"platform": "bale", "chat_id": str(BALE_ADMIN)}}
     )
     await support.refresh_metrics(now)
-    assert support.OLDEST_UNANSWERED.value() == 0
-    assert support.OPEN_CASES.value(state="waiting") == 0
-    assert await support.remind_waiting(now) == 0
+    assert support.OLDEST_UNANSWERED.value() >= 13 * 3600
+    assert support.OPEN_CASES.value(state="waiting") == 1
+    assert await support.remind_waiting(now) == 1
+    body = world.tg.to(TG_ADMIN)[-1][2]
+    assert body.startswith("⏳ یادآوری پشتیبانی — پرونده #1 (تست از حساب ادمین)")
