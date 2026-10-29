@@ -697,14 +697,10 @@ async def _add_purchase_counts(facts: needs_report.Facts, since: datetime) -> No
 
 async def _add_waiting_cases(facts: needs_report.Facts) -> None:
     from apps.bots.common.models import FeedbackCase
+    from apps.bots.common.support import waiting_cases
 
     now = time.time()
-    waiting = {
-        "kind": "user_support",
-        "status": {"$ne": "resolved"},
-        "waiting_since": {"$ne": None},
-    }
-    async for case in FeedbackCase.get_pymongo_collection().find(waiting):
+    async for case in FeedbackCase.get_pymongo_collection().find(waiting_cases()):
         facts.support_waiting.append({
             "number": case.get("number"),
             "waiting_seconds": now - float(case["waiting_since"]),

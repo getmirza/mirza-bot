@@ -622,8 +622,9 @@ async def recover_once() -> None:
         from apps.bots.common import support
 
         await support.refresh_metrics()
+        await support.remind_waiting()
     except Exception:
-        logger.warning("support metrics refresh failed", exc_info=True)
+        logger.warning("support metrics or reminder failed", exc_info=True)
 
 
 async def _run() -> None:

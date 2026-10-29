@@ -34,10 +34,7 @@ BALE_ADMIN = 888
 TG_USER = 4242
 BALE_USER = 5151
 
-RECEIVED_1 = (
-    "پیامت با شمارهٔ 1 به تیم پشتیبانی رسید. "
-    "جواب رو همین‌جا می‌گیری."
-)
+RECEIVED_1 = "پیامت با شمارهٔ 1 به تیم پشتیبانی رسید. جواب رو همین‌جا می‌گیری."
 ANSWER_PREFIX = "پاسخ پشتیبانی میرزا — پرونده 1:"
 
 
@@ -549,7 +546,12 @@ async def test_close_unanswered_on_purpose_tells_user_nothing(world):
 
 
 def test_unanswered_flag_spellings():
-    for value in ("/close 2 بی‌جواب", "/close 2 بیجواب", "/close 2 !", "/close 2 بدون‌جواب"):
+    for value in (
+        "/close 2 بی‌جواب",
+        "/close 2 بیجواب",
+        "/close 2 !",
+        "/close 2 بدون‌جواب",
+    ):
         assert support._unanswered_flag(value)
     assert not support._unanswered_flag("/close 2")
 
@@ -807,3 +809,57 @@ def test_small_helpers():
     assert support._user_label(MessageEvent(sender=Sender(id=4))) == "4"
     assert support._command("") is None
     assert support._number({"case_id": "abcdef123"}) == "abcdef"
+
+
+# --- reminders -----------------------------------------------------------
+
+
+async def _age_case(hours: float) -> float:
+    now = time.time()
+    await FeedbackCase.get_pymongo_collection().update_many(
+        {}, {"$set": {"waiting_since": now - hours * 3600}}
+    )
+    return now
+
+
+async def test_reminder_names_the_case_under_its_message_once_a_day(world):
+    await open_case_via_button(world)
+    header_id = header_of(world.tg)[4]
+    now = await _age_case(13)
+    assert await support.remind_waiting(now) == 1
+    kind, _chat, body, reply_to, _ = world.tg.to(TG_ADMIN)[-1]
+    assert (kind, str(reply_to)) == ("text", str(header_id))
+    assert body.startswith("⏳ یادآوری پشتیبانی — پرونده #1")
+    assert "13 ساعت است منتظر جواب توست" in body
+    assert "/close 1 بی‌جواب" in body and "/cases" in body
+    assert await support.remind_waiting(now + 3600) == 0  # not every few hours
+    assert await support.remind_waiting(now + 25 * 3600) == 1  # once a day
+
+
+async def test_no_reminder_before_12_hours(world):
+    await open_case_via_button(world)
+    now = await _age_case(11)
+    assert await support.remind_waiting(now) == 0
+
+
+async def test_failed_reminder_is_retried(world):
+    await open_case_via_button(world)
+    now = await _age_case(13)
+    world.tg.fail_text_to.add(str(TG_ADMIN))
+    assert await support.remind_waiting(now) == 0
+    world.tg.fail_text_to.clear()
+    assert await support.remind_waiting(now + 60) == 1
+
+
+async def test_owner_test_case_still_reminds_labelled_as_test(world):
+    await open_case_via_button(world)
+    now = await _age_case(13)
+    await FeedbackCase.get_pymongo_collection().update_many(
+        {}, {"$set": {"platform": "bale", "chat_id": str(BALE_ADMIN)}}
+    )
+    await support.refresh_metrics(now)
+    assert support.OLDEST_UNANSWERED.value() >= 13 * 3600
+    assert support.OPEN_CASES.value(state="waiting") == 1
+    assert await support.remind_waiting(now) == 1
+    body = world.tg.to(TG_ADMIN)[-1][2]
+    assert body.startswith("⏳ یادآوری پشتیبانی — پرونده #1 (تست از حساب ادمین)")

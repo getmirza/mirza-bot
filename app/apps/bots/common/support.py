@@ -1101,11 +1101,25 @@ async def _close(event: MessageEvent, ctx: BotRuntimeContext, text_value: str) -
 # --- metrics -------------------------------------------------------------
 
 
+def waiting_cases() -> dict:
+    """
+    Filter for open cases still waiting for an answer.
+
+    The owner's own test cases count too (he tests the real path on purpose);
+    the reminder only labels them as tests.
+    """
+    return {
+        "kind": SUPPORT_KIND,
+        "status": {"$ne": "resolved"},
+        "waiting_since": {"$ne": None},
+    }
+
+
 async def refresh_metrics(now: float | None = None) -> None:
     """Export open support cases and the oldest unanswered message's age."""
     now = time.time() if now is None else now
     base = {"kind": SUPPORT_KIND, "status": {"$ne": "resolved"}}
-    waiting = {**base, "waiting_since": {"$ne": None}}
+    waiting = waiting_cases()
     OPEN_CASES.set(await _cases().count_documents(waiting), state="waiting")
     OPEN_CASES.set(
         await _cases().count_documents({**base, "waiting_since": None}),
@@ -1115,3 +1129,96 @@ async def refresh_metrics(now: float | None = None) -> None:
     OLDEST_UNANSWERED.set(
         max(now - float(oldest["waiting_since"]), 0.0) if oldest else 0.0
     )
+
+
+# --- reminders -----------------------------------------------------------
+
+REMIND_AFTER_SECONDS = 12 * 3600
+REMIND_EVERY_SECONDS = 24 * 3600
+
+
+def reminder_text(case: dict, now: float) -> str:
+    """Say which case, who, how long, and the three ways to act on it."""
+    number = _number(case)
+    platform = _PLATFORM_FA.get(str(case.get("platform")), str(case.get("platform")))
+    who = html.escape(str(case.get("user_label") or case.get("chat_id")))
+    waited = _age(now - float(case["waiting_since"]))
+    test = is_admin_chat(str(case.get("platform")), str(case.get("chat_id")))
+    return "\n".join([
+        f"⏳ یادآوری پشتیبانی — پرونده #{number}"
+        + (" (تست از حساب ادمین)" if test else ""),
+        f"{who} ({platform}) {waited} است منتظر جواب توست.",
+        "پیامش همان پیامی است که این یادآوری زیرش آمده.",
+        "",
+        "↩️ جواب: روی پیام پرونده «Reply» بزن و بنویس",
+        f"🔒 جواب لازم ندارد: /close {number} بی‌جواب",
+        "📋 همه‌ی پرونده‌ها: /cases",
+    ])
+
+
+async def _last_forward(case: dict) -> dict | None:
+    return await _messages().find_one(
+        {"case_id": case["case_id"], "direction": "user", "state": "sent"},
+        sort=[("started_at", -1)],
+    )
+
+
+async def _send_reminder(case: dict, now: float) -> bool:
+    body = reminder_text(case, now)
+    forward = await _last_forward(case)
+    if forward and forward.get("admin_chat_id"):
+        from apps.bots.common.renderer_registry import find_platform_renderer
+
+        found = find_platform_renderer(str(forward.get("admin_platform")))
+        if found is not None:
+            renderer = found[1]
+            chat = _chat_id(forward["admin_chat_id"])
+            ids = forward.get("admin_message_ids") or []
+            # Under the case header (itself a reply to the user's message).
+            with suppress(Exception):
+                if ids and await renderer.send_text(chat, body, reply_to=ids[-1]):
+                    return True
+            with suppress(Exception):
+                return bool(await renderer.send_text(chat, body))
+    target = admin_target(str(case.get("platform")), None)  # type: ignore[arg-type]
+    if target is None:
+        return False
+    with suppress(Exception):
+        return bool(await target.renderer.send_text(target.chat_id, body))
+    return False
+
+
+async def remind_waiting(now: float | None = None) -> int:
+    """
+    Remind the owner of each user case unanswered for 12 hours, once a day.
+
+    The claim on ``reminded_at`` keeps restarts and parallel loops from
+    sending twice; a failed send gives the claim back for the next round.
+    """
+    now = time.time() if now is None else now
+    query = waiting_cases()
+    query["waiting_since"] = {"$ne": None, "$lte": now - REMIND_AFTER_SECONDS}
+    sent = 0
+    for case in await _cases().find(query).to_list(length=50):
+        previous = case.get("reminded_at")
+        if previous and now - float(previous) < REMIND_EVERY_SECONDS:
+            continue
+        claim = await _cases().update_one(
+            {"case_id": case["case_id"], "reminded_at": previous},
+            {"$set": {"reminded_at": now}},
+        )
+        if not claim.modified_count:
+            continue
+        if await _send_reminder(case, now):
+            sent += 1
+            _case_event(case, "support.reminder", "ok", f"case #{_number(case)}")
+        else:
+            await _cases().update_one(
+                {"case_id": case["case_id"], "reminded_at": now},
+                {"$set": {"reminded_at": previous}},
+            )
+            logger.warning(
+                "Support reminder not delivered",
+                extra={"support_case": case["case_id"]},
+            )
+    return sent
