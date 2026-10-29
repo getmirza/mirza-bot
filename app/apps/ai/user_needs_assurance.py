@@ -28,6 +28,8 @@ logger = logging.getLogger(__name__)
 
 # How often to DM admin a needs digest (default 3 hours).
 DEFAULT_DIGEST_SECONDS = 3 * 60 * 60
+# How often the loop checks whether the daily report is due.
+REPORT_CHECK_SECONDS = 15 * 60
 # Look back this far when building the digest.
 DEFAULT_LOOKBACK_HOURS = 24
 # Don't re-forward the same unmet inbound more often than this.
@@ -101,6 +103,8 @@ _NON_ANSWER_REPLIES = {
     "got it",
 }
 _CONTENT_BUCKETS = ("met", "unmet_stuck", "unmet_failed", "unmet_silence")
+# The «taking longer than usual» notice (messages.task_delayed_apology).
+_DELAY_NOTICE_PREFIXES = ("هنوز دارم روی درخواستت کار می‌کنم", "Sorry, this request is taking")
 _PHONE_RE = re.compile(r"^[\s\d+\-()]{8,20}$")
 
 
@@ -503,22 +507,42 @@ def _append_outcome_bucket(
         "pending_age_seconds": pending_age,
     }
     failed = any(is_failure_reply(content=out.content or "") for out in outs)
-    satisfied = any(
-        is_satisfying_reply(
-            content=out.content or "",
-            content_type=out.content_type,
-            file_name=out.file_name,
-        )
-        for out in outs
+    first_answer = next(
+        (
+            out
+            for out in outs
+            if is_satisfying_reply(
+                content=out.content or "",
+                content_type=out.content_type,
+                file_name=out.file_name,
+            )
+        ),
+        None,
+    )
+    satisfied = first_answer is not None
+    # What the user lived through, not only how it ended: how long the first
+    # real answer took, whether an error or a "taking longer" notice came
+    # first. A request answered after 2 hours and four failures used to be
+    # just one more «برطرف‌شده».
+    item["answer_seconds"] = (
+        _age_seconds(row.created_at, _as_utc(first_answer.created_at))
+        if first_answer is not None and first_answer.created_at is not None
+        else None
+    )
+    item["saw_error"] = failed
+    item["delay_notice"] = any(
+        (out.content or "").startswith(_DELAY_NOTICE_PREFIXES) for out in outs
     )
     if satisfied:
-        buckets["met"].append(item)
+        state = "met"
     elif failed:
-        buckets["unmet_failed"].append(item)
+        state = "unmet_failed"
     elif pending or outs:
-        buckets["unmet_stuck"].append(item)
+        state = "unmet_stuck"
     else:
-        buckets["unmet_silence"].append(item)
+        state = "unmet_silence"
+    item["state"] = state
+    buckets[state].append(item)
 
 
 async def _cumulative_stats() -> dict[str, int | None]:
@@ -543,9 +567,6 @@ async def _cumulative_stats() -> dict[str, int | None]:
         logger.debug("needs: message count failed", exc_info=True)
     return stats
 
-
-def _fmt(value: int | None) -> str:
-    return "نامشخص" if value is None else f"{value:,}"
 
 
 async def _notify_unmet_item(item: dict[str, Any], *, reason: str) -> None:
@@ -612,8 +633,119 @@ async def _notify_unmet_item(item: dict[str, Any], *, reason: str) -> None:
     )
 
 
-async def run_needs_digest_once() -> dict[str, int]:
-    """Classify lookback window, DM admin summary, forward newly unmet items."""
+def _admin_chats() -> set[str]:
+    return {
+        str(chat)
+        for chat in (Settings.admin_chat_id, Settings.bale_admin_chat_id)
+        if chat
+    }
+
+
+def _chat_variants(value: object) -> list[object]:
+    """A chat or message id as stored either way (str or int)."""
+    text = str(value)
+    return [text, int(text)] if text.lstrip("-").isdigit() else [text]
+
+
+async def _trace_code(item: dict[str, Any]) -> str | None:
+    """The request's 8-character code (what /trace and users' notices show)."""
+    from apps.bots.common.models import TaskDelivery
+
+    row = await TaskDelivery.get_pymongo_collection().find_one(
+        {
+            "meta_data.chat_id": {"$in": _chat_variants(item.get("chat_id"))},
+            "meta_data.reply_to_message_id": {
+                "$in": _chat_variants(item.get("message_id"))
+            },
+        },
+        {"meta_data.trace_id": 1},
+        sort=[("created_at", 1)],
+    )
+    trace = ((row or {}).get("meta_data") or {}).get("trace_id")
+    return str(trace).replace("-", "")[-8:] if trace else None
+
+
+async def _report_facts(
+    since: datetime,
+    hours: int,
+    buckets: dict[str, list[dict[str, Any]]],
+    active_users: int,
+) -> Any:
+    """Gather what the daily report says (best effort per source)."""
+    from apps.ai import needs_report
+    from apps.bots.common.models import BotUser, FeedbackCase, TaskDelivery
+    from utils.i18n import text as i18n_text
+
+    requests = [item for name in _CONTENT_BUCKETS for item in buckets[name]]
+    facts = needs_report.Facts(
+        hours=hours,
+        requests=requests,
+        feedback=buckets["feedback"],
+        active_users=active_users,
+        admin_chats=_admin_chats(),
+    )
+    try:
+        facts.new_users = await BotUser.find({"created_at": {"$gte": since}}).count()
+        facts.total_users = (await _cumulative_stats())["users"]
+    except Exception:
+        logger.debug("needs report: user counts failed", exc_info=True)
+    try:
+        tasks = TaskDelivery.get_pymongo_collection()
+        window = {"created_at": {"$gte": since}}
+        facts.tasks_total = await tasks.count_documents(window)
+        async for row in tasks.find({**window, "outcome": "failed"}, {"failure_reason": 1}):
+            facts.tasks_failed[str(row.get("failure_reason") or "processing_error")] += 1
+        facts.tasks_undelivered = await tasks.count_documents(
+            {**window, "delivery_state": "escalated", "outcome": {"$ne": "failed"}}
+        )
+        facts.tasks_resubmitted = await tasks.count_documents(
+            {**window, "processing_state": "replaced"}
+        )
+    except Exception:
+        logger.debug("needs report: task counts failed", exc_info=True)
+    try:
+        outbound = MessageLog.get_pymongo_collection()
+        window = {"direction": "outbound", "created_at": {"$gte": since}}
+        facts.purchase_links = await outbound.count_documents(
+            {**window, "content": i18n_text("messages.purchase_prompt", locale="fa")}
+        )
+        facts.purchase_errors = await outbound.count_documents(
+            {**window, "content": i18n_text("messages.purchase_error", locale="fa")}
+        )
+    except Exception:
+        logger.debug("needs report: purchase counts failed", exc_info=True)
+    try:
+        now = time.time()
+        async for case in FeedbackCase.get_pymongo_collection().find(
+            {"kind": "user_support", "status": {"$ne": "resolved"},
+             "waiting_since": {"$ne": None}}  # fmt: skip
+        ):
+            facts.support_waiting.append(
+                {"number": case.get("number"),
+                 "waiting_seconds": now - float(case["waiting_since"])}  # fmt: skip
+            )
+    except Exception:
+        logger.debug("needs report: support cases failed", exc_info=True)
+    for item in requests:
+        if needs_report._problem(item) is None:
+            continue
+        try:
+            if code := await _trace_code(item):
+                facts.trace_codes[needs_report.request_key(item)] = code
+        except Exception:
+            logger.debug("needs report: trace code failed", exc_info=True)
+    return facts
+
+
+async def run_needs_digest_once(*, send_report: bool = True) -> dict[str, int]:
+    """
+    Classify the lookback window, forward newly unmet items, and (when asked)
+    send the admin report.
+
+    The loop asks for the report once a day; unmet items are forwarded on
+    every tick, so a stuck user never waits for the daily report.
+    """
+    from apps.ai import needs_report
     from apps.ai.routes import _admin_chat_id_for_platform
     from apps.bots.common.renderer_registry import get_renderer_for_platform
 
@@ -631,64 +763,17 @@ async def run_needs_digest_once() -> dict[str, int]:
     counts["spam"] = len(spam)
     counts["active_users"] = len(set(inbound_chats))
     counts["inbound_total"] = len(inbound_chats)
-    cumulative = await _cumulative_stats()
-    unmet = (
-        buckets["unmet_stuck"]
-        + buckets["unmet_failed"]
-        + buckets["unmet_silence"]
-    )
-    feedback = buckets["feedback"]
-    total_content = sum(counts[k] for k in _CONTENT_BUCKETS)
-
-    lines = [
-        "📋 گزارش اطمینان از نیاز کاربران",
-        f"بازه: {lookback} ساعت اخیر",
-        "",
-        "📊 فعالیت کاربران",
-        f"👥 کاربران فعال در این بازه: {counts['active_users']} نفر",
-        (
-            f"📩 کل پیام‌های دریافتی: {counts['inbound_total']} پیام "
-            f"(شامل {counts['spam']} اسپم)"
-        ),
-        f"🚫 هرزنامه / اسپم: {counts['spam']}",
-        f"🚪 قبل از ثبت‌نام (خطا حساب نمی‌شود): {counts.get('pre_onboarding', 0)}",
-        "",
-        "🎯 درخواست‌های محتوایی (بدون اسپم)",
-        f"درخواست‌های محتوایی: {total_content}",
-        f"✅ برطرف‌شده: {counts['met']}",
-        f"⏳ گیر کرده / فقط «در حال…»: {counts['unmet_stuck']}",
-        f"❌ خطای اعلام‌شده به یوزر: {counts['unmet_failed']}",
-        f"🔇 بدون هیچ جواب: {counts['unmet_silence']}",
-        f"💬 بازخوردها و پیام‌های کاربران: {counts['feedback']}",
-    ]
-    for item in feedback[:10]:
-        who = (
-            f"@{item['username']}"
-            if item.get("username")
-            else item.get("first_name") or "?"
-        )
-        lines.append(f"  • {who} ({item['chat_id']}): {item.get('preview') or ''}")
-    if not unmet:
-        lines.append("همهٔ درخواست‌های محتوایی این بازه جواب واقعی گرفته‌اند.")
-    else:
-        lines.append("موارد باز را جداگانه فوروارد می‌کنم.")
-    lines += [
-        "",
-        "📈 آمارهای تجمعی",
-        f"👤 کل کاربران ثبت‌شده: {_fmt(cumulative['users'])} نفر",
-        f"✉️ کل پیام‌های کاربران (۳۰ روز نگهداری لاگ): {_fmt(cumulative['messages'])}",
-    ]
 
     admin_id = _admin_chat_id_for_platform("telegram")
     renderer = get_renderer_for_platform("telegram")
-    # Alert only on actionable issues: unmet needs or user feedback.
-    # Do not spam green/all-clear digests every interval, so alerts retain high urgency.
-    if admin_id and renderer and (unmet or feedback):
+    if send_report and admin_id and renderer:
+        facts = await _report_facts(since, lookback, buckets, counts["active_users"])
         try:
             await asyncio.wait_for(
-                renderer.send_text(admin_id, "\n".join(lines)),
+                renderer.send_text(admin_id, needs_report.compose(facts)),
                 timeout=10,
             )
+            counts["report_sent"] = 1
         except Exception:
             logger.exception("needs digest: summary send failed")
 
@@ -720,18 +805,42 @@ async def run_needs_assurance_loop() -> None:
         interval,
         _lookback_hours(),
     )
-    # First digest shortly after boot so ops get a baseline without waiting
-    # a full interval — but wait a bit for renderers to register.
+    # Wait for renderers to register. No report at boot: three deploys in a
+    # morning used to mean three identical reports.
     await asyncio.sleep(45)
+    last_forward = 0.0
     while True:
         with work_scope("job.needs_digest"):
             try:
-                await run_needs_digest_once()
+                report = await _report_due()
+                # Unmet forwards keep their own cadence; the report hour is
+                # checked every REPORT_CHECK_SECONDS so it is not hours late.
+                if report or time.monotonic() - last_forward >= interval:
+                    await run_needs_digest_once(send_report=report)
+                    last_forward = time.monotonic()
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logger.exception("needs assurance tick failed")
-        await asyncio.sleep(interval)
+        await asyncio.sleep(min(interval, REPORT_CHECK_SECONDS))
+
+
+def _report_hour() -> int:
+    """Tehran hour of the daily report (NEEDS_REPORT_HOUR, default 9)."""
+    try:
+        return min(23, max(0, int(os.getenv("NEEDS_REPORT_HOUR", "9"))))
+    except ValueError:
+        return 9
+
+
+async def _report_due(now: datetime | None = None) -> bool:
+    """True once per Tehran day, on the first tick after the report hour."""
+    from apps.ai.needs_report import TEHRAN
+
+    local = (now or datetime.now(UTC)).astimezone(TEHRAN)
+    if local.hour < _report_hour():
+        return False
+    return await _claim(f"daily_report:{local.date().isoformat()}", 2 * 86400)
 
 
 def start_needs_assurance() -> asyncio.Task[None]:
