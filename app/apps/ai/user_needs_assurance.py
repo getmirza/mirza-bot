@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlparse
 
+from apps.ai import needs_report
 from apps.bots.common.feedback import is_feedback_text
 from apps.bots.common.menu import MENU_ACTIONS
 from apps.bots.common.models import MessageLog
@@ -646,13 +647,13 @@ def _admin_chats() -> set[str]:
 
 
 def _chat_variants(value: object) -> list[object]:
-    """A chat or message id as stored either way (str or int)."""
+    """Return a chat or message id both ways it may be stored (str and int)."""
     text = str(value)
     return [text, int(text)] if text.lstrip("-").isdigit() else [text]
 
 
 async def _trace_code(item: dict[str, Any]) -> str | None:
-    """The request's 8-character code (what /trace and users' notices show)."""
+    """Return the request's 8-character code, as /trace and notices show it."""
     from apps.bots.common.models import TaskDelivery
 
     row = await TaskDelivery.get_pymongo_collection().find_one(
@@ -669,17 +670,65 @@ async def _trace_code(item: dict[str, Any]) -> str | None:
     return str(trace).replace("-", "")[-8:] if trace else None
 
 
+async def _add_task_counts(facts: needs_report.Facts, since: datetime) -> None:
+    from apps.bots.common.models import TaskDelivery
+
+    tasks = TaskDelivery.get_pymongo_collection()
+    window = {"created_at": {"$gte": since}}
+    facts.tasks_total = await tasks.count_documents(window)
+    failed = tasks.find({**window, "outcome": "failed"}, {"failure_reason": 1})
+    async for row in failed:
+        reason = str(row.get("failure_reason") or "processing_error")
+        facts.tasks_failed[reason] += 1
+    facts.tasks_undelivered = await tasks.count_documents(
+        {**window, "delivery_state": "escalated", "outcome": {"$ne": "failed"}}
+    )
+    facts.tasks_resubmitted = await tasks.count_documents(
+        {**window, "processing_state": "replaced"}
+    )
+
+
+async def _add_purchase_counts(facts: needs_report.Facts, since: datetime) -> None:
+    from utils.i18n import text as i18n_text
+
+    outbound = MessageLog.get_pymongo_collection()
+    window = {"direction": "outbound", "created_at": {"$gte": since}}
+    prompt = i18n_text("messages.purchase_prompt", locale="fa")
+    error = i18n_text("messages.purchase_error", locale="fa")
+    facts.purchase_links = await outbound.count_documents({**window, "content": prompt})
+    facts.purchase_errors = await outbound.count_documents({**window, "content": error})
+
+
+async def _add_waiting_cases(facts: needs_report.Facts) -> None:
+    from apps.bots.common.models import FeedbackCase
+
+    now = time.time()
+    waiting = {
+        "kind": "user_support",
+        "status": {"$ne": "resolved"},
+        "waiting_since": {"$ne": None},
+    }
+    async for case in FeedbackCase.get_pymongo_collection().find(waiting):
+        facts.support_waiting.append({
+            "number": case.get("number"),
+            "waiting_seconds": now - float(case["waiting_since"]),
+        })
+
+
+async def _add_user_counts(facts: needs_report.Facts, since: datetime) -> None:
+    from apps.bots.common.models import BotUser
+
+    facts.new_users = await BotUser.find({"created_at": {"$gte": since}}).count()
+    facts.total_users = (await _cumulative_stats())["users"]
+
+
 async def _report_facts(
     since: datetime,
     hours: int,
     buckets: dict[str, list[dict[str, Any]]],
     active_users: int,
-) -> Any:
-    """Gather what the daily report says (best effort per source)."""
-    from apps.ai import needs_report
-    from apps.bots.common.models import BotUser, FeedbackCase, TaskDelivery
-    from utils.i18n import text as i18n_text
-
+) -> needs_report.Facts:
+    """Gather what the daily report says; a failing source only drops its lines."""
     requests = [item for name in _CONTENT_BUCKETS for item in buckets[name]]
     facts = needs_report.Facts(
         hours=hours,
@@ -688,50 +737,18 @@ async def _report_facts(
         active_users=active_users,
         admin_chats=_admin_chats(),
     )
-    try:
-        facts.new_users = await BotUser.find({"created_at": {"$gte": since}}).count()
-        facts.total_users = (await _cumulative_stats())["users"]
-    except Exception:
-        logger.debug("needs report: user counts failed", exc_info=True)
-    try:
-        tasks = TaskDelivery.get_pymongo_collection()
-        window = {"created_at": {"$gte": since}}
-        facts.tasks_total = await tasks.count_documents(window)
-        async for row in tasks.find({**window, "outcome": "failed"}, {"failure_reason": 1}):
-            facts.tasks_failed[str(row.get("failure_reason") or "processing_error")] += 1
-        facts.tasks_undelivered = await tasks.count_documents(
-            {**window, "delivery_state": "escalated", "outcome": {"$ne": "failed"}}
-        )
-        facts.tasks_resubmitted = await tasks.count_documents(
-            {**window, "processing_state": "replaced"}
-        )
-    except Exception:
-        logger.debug("needs report: task counts failed", exc_info=True)
-    try:
-        outbound = MessageLog.get_pymongo_collection()
-        window = {"direction": "outbound", "created_at": {"$gte": since}}
-        facts.purchase_links = await outbound.count_documents(
-            {**window, "content": i18n_text("messages.purchase_prompt", locale="fa")}
-        )
-        facts.purchase_errors = await outbound.count_documents(
-            {**window, "content": i18n_text("messages.purchase_error", locale="fa")}
-        )
-    except Exception:
-        logger.debug("needs report: purchase counts failed", exc_info=True)
-    try:
-        now = time.time()
-        async for case in FeedbackCase.get_pymongo_collection().find(
-            {"kind": "user_support", "status": {"$ne": "resolved"},
-             "waiting_since": {"$ne": None}}  # fmt: skip
-        ):
-            facts.support_waiting.append(
-                {"number": case.get("number"),
-                 "waiting_seconds": now - float(case["waiting_since"])}  # fmt: skip
-            )
-    except Exception:
-        logger.debug("needs report: support cases failed", exc_info=True)
+    for name, gather in (
+        ("users", _add_user_counts(facts, since)),
+        ("tasks", _add_task_counts(facts, since)),
+        ("purchases", _add_purchase_counts(facts, since)),
+        ("support", _add_waiting_cases(facts)),
+    ):
+        try:
+            await gather
+        except Exception:
+            logger.debug("needs report: %s failed", name, exc_info=True)
     for item in requests:
-        if needs_report._problem(item) is None:
+        if needs_report.problem_of(item) is None:
             continue
         try:
             if code := await _trace_code(item):
@@ -749,7 +766,6 @@ async def run_needs_digest_once(*, send_report: bool = True) -> dict[str, int]:
     The loop asks for the report once a day; unmet items are forwarded on
     every tick, so a stuck user never waits for the daily report.
     """
-    from apps.ai import needs_report
     from apps.ai.routes import _admin_chat_id_for_platform
     from apps.bots.common.renderer_registry import get_renderer_for_platform
 
@@ -838,7 +854,7 @@ def _report_hour() -> int:
 
 
 async def _report_due(now: datetime | None = None) -> bool:
-    """True once per Tehran day, on the first tick after the report hour."""
+    """Return True once per Tehran day, on the first tick after the report hour."""
     from apps.ai.needs_report import TEHRAN
 
     local = (now or datetime.now(UTC)).astimezone(TEHRAN)

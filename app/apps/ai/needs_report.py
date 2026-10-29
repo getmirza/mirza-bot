@@ -75,7 +75,7 @@ def _is_file(item: dict[str, Any]) -> bool:
 
 
 def is_slow(item: dict[str, Any]) -> bool:
-    """A first real answer slower than its kind allows."""
+    """Tell whether the first real answer was slower than its kind allows."""
     seconds = item.get("answer_seconds")
     limit = SLOW_FILE_SECONDS if _is_file(item) else SLOW_TEXT_SECONDS
     return seconds is not None and seconds > limit
@@ -102,8 +102,8 @@ def _what(item: dict[str, Any]) -> str:
     return kind if kind != "text" else (hint[:30] or "متن")
 
 
-def _problem(item: dict[str, Any]) -> tuple[int, str] | None:
-    """(severity, why) for a request the user had trouble with, else None."""
+def problem_of(item: dict[str, Any]) -> tuple[int, str] | None:
+    """Return (severity, why) for a request the user had trouble with, else None."""
     state = item.get("state")
     if state == "unmet_silence":
         return 0, "هیچ جوابی نگرفت"
@@ -121,8 +121,8 @@ def _problem(item: dict[str, Any]) -> tuple[int, str] | None:
 
 
 def verdict(facts: Facts) -> str:
-    """One line: is today fine?"""
-    problems = [p for p in (_problem(i) for i in facts.requests) if p]
+    """Return one line that says whether today was fine."""
+    problems = [p for p in (problem_of(i) for i in facts.requests) if p]
     open_needs = sum(1 for sev, _ in problems if sev == 0)
     if open_needs or facts.tasks_undelivered:
         return "🔴 کاربر بی‌جواب داریم"
@@ -133,92 +133,117 @@ def verdict(facts: Facts) -> str:
     return "🟢 همه به‌موقع جواب گرفتند"
 
 
-def compose(facts: Facts) -> str:
-    """The report text."""
-    stamp = facts.now.astimezone(TEHRAN).strftime("%H:%M")
-    lines = [
-        f"📋 گزارش {facts.hours} ساعت اخیر (تا {stamp} تهران)",
-        verdict(facts),
-        "",
-    ]
+def _activity_lines(facts: Facts) -> list[str]:
     users = f"👥 {facts.active_users} کاربر فعال"
     if facts.new_users:
         users += f" ({facts.new_users} تازه‌وارد)"
     users += f" · {len(facts.requests)} درخواست"
-    admin_requests = sum(
-        1 for i in facts.requests if str(i.get("chat_id")) in facts.admin_chats
-    )
-    if admin_requests:
-        users += f" (شامل {admin_requests} تست ادمین)"
-    lines.append(users)
-
-    timed = [i["answer_seconds"] for i in facts.requests if i.get("answer_seconds") is not None]
+    admin = sum(1 for i in facts.requests if str(i.get("chat_id")) in facts.admin_chats)
+    if admin:
+        users += f" (شامل {admin} تست ادمین)"
+    lines = [users]
+    timed = [
+        i["answer_seconds"]
+        for i in facts.requests
+        if i.get("answer_seconds") is not None
+    ]
     if timed:
-        on_time = sum(1 for i in facts.requests if i.get("answer_seconds") is not None and not is_slow(i))
+        on_time = sum(
+            1
+            for i in facts.requests
+            if i.get("answer_seconds") is not None and not is_slow(i)
+        )
         lines.append(
             f"⏱ زمان رسیدن جواب: معمولاً {_duration(statistics.median(timed))}"
             f" · کندترین {_duration(max(timed))}"
         )
         lines.append(f"✅ به‌موقع: {on_time} از {len(facts.requests)}")
+    return lines
 
-    problems = sorted(
-        (
-            (p[0], -(i.get("answer_seconds") or i.get("age_seconds") or 0), p[1], i)
-            for i in facts.requests
-            if (p := _problem(i))
-        ),
-        key=lambda t: (t[0], t[1]),
+
+def _problem_line(why: str, item: dict[str, Any], facts: Facts) -> str:
+    took = item.get("answer_seconds") or item.get("age_seconds")
+    code = facts.trace_codes.get(request_key(item))
+    platform = str(item.get("platform"))
+    return (
+        f"• {why} — {_duration(took)} — {_PLATFORM_FA.get(platform, platform)}"
+        f" {_who(item, facts)} — {_what(item)}"
+        + (f" — /trace {code}" if code else "")
     )
-    if problems:
-        lines += ["", f"⚠️ جاهایی که کاربر اذیت شد ({len(problems)}):"]
-        for _sev, _order, why, item in problems[:MAX_PROBLEMS]:
-            took = item.get("answer_seconds") or item.get("age_seconds")
-            code = facts.trace_codes.get(request_key(item))
-            platform = _PLATFORM_FA.get(str(item.get("platform")), str(item.get("platform")))
-            lines.append(
-                f"• {why} — {_duration(took)} — {platform} {_who(item, facts)}"
-                f" — {_what(item)}" + (f" — /trace {code}" if code else "")
-            )
-        if len(problems) > MAX_PROBLEMS:
-            lines.append(f"  … و {len(problems) - MAX_PROBLEMS} مورد دیگر")
 
-    task_bits = []
-    if facts.tasks_total:
-        task_bits.append(f"{facts.tasks_total} کار")
+
+def _problem_lines(facts: Facts) -> list[str]:
+    found = []
+    for item in facts.requests:
+        if problem := problem_of(item):
+            took = item.get("answer_seconds") or item.get("age_seconds") or 0
+            found.append((problem[0], -took, problem[1], item))
+    if not found:
+        return []
+    found.sort(key=lambda entry: (entry[0], entry[1]))
+    lines = ["", f"⚠️ جاهایی که کاربر اذیت شد ({len(found)}):"]
+    lines += [_problem_line(why, item, facts) for _s, _t, why, item in found[:MAX_PROBLEMS]]
+    if len(found) > MAX_PROBLEMS:
+        lines.append(f"  … و {len(found) - MAX_PROBLEMS} مورد دیگر")
+    return lines
+
+
+def _task_lines(facts: Facts) -> list[str]:
     failed = sum(facts.tasks_failed.values())
+    if not (failed or facts.tasks_undelivered or facts.tasks_resubmitted):
+        return []
+    bits = [f"{facts.tasks_total} کار"] if facts.tasks_total else []
     if failed:
         reasons = "، ".join(
-            f"{_REASON_FA.get(r, r)} ×{n}" for r, n in facts.tasks_failed.most_common(3)
+            f"{_REASON_FA.get(reason, reason)} ×{count}"
+            for reason, count in facts.tasks_failed.most_common(3)
         )
-        task_bits.append(f"{failed} ناموفق ({reasons})")
+        bits.append(f"{failed} ناموفق ({reasons})")
     if facts.tasks_undelivered:
-        task_bits.append(f"{facts.tasks_undelivered} به کاربر نرسید")
+        bits.append(f"{facts.tasks_undelivered} به کاربر نرسید")
     if facts.tasks_resubmitted:
-        task_bits.append(f"{facts.tasks_resubmitted} گم شد و دوباره فرستاده شد")
-    if failed or facts.tasks_undelivered or facts.tasks_resubmitted:
-        lines += ["", "🧾 کارها: " + " · ".join(task_bits)]
+        bits.append(f"{facts.tasks_resubmitted} گم شد و دوباره فرستاده شد")
+    return ["", "🧾 کارها: " + " · ".join(bits)]
 
+
+def _money_and_people_lines(facts: Facts) -> list[str]:
+    lines = []
     if facts.purchase_links or facts.purchase_errors:
         bits = [f"{facts.purchase_links} لینک پرداخت ساخته شد"]
         if facts.purchase_errors:
             bits.append(f"{facts.purchase_errors} بار خرید خطا داد")
         lines.append("💳 خرید: " + " · ".join(bits))
-
     if facts.support_waiting:
         oldest = max(c.get("waiting_seconds") or 0 for c in facts.support_waiting)
         lines.append(
             f"💬 پشتیبانی: {len(facts.support_waiting)} پرونده منتظر جواب تو"
             f" (قدیمی‌ترین {_duration(oldest)}) — /cases"
         )
-    user_feedback = [
-        f for f in facts.feedback if str(f.get("chat_id")) not in facts.admin_chats
-    ]
-    if user_feedback:
-        lines.append(f"🗣 حرف کاربرها ({len(user_feedback)}):")
-        for item in user_feedback[:5]:
-            who = f"@{item['username']}" if item.get("username") else item.get("first_name") or item.get("chat_id")
+    said = [f for f in facts.feedback if str(f.get("chat_id")) not in facts.admin_chats]
+    if said:
+        lines.append(f"🗣 حرف کاربرها ({len(said)}):")
+        for item in said[:5]:
+            who = (
+                f"@{item['username']}"
+                if item.get("username")
+                else item.get("first_name") or item.get("chat_id")
+            )
             lines.append(f"  • {who}: {item.get('preview') or ''}")
+    return lines
 
+
+def compose(facts: Facts) -> str:
+    """Build the report text."""
+    stamp = facts.now.astimezone(TEHRAN).strftime("%H:%M")
+    lines = [
+        f"📋 گزارش {facts.hours} ساعت اخیر (تا {stamp} تهران)",
+        verdict(facts),
+        "",
+        *_activity_lines(facts),
+        *_problem_lines(facts),
+        *_task_lines(facts),
+        *_money_and_people_lines(facts),
+    ]
     if facts.total_users is not None:
         lines += ["", f"👤 کل کاربران: {facts.total_users:,}"]
     return "\n".join(lines)
