@@ -750,6 +750,24 @@ async def _report_facts(
     return facts
 
 
+REPORT_MAX_HOURS = 168
+
+
+async def report_now(hours: int | None = None) -> str:
+    """
+    The daily report's text for the last ``hours`` (default: its own window).
+
+    For the admin ``/report`` command: read-only, so unmet requests are not
+    forwarded again (the periodic loop already does that).
+    """
+    lookback = max(1, min(int(hours or _lookback_hours()), REPORT_MAX_HOURS))
+    since = datetime.now(UTC) - timedelta(hours=lookback)
+    buckets = await _classify_window(since)
+    active = len(set(buckets.get("inbound_chats", [])))
+    facts = await _report_facts(since, lookback, buckets, active)
+    return needs_report.compose(facts)
+
+
 async def run_needs_digest_once(*, send_report: bool = True) -> dict[str, int]:
     """
     Classify the window, forward unmet items, and maybe send the report.

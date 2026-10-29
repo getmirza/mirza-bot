@@ -568,6 +568,36 @@ async def test_close_as_reply_and_new_case_after_close(world):
 async def test_admin_commands_only_in_admin_chat(world):
     assert not await route(user_msg(1, "/cases"), world.tg_ctx)
     assert not await route(user_msg(2, "/close 1"), world.tg_ctx)
+    assert not await route(user_msg(3, "/report"), world.tg_ctx)
+
+
+async def test_report_now_in_admin_chat(world, monkeypatch):
+    from apps.ai import user_needs_assurance
+
+    asked = []
+
+    async def fake_report(hours=None):
+        asked.append(hours)
+        return "📋 گزارش الان"
+
+    monkeypatch.setattr(user_needs_assurance, "report_now", fake_report)
+    assert await route(admin_msg(60, "/report", None), world.tg_ctx)
+    assert world.tg.to(TG_ADMIN)[-1][2] == "📋 گزارش الان"
+    await route(admin_msg(61, "/report ۶", None), world.tg_ctx)
+    assert asked == [None, 6]
+    await route(admin_msg(62, "/report دیروز", None), world.tg_ctx)
+    assert world.tg.to(TG_ADMIN)[-1][2].startswith("استفاده: /report")
+
+
+async def test_report_failure_says_so(world, monkeypatch):
+    from apps.ai import user_needs_assurance
+
+    async def broken(hours=None):
+        raise TimeoutError
+
+    monkeypatch.setattr(user_needs_assurance, "report_now", broken)
+    await route(admin_msg(63, "/report", None), world.tg_ctx)
+    assert "گزارش آماده نشد" in world.tg.to(TG_ADMIN)[-1][2]
 
 
 async def test_metrics_track_waiting_and_answered(world):

@@ -810,6 +810,9 @@ async def _handle_admin(
     if command == "/close":
         await _guarded(_close(event, ctx, text_value), "close")
         return True
+    if command == "/report":
+        await _guarded(_report(event, ctx, text_value), "report")
+        return True
     if command == "/trace":
         from apps.bots.common import trace_view
 
@@ -837,6 +840,31 @@ async def _case_for_admin_reply(
 
 async def _admin_reply(event: MessageEvent, ctx: BotRuntimeContext, body: str) -> None:
     await _safe_send(ctx.renderer, event.chat_id, body, reply_to=event.message_id)
+
+
+async def _report(event: MessageEvent, ctx: BotRuntimeContext, text_value: str) -> None:
+    """``/report`` (or ``/report 6`` for the last 6 hours): the daily report, now."""
+    from apps.ai.user_needs_assurance import REPORT_MAX_HOURS, report_now
+
+    parts = text_value.split()
+    hours = None
+    if len(parts) > 1:
+        raw = parts[1].translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789"))
+        if not raw.isdecimal():
+            await _admin_reply(
+                event, ctx, f"استفاده: /report یا /report تعداد ساعت (۱ تا {REPORT_MAX_HOURS})"
+            )
+            return
+        hours = int(raw)
+    try:
+        body = await asyncio.wait_for(report_now(hours), timeout=60)
+    except Exception as exc:
+        logger.warning("admin /report failed", exc_info=True)
+        await _admin_reply(
+            event, ctx, f"گزارش آماده نشد ({type(exc).__name__}). چند لحظه بعد دوباره /report بزن."
+        )
+        return
+    await _admin_reply(event, ctx, body)
 
 
 def _user_renderer(
@@ -981,7 +1009,7 @@ async def _list_cases(event: MessageEvent, ctx: BotRuntimeContext) -> None:
         platform = _PLATFORM_FA.get(row.get("platform", ""), row.get("platform"))
         who = html.escape(str(row.get("user_label") or row.get("chat_id")))
         lines.append(f"#{_number(row)} · {platform} · {who} · {state}")
-    lines.append("بستن: /close شماره · پرونده‌ی درخواست: /trace شماره یا کد")
+    lines.append("بستن: /close شماره · پرونده‌ی درخواست: /trace شماره یا کد · وضعیت الان: /report")
     await _admin_reply(event, ctx, "\n".join(lines))
 
 
