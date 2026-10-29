@@ -167,8 +167,7 @@ def _problem_line(why: str, item: dict[str, Any], facts: Facts) -> str:
     platform = str(item.get("platform"))
     return (
         f"• {why} — {_duration(took)} — {_PLATFORM_FA.get(platform, platform)}"
-        f" {_who(item, facts)} — {_what(item)}"
-        + (f" — /trace {code}" if code else "")
+        f" {_who(item, facts)} — {_what(item)}" + (f" — /trace {code}" if code else "")
     )
 
 
@@ -182,7 +181,9 @@ def _problem_lines(facts: Facts) -> list[str]:
         return []
     found.sort(key=lambda entry: (entry[0], entry[1]))
     lines = ["", f"⚠️ جاهایی که کاربر اذیت شد ({len(found)}):"]
-    lines += [_problem_line(why, item, facts) for _s, _t, why, item in found[:MAX_PROBLEMS]]
+    lines += [
+        _problem_line(why, item, facts) for _s, _t, why, item in found[:MAX_PROBLEMS]
+    ]
     if len(found) > MAX_PROBLEMS:
         lines.append(f"  … و {len(found) - MAX_PROBLEMS} مورد دیگر")
     return lines

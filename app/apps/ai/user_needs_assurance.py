@@ -108,7 +108,10 @@ _NON_ANSWER_REPLIES = {
 }
 _CONTENT_BUCKETS = ("met", "unmet_stuck", "unmet_failed", "unmet_silence")
 # The «taking longer than usual» notice (messages.task_delayed_apology).
-_DELAY_NOTICE_PREFIXES = ("هنوز دارم روی درخواستت کار می‌کنم", "Sorry, this request is taking")
+_DELAY_NOTICE_PREFIXES = (
+    "هنوز دارم روی درخواستت کار می‌کنم",
+    "Sorry, this request is taking",
+)
 _PHONE_RE = re.compile(r"^[\s\d+\-()]{8,20}$")
 
 
@@ -295,15 +298,13 @@ async def _onboarded_at(chat_ids: set[str]) -> dict[str, datetime]:
     if not chat_ids:
         return {}
     ids = list(chat_ids)
-    users = await BotUser.find(
-        {
-            "phone_verified": True,
-            "$or": [
-                {"platform_user_id": {"$in": ids}},
-                {"telegram_user_id": {"$in": ids}},
-            ],
-        }
-    ).to_list()
+    users = await BotUser.find({
+        "phone_verified": True,
+        "$or": [
+            {"platform_user_id": {"$in": ids}},
+            {"telegram_user_id": {"$in": ids}},
+        ],
+    }).to_list()
     result: dict[str, datetime] = {}
     for user in users:
         for key in (user.platform_user_id, user.telegram_user_id):
@@ -348,16 +349,14 @@ async def _load_inbound_requests(
     since: datetime,
 ) -> tuple[list[MessageLog], dict[str, datetime]]:
     """Load private inbound records and onboarding timestamps."""
-    inbound = await MessageLog.find(
-        {
-            "direction": "inbound",
-            "created_at": {"$gte": since},
-            "chat_type": {"$in": ["private", "Private", None]},
-        }
-    ).to_list()
-    onboarded_at = await _onboarded_at(
-        {str(row.chat_id) for row in inbound if row.sender_is_bot is False}
-    )
+    inbound = await MessageLog.find({
+        "direction": "inbound",
+        "created_at": {"$gte": since},
+        "chat_type": {"$in": ["private", "Private", None]},
+    }).to_list()
+    onboarded_at = await _onboarded_at({
+        str(row.chat_id) for row in inbound if row.sender_is_bot is False
+    })
     return inbound, onboarded_at
 
 
@@ -452,22 +451,18 @@ async def _classify_request_outcome(
 
 async def _outbound_replies(row: MessageLog, message_id: str) -> list[MessageLog]:
     """Fetch direct replies and replies chained to intermediate messages."""
-    outs = await MessageLog.find(
-        {
-            "direction": "outbound",
-            "chat_id": row.chat_id,
-            "reply_to_message_id": message_id,
-        }
-    ).to_list()
+    outs = await MessageLog.find({
+        "direction": "outbound",
+        "chat_id": row.chat_id,
+        "reply_to_message_id": message_id,
+    }).to_list()
     out_ids = [str(out.message_id) for out in outs if out.message_id]
     if out_ids:
-        chained = await MessageLog.find(
-            {
-                "direction": "outbound",
-                "chat_id": row.chat_id,
-                "reply_to_message_id": {"$in": out_ids},
-            }
-        ).to_list()
+        chained = await MessageLog.find({
+            "direction": "outbound",
+            "chat_id": row.chat_id,
+            "reply_to_message_id": {"$in": out_ids},
+        }).to_list()
         outs.extend(chained)
     outs.sort(key=lambda out: out.created_at or datetime.min.replace(tzinfo=UTC))
     return outs
@@ -565,13 +560,13 @@ async def _cumulative_stats() -> dict[str, int | None]:
     except Exception:
         logger.debug("needs: user count failed", exc_info=True)
     try:
-        stats["messages"] = await MessageLog.find(
-            {"direction": "inbound", "sender_is_bot": False}
-        ).count()
+        stats["messages"] = await MessageLog.find({
+            "direction": "inbound",
+            "sender_is_bot": False,
+        }).count()
     except Exception:
         logger.debug("needs: message count failed", exc_info=True)
     return stats
-
 
 
 async def _notify_unmet_item(item: dict[str, Any], *, reason: str) -> None:
@@ -624,9 +619,7 @@ async def _notify_unmet_item(item: dict[str, Any], *, reason: str) -> None:
         if item.get("last_outbound_preview"):
             lines.append(f"متن آخرین پیام: {item['last_outbound_preview']}")
     if item.get("pending_task"):
-        lines.append(
-            f"مدت task فعال: {_age_label(item.get('pending_age_seconds'))}"
-        )
+        lines.append(f"مدت task فعال: {_age_label(item.get('pending_age_seconds'))}")
 
     await notify_admin_with_user_message(
         renderer,
@@ -680,12 +673,15 @@ async def _add_task_counts(facts: needs_report.Facts, since: datetime) -> None:
     async for row in failed:
         reason = str(row.get("failure_reason") or "processing_error")
         facts.tasks_failed[reason] += 1
-    facts.tasks_undelivered = await tasks.count_documents(
-        {**window, "delivery_state": "escalated", "outcome": {"$ne": "failed"}}
-    )
-    facts.tasks_resubmitted = await tasks.count_documents(
-        {**window, "processing_state": "replaced"}
-    )
+    facts.tasks_undelivered = await tasks.count_documents({
+        **window,
+        "delivery_state": "escalated",
+        "outcome": {"$ne": "failed"},
+    })
+    facts.tasks_resubmitted = await tasks.count_documents({
+        **window,
+        "processing_state": "replaced",
+    })
 
 
 async def _add_purchase_counts(facts: needs_report.Facts, since: datetime) -> None:
@@ -776,9 +772,7 @@ async def run_needs_digest_once(*, send_report: bool = True) -> dict[str, int]:
     inbound_chats = buckets.get("inbound_chats", [])
     spam = buckets.get("spam", [])
     counts = {
-        k: len(v)
-        for k, v in buckets.items()
-        if k not in ("spam", "inbound_chats")
+        k: len(v) for k, v in buckets.items() if k not in ("spam", "inbound_chats")
     }
     counts["spam"] = len(spam)
     counts["active_users"] = len(set(inbound_chats))

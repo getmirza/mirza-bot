@@ -47,14 +47,20 @@ def test_late_answer_after_errors_is_not_just_solved():
     assert "🟡 همه جواب گرفتند، ولی بعضی‌ها اذیت شدند" in body
     assert "(شامل 1 تست ادمین)" in body
     # Slowest first; admin is named as such; the code opens the request file.
-    assert "• دیر جواب گرفت — 2 ساعت و 40 دقیقه — بله ادمین — document .pdf — /trace e5e9bc8b" in body
+    assert (
+        "• دیر جواب گرفت — 2 ساعت و 40 دقیقه — بله ادمین — document .pdf — /trace e5e9bc8b"
+        in body
+    )
     assert "دیر جواب گرفت — 3 دقیقه — تلگرام 88" in body  # text over 2 minutes
     assert "@sara" not in body  # 6.5 minutes is fine for a file
     assert "✅ به‌موقع: 2 از 4" in body
     assert "2 ناموفق (نتیجه‌ی خالی ×2)" in body
     assert "1 گم شد و دوباره فرستاده شد" in body
     assert "💳 خرید: 2 لینک پرداخت ساخته شد · 1 بار خرید خطا داد" in body
-    assert "💬 پشتیبانی: 1 پرونده منتظر جواب تو (قدیمی‌ترین 13 ساعت و 0 دقیقه) — /cases" in body
+    assert (
+        "💬 پشتیبانی: 1 پرونده منتظر جواب تو (قدیمی‌ترین 13 ساعت و 0 دقیقه) — /cases"
+        in body
+    )
 
 
 def test_unanswered_user_is_red_and_first():
