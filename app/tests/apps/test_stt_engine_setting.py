@@ -192,7 +192,7 @@ class TestSubmitProvider:
         assert submit.await_args.kwargs["provider"] == "soniox"
 
 
-def _client_ctx(client: AsyncMock):  # noqa: ANN202
+def _client_ctx(client: AsyncMock):
     @asynccontextmanager
     async def _ctx() -> AsyncGenerator[AsyncMock]:
         yield client
