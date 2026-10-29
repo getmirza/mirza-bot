@@ -35,8 +35,8 @@ TG_USER = 4242
 BALE_USER = 5151
 
 RECEIVED_1 = (
-    "پیامتان با شماره‌ی پرونده‌ی 1 به تیم پشتیبانی میرزا رسید. "
-    "پاسخ را همین‌جا دریافت می‌کنید."
+    "پیامت با شمارهٔ 1 به تیم پشتیبانی رسید. "
+    "جواب رو همین‌جا می‌گیری."
 )
 ANSWER_PREFIX = "پاسخ پشتیبانی میرزا — پرونده 1:"
 
@@ -204,7 +204,7 @@ async def test_button_and_command_prompt_with_cancel(world):
     assert await route(user_msg(1, button("support")), world.tg_ctx)
     kind, chat, body, keyboard, _ = world.tg.sent[-1]
     assert (kind, chat) == ("inline", str(TG_USER))
-    assert "یک پیام" in body and "@mahdikiani" in body
+    assert "بگو کجا گیر کردی" in body and "@mahdikiani" in body
     assert keyboard.rows[0][0].callback_data == support.CANCEL_CALLBACK
     assert await support.has_pending(user_msg(9), TG_BOT)
 
@@ -233,12 +233,12 @@ async def test_second_case_gets_next_number_and_followups_reuse_case(world):
     await route(user_msg(3, button("support")), world.tg_ctx)
     await route(user_msg(4, "یک چیز دیگر"), world.tg_ctx)
     assert await FeedbackCase.count() == 1
-    assert "به پرونده‌ی 1 اضافه شد" in world.tg.to(TG_USER)[-1][2]
+    assert "به پیگیری شمارهٔ 1 اضافه کردم" in world.tg.to(TG_USER)[-1][2]
     assert "(پیام تازه)" in world.tg.sent[-2][2]
 
     await route(user_msg(5, button("support"), chat=777), world.tg_ctx)
     await route(user_msg(6, "سلام", chat=777), world.tg_ctx)
-    assert "پرونده‌ی 2" in world.tg.to(777)[-1][2]
+    assert "شمارهٔ 2" in world.tg.to(777)[-1][2]
 
 
 async def test_voice_and_photo_from_telegram_user_are_forwarded(world):
@@ -280,7 +280,7 @@ async def test_bale_user_voice_reaches_telegram_admin_as_file(world):
     assert doc[0] == "document" and doc[2] == "voice.ogg"
     header = header_of(world.tg)
     assert "پلتفرم: بله" in header[2] and header[3] == str(doc[4])
-    assert world.bale.to(BALE_USER)[-1][2].startswith("پیامتان با شماره‌ی پرونده‌ی 1")
+    assert world.bale.to(BALE_USER)[-1][2].startswith("پیامت با شمارهٔ 1")
     assert not world.bale.to(BALE_ADMIN)
 
 
@@ -366,7 +366,7 @@ async def test_no_admin_chat_tells_user_honestly(world, monkeypatch):
     monkeypatch.setattr(Settings, "admin_chat_id", None)
     monkeypatch.setattr(Settings, "bale_admin_chat_id", None)
     await support.submit(user_msg(1, "کمک"), world.tg_ctx, "fa", text_value="کمک")
-    assert "همین حالا به تیم پشتیبانی نرسید" in world.tg.to(TG_USER)[-1][2]
+    assert "هنوز به تیم پشتیبانی نرسیده" in world.tg.to(TG_USER)[-1][2]
     row = await SupportMessage.get_pymongo_collection().find_one({})
     assert row["state"] == "failed"
 
@@ -483,7 +483,7 @@ async def test_user_reply_to_answer_joins_the_case(world):
     await route(admin_msg(50, "جواب", header_of(world.tg)[4]), world.tg_ctx)
     answer_id = world.tg.to(TG_USER)[-1][4]
     assert await route(user_msg(8, "ممنون، ولی هنوز", reply_to=answer_id), world.tg_ctx)
-    assert "به پرونده‌ی 1 اضافه شد" in world.tg.to(TG_USER)[-1][2]
+    assert "به پیگیری شمارهٔ 1 اضافه کردم" in world.tg.to(TG_USER)[-1][2]
     case = await FeedbackCase.get_pymongo_collection().find_one({})
     assert case["status"] == "registered" and case["waiting_since"]
     assert await FeedbackCase.count() == 1
@@ -560,7 +560,7 @@ async def test_close_as_reply_and_new_case_after_close(world):
     assert await route(admin_msg(42, "/close", header_of(world.tg)[4]), world.tg_ctx)
     await route(user_msg(5, "/support"), world.tg_ctx)
     await route(user_msg(6, "دوباره"), world.tg_ctx)
-    assert "پرونده‌ی 2" in world.tg.to(TG_USER)[-1][2]
+    assert "شمارهٔ 2" in world.tg.to(TG_USER)[-1][2]
 
 
 async def test_admin_commands_only_in_admin_chat(world):

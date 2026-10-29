@@ -23,7 +23,8 @@ def test_text_formats_are_read_not_ocred(ext):
 def test_text_encodings():
     assert parse_document(b"\xef\xbb\xbf" + SRT.encode(), "srt") == SRT
     assert parse_document(SRT.encode("utf-16"), "srt") == SRT
-    assert parse_document(SRT.encode("cp1256"), "srt") == SRT
+    legacy = SRT.replace("ی", "ي")  # old Windows files use Arabic yeh
+    assert parse_document(legacy.encode("cp1256"), "srt") == legacy
 
 
 def test_undecodable_or_empty_text_is_an_error():
