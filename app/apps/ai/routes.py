@@ -1146,6 +1146,10 @@ async def _notify_admin_task_error(
     )
 
 
+# Our own fixed failure codes; anything else stays out of the stored reason.
+_PLAIN_FAILURE_CODES = frozenset({"completed_without_result"})
+
+
 def _task_failure_reason(
     *, upstream_credit: bool, insufficient: bool, reader_access_denied: bool
 ) -> str:
@@ -1183,6 +1187,21 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
         re.fullmatch(r"Jina Reader error:\s*403", raw_error.strip(), re.IGNORECASE)
     )
     should_notify_admin = not insufficient and not upstream_credit
+
+    from apps.ai import delivery_ledger as _ledger
+
+    try:
+        await _ledger.note_failed(
+            payload.uid,
+            _task_failure_reason(
+                upstream_credit=upstream_credit,
+                insufficient=insufficient,
+                reader_access_denied=reader_access_denied,
+            )
+            + (f":{raw_error}" if raw_error in _PLAIN_FAILURE_CODES else ""),
+        )
+    except Exception:
+        logger.warning("could not record failed outcome for %s", payload.uid)
 
     if user_id:
         from apps.ai.insights import emit_job_event, prompt_title

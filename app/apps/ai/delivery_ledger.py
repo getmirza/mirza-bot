@@ -175,6 +175,20 @@ async def note_receipt(message_id: object) -> None:
         await receipt(*active, message_id)
 
 
+async def note_failed(task_uid: str, reason: str) -> None:
+    """
+    Record that the task failed, whatever happens to the error notice.
+
+    ``delivery_state`` says whether the user got a final message; ``outcome``
+    says whether that message was the result. Without it, an error notice
+    that reached the user counts as a successful delivery in every report.
+    """
+    await collection().update_one(
+        {"task_uid": task_uid},
+        {"$set": {"outcome": "failed", "failure_reason": reason[:120]}},
+    )
+
+
 async def note_part(index: int, total: int, message_id: object) -> None:
     """
     Record that part ``index`` of a ``total``-part result was accepted.

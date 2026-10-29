@@ -511,8 +511,16 @@ async def test_cases_and_close(world):
     listing = world.tg.sent[-1][2]
     assert "#1 · تلگرام · Ali (@ali) · ⏳ منتظر پاسخ" in listing
 
+    sent = len(world.tg.to(TG_USER))
     assert await route(admin_msg(42, "/close 1", None), world.tg_ctx)
-    assert world.tg.to(TG_USER)[-1][2].startswith("پرونده‌ی پشتیبانی 1 بسته شد.")
+    assert len(world.tg.to(TG_USER)) == sent  # a waiting user is not told "thanks"
+    assert "هنوز جواب نگرفته" in world.tg.to(TG_ADMIN)[-1][2]
+    case = await FeedbackCase.get_pymongo_collection().find_one({})
+    assert case["status"] != "resolved"
+
+    await route(admin_msg(46, "جواب", header_of(world.tg)[4]), world.tg_ctx)
+    assert await route(admin_msg(47, "/close 1", None), world.tg_ctx)
+    assert world.tg.to(TG_USER)[-1][2].startswith("پیگیری شمارهٔ 1 بسته شد.")
     assert (
         world.tg.to(TG_ADMIN)[-1][2] == "🔒 پرونده #1 بسته شد و به کاربر اطلاع داده شد."
     )
@@ -529,8 +537,26 @@ async def test_cases_and_close(world):
     assert world.tg.to(TG_ADMIN)[-1][2].startswith("استفاده:")
 
 
+async def test_close_unanswered_on_purpose_tells_user_nothing(world):
+    await open_case_via_button(world)
+    sent = len(world.tg.to(TG_USER))
+    assert await route(admin_msg(42, "/close 1 بی‌جواب", None), world.tg_ctx)
+    assert len(world.tg.to(TG_USER)) == sent
+    assert "بی‌جواب بسته شد" in world.tg.to(TG_ADMIN)[-1][2]
+    case = await FeedbackCase.get_pymongo_collection().find_one({})
+    assert case["status"] == "resolved"
+    assert case["closed_unanswered"] is True
+
+
+def test_unanswered_flag_spellings():
+    for value in ("/close 2 بی‌جواب", "/close 2 بیجواب", "/close 2 !", "/close 2 بدون‌جواب"):
+        assert support._unanswered_flag(value)
+    assert not support._unanswered_flag("/close 2")
+
+
 async def test_close_as_reply_and_new_case_after_close(world):
     await open_case_via_button(world)
+    await route(admin_msg(41, "جواب", header_of(world.tg)[4]), world.tg_ctx)
     assert await route(admin_msg(42, "/close", header_of(world.tg)[4]), world.tg_ctx)
     await route(user_msg(5, "/support"), world.tg_ctx)
     await route(user_msg(6, "دوباره"), world.tg_ctx)
@@ -747,6 +773,7 @@ async def test_answer_errors_are_reported(world, monkeypatch):
 
 async def test_close_reports_when_user_cannot_be_told(world):
     await open_case_via_button(world)
+    await route(admin_msg(41, "جواب", header_of(world.tg)[4]), world.tg_ctx)
     world.tg.fail_text_to.add(str(TG_USER))
     await route(admin_msg(42, "/close #1", None), world.tg_ctx)
     assert "پیام بستن به کاربر نرسید" in world.tg.to(TG_ADMIN)[-1][2]
