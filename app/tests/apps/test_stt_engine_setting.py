@@ -105,9 +105,7 @@ class TestSettingsCallbacks:
         renderer = AsyncMock()
         with (
             patch.object(settings, "set_preferred_stt_engine", AsyncMock()) as save,
-            patch.object(
-                settings, "get_stt_engine", AsyncMock(return_value="economy")
-            ),
+            patch.object(settings, "get_stt_engine", AsyncMock(return_value="economy")),
         ):
             assert await handle_settings_callback(
                 "settings:stt:economy",
@@ -141,9 +139,7 @@ class TestSubmitProvider:
     async def test_economy_user_submits_shenava_and_records_it(self) -> None:
         meta: dict = {"platform_user_id": "9"}
         with (
-            patch.object(
-                settings, "get_stt_engine", AsyncMock(return_value="economy")
-            ),
+            patch.object(settings, "get_stt_engine", AsyncMock(return_value="economy")),
             patch.object(
                 media_flow.TranscribeClient,
                 "submit",
