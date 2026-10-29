@@ -253,7 +253,8 @@ class TestRequest:
 
 
 class TestConvertMenu:
-    """The convert menu offers subtitles, and Back keeps the result's buttons.
+    """
+    The convert menu offers subtitles, and Back keeps the result's buttons.
 
     Source: owner report 2026-10-29: after opening «تبدیل» and going back,
     the subtitle button of a video result was gone.
@@ -287,7 +288,9 @@ class TestConvertMenu:
                 AsyncMock(),
             ),
         ):
-            assert await handle_convert_callback(data, event, _ctx(renderer), "fa", "u1")
+            assert await handle_convert_callback(
+                data, event, _ctx(renderer), "fa", "u1"
+            )
         return self._callbacks(renderer)
 
     async def test_menu_of_a_video_lists_subtitles(self) -> None:
@@ -305,9 +308,17 @@ class TestConvertMenu:
         )
         assert "subtitle:menu" not in data
 
-    async def test_back_keeps_audio_and_subtitle_buttons_of_a_video(self) -> None:
+    async def test_back_keeps_the_subtitle_button_of_an_uploaded_video(self) -> None:
         data = await self._run(
             "convert:back", {}, _artifact("promptic", source_kind="mp4")
+        )
+        assert "subtitle:menu" in data
+
+    async def test_back_keeps_audio_and_subtitle_buttons_of_a_social_video(
+        self,
+    ) -> None:
+        data = await self._run(
+            "convert:back", {}, _artifact("promptic", source_kind="x_video")
         )
         assert "subtitle:menu" in data
         assert "audio:get" in data
