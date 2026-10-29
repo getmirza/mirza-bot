@@ -19,7 +19,11 @@ def _decode(data: bytes) -> str:
         return data.decode("utf-8-sig", errors="strict")
     except UnicodeDecodeError as exc:
         legacy = data.decode("cp1256", errors="replace")
-        if _ARABIC_SCRIPT.search(legacy) and not _CONTROL.search(legacy):
+        letters = [c for c in legacy if c.isalpha()]
+        arabic = sum(1 for c in letters if _ARABIC_SCRIPT.match(c))
+        # A real Windows-1256 Persian file is mostly Arabic-script letters;
+        # one stray byte in Latin text must not pass as one.
+        if letters and arabic / len(letters) >= 0.3 and not _CONTROL.search(legacy):
             return legacy
         msg = f"text document is not valid UTF-8: {exc}"
         raise DocumentParseError(msg) from exc
