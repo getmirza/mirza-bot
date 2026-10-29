@@ -194,6 +194,7 @@ async def _notify_progress(task: dict, now: float) -> None:
 
 async def _notify_timeout(task: dict) -> None:
     from apps.ai import delivery_ledger
+    from apps.ai.recovery import failed_apology_text
     from apps.bots.common import feedback_cases
     from apps.bots.common.renderer_registry import get_renderer
 
@@ -213,7 +214,7 @@ async def _notify_timeout(task: dict) -> None:
                 await renderer.edit_message(
                     chat_id,
                     message_id,
-                    text("messages.task_failed_apology", locale=locale),
+                    failed_apology_text({**meta, "task_uid": task_uid}),
                 )
             except Exception:
                 logger.exception("Poller: failed to send timeout for task %s", task_uid)

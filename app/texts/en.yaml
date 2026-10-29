@@ -282,8 +282,11 @@ messages:
   convert_prompt: "Convert to:"
   task_error: "I couldn't complete this request. Please try again shortly. If it keeps failing, send this message to support."
   task_timeout: "Processing took too long. Please try again."
-  task_failed_apology: "Sorry, something went wrong while processing this request. Our team has been notified, and we'll send the result here once it's fixed. No need to resend it."
-  task_delayed_apology: "Sorry, this request is taking longer than usual. We're looking into it and will send the result here. No need to resend it."
+  task_failed_apology: |-
+    Sorry, I couldn't complete this request; the problem was on our side, not yours.
+    To have it checked, forward this message: tap 💬 Support and send it, or forward it to @mahdikiani on Telegram.
+    Reference: {ref}
+  task_delayed_apology: "Sorry, this request is taking longer than usual. If you want it followed up, tap 💬 Support."
   team_menu: |
     🏢 Active workspace: <b>{name}</b>
 
