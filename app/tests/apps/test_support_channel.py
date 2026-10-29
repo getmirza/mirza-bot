@@ -34,10 +34,7 @@ BALE_ADMIN = 888
 TG_USER = 4242
 BALE_USER = 5151
 
-RECEIVED_1 = (
-    "پیامت با شمارهٔ 1 به تیم پشتیبانی رسید. "
-    "جواب رو همین‌جا می‌گیری."
-)
+RECEIVED_1 = "پیامت با شمارهٔ 1 به تیم پشتیبانی رسید. جواب رو همین‌جا می‌گیری."
 ANSWER_PREFIX = "پاسخ پشتیبانی میرزا — پرونده 1:"
 
 
@@ -549,7 +546,12 @@ async def test_close_unanswered_on_purpose_tells_user_nothing(world):
 
 
 def test_unanswered_flag_spellings():
-    for value in ("/close 2 بی‌جواب", "/close 2 بیجواب", "/close 2 !", "/close 2 بدون‌جواب"):
+    for value in (
+        "/close 2 بی‌جواب",
+        "/close 2 بیجواب",
+        "/close 2 !",
+        "/close 2 بدون‌جواب",
+    ):
         assert support._unanswered_flag(value)
     assert not support._unanswered_flag("/close 2")
 
@@ -825,7 +827,7 @@ async def test_reminder_names_the_case_under_its_message_once_a_day(world):
     header_id = header_of(world.tg)[4]
     now = await _age_case(13)
     assert await support.remind_waiting(now) == 1
-    kind, chat, body, reply_to, _ = world.tg.to(TG_ADMIN)[-1]
+    kind, _chat, body, reply_to, _ = world.tg.to(TG_ADMIN)[-1]
     assert (kind, str(reply_to)) == ("text", str(header_id))
     assert body.startswith("⏳ یادآوری پشتیبانی — پرونده #1")
     assert "13 ساعت است منتظر جواب توست" in body

@@ -150,17 +150,17 @@ async def test_get_updates_runs_inside_the_long_poll_scope() -> None:
 def test_messenger_server_errors_are_transient():
     from apps.bots.runtime import poller
 
-    class ApiHTTPException(Exception):
+    class MessengerHTTPError(Exception):
         pass
 
-    busy = ApiHTTPException(
+    busy = MessengerHTTPError(
         "A request to the Telegram API was unsuccessful. "
         "The server returned HTTP 502 Bad Gateway. Response body: ..."
     )
     assert poller._is_transient(busy)
-    limited = ApiHTTPException("too many")
+    limited = MessengerHTTPError("too many")
     limited.error_code = 429
     assert poller._is_transient(limited)
     assert not poller._is_transient(
-        ApiHTTPException("The server returned HTTP 401 Unauthorized.")
+        MessengerHTTPError("The server returned HTTP 401 Unauthorized.")
     )
