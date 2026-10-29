@@ -98,7 +98,7 @@ _HTTP_STATUS_RE = re.compile(r"\bHTTP (\d{3})\b")
 
 def _is_server_busy(exc: Exception) -> bool:
     """
-    A 5xx or 429 from the messenger's server: its problem, and it passes.
+    Tell whether the messenger's server answered 5xx or 429 (it passes).
 
     One Bale 502 on getUpdates (2026-10-29) reached GlitchTip as an error and
     paged the owner, though the next poll worked. A long run of them is still

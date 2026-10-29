@@ -826,7 +826,7 @@ async def test_reminder_names_the_case_under_its_message_once_a_day(world):
     now = await _age_case(13)
     assert await support.remind_waiting(now) == 1
     kind, chat, body, reply_to, _ = world.tg.to(TG_ADMIN)[-1]
-    assert (kind, reply_to) == ("text", header_id)
+    assert (kind, str(reply_to)) == ("text", str(header_id))
     assert body.startswith("⏳ یادآوری پشتیبانی — پرونده #1")
     assert "13 ساعت است منتظر جواب توست" in body
     assert "/close 1 بی‌جواب" in body and "/cases" in body

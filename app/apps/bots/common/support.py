@@ -1180,9 +1180,9 @@ async def _send_reminder(case: dict, now: float) -> bool:
             renderer = found[1]
             chat = _chat_id(forward["admin_chat_id"])
             ids = forward.get("admin_message_ids") or []
-            # Under the case's own message, so the context is one tap away.
+            # Under the case header (itself a reply to the user's message).
             with suppress(Exception):
-                if ids and await renderer.send_text(chat, body, reply_to=ids[0]):
+                if ids and await renderer.send_text(chat, body, reply_to=ids[-1]):
                     return True
             with suppress(Exception):
                 return bool(await renderer.send_text(chat, body))
