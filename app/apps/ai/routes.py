@@ -992,6 +992,27 @@ async def _deliver_result_inner(payload: TaskWebhookPayload, content_type: str) 
         locale=str(locale),
         user_prompt=user_prompt,
     )
+    if payload.ran_on_hedge:
+        await _send_hedge_notice(renderer, chat_id, meta, str(locale))
+
+
+async def _send_hedge_notice(
+    renderer: BotRenderer, chat_id: int | str, meta: dict, locale: str
+) -> None:
+    """
+    Tell the user the transcript came from the backup engine (owner, 2026-10-29).
+
+    A separate short message, so the stored transcript (used by every later
+    button) stays the text alone. Best effort: the result is already sent.
+    """
+    try:
+        await renderer.send_text(
+            chat_id,
+            text("messages.hedge_notice", locale=locale),
+            reply_to=_as_message_id(meta.get("reply_to_message_id")),
+        )
+    except Exception:
+        logger.warning("hedge notice not sent chat=%s", chat_id, exc_info=True)
 
 
 _INSUFFICIENT_QUOTA_DETAIL_RE = re.compile(r"insufficient_quota:([\d.]+):([\d.]+)")
