@@ -1513,16 +1513,23 @@ async def _notify_task_progress(payload: TaskWebhookPayload) -> None:
         match = _PAGE_PROGRESS_RE.match(payload.task_report or "")
         if phase in phase_keys:
             progress_text = text(phase_keys[phase], locale=locale)
+        elif match:
+            # Same line the 30-second heartbeat shows: pages, elapsed, left.
+            from apps.bots.common.progress_text import page_status_text
+
+            done, total = int(match.group(1)), int(match.group(2))
+            pending = await pending_tasks.get(payload.uid) or {}
+            submitted = float(pending.get("submitted_at") or time.time())
+            progress_text = page_status_text(
+                done, total, time.time() - submitted, locale
+            )
+            try:
+                await pending_tasks.set_page_progress(payload.uid, done, total)
+            except Exception:
+                logger.warning("could not store page progress for %s", payload.uid)
         else:
             progress_text = (
                 text(
-                    "messages.processing_progress",
-                    locale=locale,
-                    completed=match.group(1),
-                    total=match.group(2),
-                )
-                if match
-                else text(
                     "messages.processing_progress_percent",
                     locale=locale,
                     progress=payload.task_progress,

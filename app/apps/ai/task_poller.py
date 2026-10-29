@@ -167,13 +167,22 @@ async def _notify_progress(task: dict, now: float) -> None:
                     status_text = text(phase_keys[phase], locale=locale)
                 else:
                     from apps.bots.common.actions import processing_status_text
+                    from apps.bots.common.progress_text import page_status_text
 
-                    elapsed_minutes = max(
-                        1, round((now - task["submitted_at"]) / 60)
-                    )
-                    status_text = processing_status_text(
-                        meta.get("action_name"), locale=locale, minutes=elapsed_minutes
-                    )
+                    elapsed = now - task["submitted_at"]
+                    if task.get("pages_total"):
+                        status_text = page_status_text(
+                            int(task.get("pages_done") or 0),
+                            int(task["pages_total"]),
+                            elapsed,
+                            locale,
+                        )
+                    else:
+                        status_text = processing_status_text(
+                            meta.get("action_name"),
+                            locale=locale,
+                            elapsed_seconds=elapsed,
+                        )
 
                 await renderer.edit_message(
                     chat_id,
