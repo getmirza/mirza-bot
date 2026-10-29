@@ -96,7 +96,7 @@ def _who(item: dict[str, Any], facts: Facts) -> str:
 
 def _what(item: dict[str, Any]) -> str:
     kind = str(item.get("content_type") or "text")
-    hint = str(item.get("preview") or "")
+    hint = str(item.get("file_name") or item.get("preview") or "")
     if "." in hint and kind in _FILE_TYPES:
         return f"{kind} .{hint.rsplit('.', 1)[-1][:6].lower()}"
     return kind if kind != "text" else (hint[:30] or "متن")

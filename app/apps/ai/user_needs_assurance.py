@@ -498,6 +498,7 @@ def _append_outcome_bucket(
         "bot_name": row.bot_name,
         "platform": row.platform or "telegram",
         "content_type": row.content_type,
+        "file_name": row.file_name,
         "preview": _host_hint(content) or (row.file_name or row.content_type or ""),
         "created_at": row.created_at,
         "age_seconds": _age_seconds(row.created_at, now),
