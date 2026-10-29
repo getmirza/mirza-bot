@@ -128,6 +128,7 @@ def md_result_keyboard(
     media_url: str | None = None,
     docx_url: str | None = None,
     audio_button: bool = False,
+    subtitle_button: bool = False,
 ) -> InlineKeyboard:
     """Build action buttons for OCR/transcribe results."""
     rows = [
@@ -162,6 +163,10 @@ def md_result_keyboard(
         )
     if audio_button:
         rows.append([InlineButton(button("get_audio"), callback_data="audio:get")])
+    if subtitle_button:
+        rows.append([
+            InlineButton(button("get_subtitles"), callback_data="subtitle:menu")
+        ])
     rows.append([InlineButton(button("save_note"), callback_data="note:save")])
     if docx_url:
         rows.append([
