@@ -74,6 +74,15 @@ def test_admin_tests_are_not_user_feedback():
     assert "تست پشتیبانی" not in body
 
 
+def test_file_receipt_is_not_the_answer():
+    from apps.ai.user_needs_assurance import is_satisfying_reply
+
+    for receipt in ("درخواست دریافت شد؛ در حال دریافت فایل هستم.",
+                    "دارم فایلت رو دریافت می‌کنم.", "Request received; receiving the file."):  # fmt: skip
+        assert not is_satisfying_reply(content=receipt, content_type="text")
+    assert nr._duration(0) == "کمتر از ۱ ثانیه"
+
+
 def test_quiet_day():
     assert nr.compose(_facts([], active_users=0)).splitlines()[1] == "⚪️ درخواستی نبود"
 

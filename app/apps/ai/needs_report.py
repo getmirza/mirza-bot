@@ -60,6 +60,8 @@ def _duration(seconds: float | None) -> str:
     if seconds is None:
         return "-"
     seconds = int(seconds)
+    if seconds < 1:
+        return "کمتر از ۱ ثانیه"
     if seconds < 60:
         return f"{seconds} ثانیه"
     minutes = seconds // 60

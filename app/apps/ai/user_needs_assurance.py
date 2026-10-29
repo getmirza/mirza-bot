@@ -38,6 +38,9 @@ _FORWARD_CLAIM_TTL = 6 * 60 * 60
 # Apologies promise a result later, so they never count as meeting the need.
 _PROCESSING_PREFIXES = (
     "دارم",
+    # File receipt (older wording); it used to count as the answer itself.
+    "درخواست دریافت شد",
+    "Request received",
     "درخواستت توی صف",
     "هنوز نتونستم",
     "هنوز دارم",
