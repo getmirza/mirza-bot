@@ -23,7 +23,7 @@ from apps.bots.common.feedback import (
         "پیشنهاد دارم",
         "با پشتیبانی صحبت کنم",
         "ادمین کجاست",
-        "نظرم اینه که خوبه",
+        "ربات مشکل داره",
         "this is a bug",
         "The bot is not working",
     ],
@@ -34,7 +34,20 @@ def test_feedback_detected(msg: str) -> None:
 
 @pytest.mark.parametrize(
     "msg",
-    ["hi", "خلاصه کن", "/start", "debugging tips please", "", None, "باگ " * 600],
+    [
+        "hi",
+        "خلاصه کن",
+        "/start",
+        "debugging tips please",
+        "",
+        None,
+        "باگ " * 600,
+        # 2026-10-26: these opened support cases instead of being answered.
+        "ترجمه انگلیسی :نه مشکلی نداره بنظرم",
+        "به نظرم خوبه",
+        "ترجمه کن: این اشتباه رایجه",
+        "translate: the app is broken",
+    ],
 )
 def test_non_feedback_ignored(msg: str | None) -> None:
     assert not is_feedback_text(msg)

@@ -19,8 +19,8 @@ _FA_KEYWORDS = (
     "باگ",
     "ایراد",
     "خراب",
-    "نظرم",
-    "نظر من",
+    # Not «نظرم»/«نظر من»: «به نظرم ...» is everyday chat and translation
+    # input; it opened support case #1 on 2026-10-26 instead of a translation.
     "پیشنهاد",
     "پشتیبان",
     "ادمین",
@@ -54,10 +54,21 @@ def _normalize(text: str) -> str:
     return " ".join(text.translate(_ARABIC_TO_FA).replace("‌", "‌").split())
 
 
+# A message that asks for work is a request, whatever words its content has
+# («ترجمه انگلیسی: نه مشکلی نداره بنظرم»).
+_REQUEST_RE = re.compile(
+    r"^\s*(ترجمه|ترجمش|translate|خلاصه|بنویس|توضیح بده|تصحیح|ویرایش|درست کن|"
+    r"بازنویسی|معنی|summari[sz]e|rewrite|correct)",
+    re.IGNORECASE,
+)
+
+
 def is_feedback_text(text: str | None) -> bool:
     """True when the message reads like feedback, a bug report or a support call."""
     value = _normalize((text or "").strip())
     if not value or value.startswith("/") or len(value) > _MAX_FEEDBACK_LEN:
+        return False
+    if _REQUEST_RE.match(value) or re.search(r"(ترجمه|translate)\s*(به\s*)?\S*\s*[:：]", value, re.IGNORECASE):
         return False
     if _EN_RE.search(value):
         return True
