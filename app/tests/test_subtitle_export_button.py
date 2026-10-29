@@ -250,3 +250,95 @@ class TestRequest:
             await subtitle_export.request_subtitles("youtube", "t", "u", "fa")
 
         assert error.value.key == key
+
+
+class TestConvertMenu:
+    """
+    The convert menu offers subtitles, and Back keeps the result's buttons.
+
+    Source: owner report 2026-10-29: after opening «تبدیل» and going back,
+    the subtitle button of a video result was gone.
+    """
+
+    @staticmethod
+    def _callbacks(renderer: AsyncMock) -> list[str]:
+        keyboard = renderer.edit_message.await_args.kwargs["inline_keyboard"]
+        return [b.callback_data for row in keyboard.rows for b in row]
+
+    async def _run(self, data: str, metadata: dict, artifact: object | None):
+        from apps.bots.common.callbacks.convert import handle_convert_callback
+
+        renderer = AsyncMock()
+        event = _event(data)
+        with (
+            patch(
+                "apps.bots.common.callbacks.convert._result_metadata",
+                AsyncMock(return_value=metadata),
+            ),
+            patch(
+                "apps.bots.common.callbacks.convert._ensure_viewer_media_url",
+                AsyncMock(return_value=(None, None)),
+            ),
+            patch(
+                "apps.bots.common.context.get_artifact_by_platform_message",
+                AsyncMock(return_value=artifact),
+            ),
+            patch(
+                "apps.bots.common.context.patch_result_delivery_metadata",
+                AsyncMock(),
+            ),
+        ):
+            assert await handle_convert_callback(
+                data, event, _ctx(renderer), "fa", "u1"
+            )
+        return self._callbacks(renderer)
+
+    async def test_menu_of_a_video_lists_subtitles(self) -> None:
+        data = await self._run(
+            "convert:menu:promptic",
+            {"content_type": "promptic", "source_kind": "mp4"},
+            None,
+        )
+        assert "subtitle:menu" in data
+        assert data[-1] == "convert:back"
+
+    async def test_menu_of_an_audio_file_does_not(self) -> None:
+        data = await self._run(
+            "convert:menu:voice", {"content_type": "voice", "source_kind": "ogg"}, None
+        )
+        assert "subtitle:menu" not in data
+
+    async def test_back_keeps_the_subtitle_button_of_an_uploaded_video(self) -> None:
+        data = await self._run(
+            "convert:back", {}, _artifact("promptic", source_kind="mp4")
+        )
+        assert "subtitle:menu" in data
+
+    async def test_back_keeps_audio_and_subtitle_buttons_of_a_social_video(
+        self,
+    ) -> None:
+        data = await self._run(
+            "convert:back", {}, _artifact("promptic", source_kind="x_video")
+        )
+        assert "subtitle:menu" in data
+        assert "audio:get" in data
+
+    async def test_back_on_a_document_adds_neither(self) -> None:
+        data = await self._run(
+            "convert:back", {}, _artifact("document", source_kind="pdf")
+        )
+        assert "subtitle:menu" not in data
+        assert "audio:get" not in data
+
+
+def test_delivery_metadata_carries_the_source_kind() -> None:
+    from apps.bots.common.context import _delivery_meta_from_artifact
+
+    artifact = SimpleNamespace(
+        source_type="promptic",
+        media_url=None,
+        meta_data={"source_kind": "youtube"},
+        original_name=None,
+        base_name=None,
+    )
+    assert _delivery_meta_from_artifact(artifact)["source_kind"] == "youtube"

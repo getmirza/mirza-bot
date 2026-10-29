@@ -9,6 +9,7 @@ import httpx
 
 from apps.bots.common import context
 from apps.bots.common import keyboards as kb
+from apps.bots.common.audio_export import wants_audio_button
 from apps.bots.common.callbacks.content import (
     get_content,
     looks_like_decoded_binary,
@@ -21,6 +22,7 @@ from apps.bots.common.markdown_images import (
     prepare_user_markdown,
     publish_media_images,
 )
+from apps.bots.common.subtitle_export import wants_subtitle_button
 from server.config import Settings
 from utils.clients.media import MediaClient
 from utils.clients.toolkit import MediaContentUnavailableError, ToolkitRequestError
@@ -302,6 +304,10 @@ async def handle_convert_callback(  # ruff: ignore[complex-structure]
                 content_type=content_type or metadata.get("content_type") or "document",
                 media_url=media_url,
                 current_format=current_format,
+                subtitle_button=wants_subtitle_button(
+                    metadata.get("content_type") or content_type,
+                    metadata.get("source_kind"),
+                ),
             ),
         )
         return True
@@ -312,6 +318,7 @@ async def handle_convert_callback(  # ruff: ignore[complex-structure]
         content_type = metadata.get("content_type") or content_type
         media_url = metadata.get("media_url")
         docx_url = metadata.get("docx_url")
+        source_kind = metadata.get("source_kind")
         try:
             artifact = await context.get_artifact_by_platform_message(
                 event.platform,
@@ -322,16 +329,25 @@ async def handle_convert_callback(  # ruff: ignore[complex-structure]
             )
             if artifact:
                 content_type = artifact.source_type or content_type
+                source_kind = source_kind or (artifact.meta_data or {}).get(
+                    "source_kind"
+                )
                 media_url = media_url or artifact.media_url
                 docx_url = docx_url or (artifact.meta_data or {}).get("docx_url")
         except Exception:
             logger.debug("Could not restore result metadata for %s", event.message_id)
+        # Same buttons as the delivered result: Back must not drop the audio
+        # or subtitle button of a video.
         await ctx.renderer.edit_message(
             event.chat_id,
             event.message_id,
             text=None,
             inline_keyboard=kb.md_result_keyboard(
-                content_type, media_url=media_url, docx_url=docx_url
+                content_type,
+                media_url=media_url,
+                docx_url=docx_url,
+                audio_button=wants_audio_button(content_type, source_kind),
+                subtitle_button=wants_subtitle_button(content_type, source_kind),
             ),
         )
         return True

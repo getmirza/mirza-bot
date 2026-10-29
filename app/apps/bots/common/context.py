@@ -236,6 +236,11 @@ def _delivery_meta_from_artifact(artifact: models.Artifact) -> dict[str, str | N
         # re-deriving one from the first words of the content.
         "file_name_hint": artifact.original_name or artifact.base_name,
         "artifact_id": toolkit_id if isinstance(toolkit_id, str) else None,
+        # Where the result came from (youtube, mp4, ...); decides the audio and
+        # subtitle buttons when the result keyboard is rebuilt.
+        "source_kind": meta.get("source_kind")
+        if isinstance(meta.get("source_kind"), str)
+        else None,
     }
 
 
