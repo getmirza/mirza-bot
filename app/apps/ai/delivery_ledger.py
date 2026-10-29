@@ -175,6 +175,20 @@ async def note_receipt(message_id: object) -> None:
         await receipt(*active, message_id)
 
 
+async def mark_replaced(task_uid: str, new_uid: str) -> None:
+    """Hand delivery to the task that replaced a lost one (never resent)."""
+    await collection().update_one(
+        {"task_uid": task_uid},
+        {
+            "$set": {
+                "delivery_state": "chained",
+                "processing_state": "replaced",
+                "replaced_by": new_uid,
+            }
+        },
+    )
+
+
 async def note_failed(task_uid: str, reason: str) -> None:
     """
     Record that the task failed, whatever happens to the error notice.

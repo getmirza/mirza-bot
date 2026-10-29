@@ -251,10 +251,18 @@ async def _deliver_rich(
     include_actions: bool,
     processing_message_id: int | str | None,
     artifact_id: str | None,
+    audio_button: bool = False,
+    subtitle_button: bool = False,
 ) -> DeliveryOutcome | None:
     """Send ``result`` as a rich message; None means "use the normal path"."""
     keyboard = _result_keyboard(
-        kb.md_result_keyboard(content_type) if include_actions else None,
+        kb.md_result_keyboard(
+            content_type,
+            audio_button=audio_button,
+            subtitle_button=subtitle_button,
+        )
+        if include_actions
+        else None,
         False,
         "fa",
     )
@@ -336,6 +344,8 @@ async def _deliver_rich_if_eligible(
     processing_message_id: int | str | None,
     artifact_id: str | None,
     free_fallback: bool,
+    audio_button: bool = False,
+    subtitle_button: bool = False,
 ) -> DeliveryOutcome | None:
     """Try rich delivery only when this renderer and result support it."""
     if not rich_eligible(renderer, result, free_fallback=free_fallback):
@@ -352,6 +362,8 @@ async def _deliver_rich_if_eligible(
         include_actions=include_actions,
         processing_message_id=processing_message_id,
         artifact_id=artifact_id,
+        audio_button=audio_button,
+        subtitle_button=subtitle_button,
     )
 
 
@@ -385,6 +397,7 @@ async def _deliver_chat_chunks(
     audio_button: bool,
     free_fallback: bool = False,
     chunks: list[str] | None = None,
+    subtitle_button: bool = False,
 ) -> DeliveryOutcome:
     """
     Keep every Telegram result readable in chat, including rich fallback.
@@ -399,7 +412,11 @@ async def _deliver_chat_chunks(
     confirmed = await confirmed_parts(len(chunks))
     ids: list[int | str] = []
     keyboard = _result_keyboard(
-        kb.md_result_keyboard(content_type, audio_button=audio_button)
+        kb.md_result_keyboard(
+            content_type,
+            audio_button=audio_button,
+            subtitle_button=subtitle_button,
+        )
         if include_actions
         else None,
         free_fallback,
@@ -513,6 +530,8 @@ async def deliver_result(
         processing_message_id=processing_message_id,
         artifact_id=artifact_id,
         free_fallback=free_fallback,
+        audio_button=audio_button,
+        subtitle_button=subtitle_button,
     )
     if rich_outcome is not None:
         return rich_outcome
@@ -567,6 +586,8 @@ async def deliver_result(
             artifact_id=artifact_id,
             fallback_to_markdown=True,
             free_fallback=free_fallback,
+            audio_button=audio_button,
+            subtitle_button=subtitle_button,
         )
         outcome.base_name = outcome.base_name or generated_name
         return outcome
@@ -738,6 +759,8 @@ async def deliver_docx_first_result(
     docx_url: str | None = None,
     artifact_id: str | None = None,
     fallback_to_markdown: bool = True,
+    audio_button: bool = False,
+    subtitle_button: bool = False,
     free_fallback: bool = False,
 ) -> DeliveryOutcome:
     """
@@ -803,6 +826,8 @@ async def deliver_docx_first_result(
                 artifact_id=artifact_id,
                 force_docx=not fallback_to_markdown,
                 free_fallback=free_fallback,
+                audio_button=audio_button,
+                subtitle_button=subtitle_button,
             )
 
     base_name = _result_name(content_type, user_id, file_name_hint, content=result)
@@ -816,7 +841,13 @@ async def deliver_docx_first_result(
     # problem -- reuse it here instead of a second, buggy implementation.
     file_name = _named_file(base_name, ".docx")
     keyboard = _result_keyboard(
-        kb.md_result_keyboard(content_type) if include_actions else None,
+        kb.md_result_keyboard(
+            content_type,
+            audio_button=audio_button,
+            subtitle_button=subtitle_button,
+        )
+        if include_actions
+        else None,
         free_fallback,
         locale,
     )
