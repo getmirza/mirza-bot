@@ -47,6 +47,23 @@ async def failed_tasks(user_id: str, since: datetime) -> list[tuple[str, dict]]:
     return sorted(found, key=lambda item: str(item[1].get("created_at")))
 
 
+async def connect_datasources() -> None:
+    """
+    Open Mongo (Beanie models) and Redis the way the server does.
+
+    A replay registers the new task with the bot (pending task, delivery
+    ledger). Without this, the script crashed after the toolkit task was
+    created, the bot never trusted it, and its result was rejected
+    (GlitchTip #183, 2026-10-30).
+    """
+    from fastapi_mongo_base.core import db
+
+    from server import server  # imports every model so Beanie finds them
+
+    await db.init_mongo_db(server._settings)
+    db.init_redis(server._settings)
+
+
 async def main() -> None:
     """Parse arguments, then list or replay the selected tasks."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -57,6 +74,8 @@ async def main() -> None:
     parser.add_argument("--yes", action="store_true", help="actually replay")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+    if args.yes:
+        await connect_datasources()
 
     targets: list[tuple[str | None, str, str]] = [
         (None, uid, "requested") for uid in args.uids
