@@ -196,6 +196,8 @@ class UssoAccountsClient:
         create_workspace_by_admin(), skipping company-registry verification.
         Sends ``join_as_creator=false`` so the service account is not added
         as a member — follow up with add_workspace_member for the owner.
+        That second call needs ``manage:sso/usso/member`` on the same key;
+        without it USSO answers 403 and the workspace is left with no members.
         """
         resp = await self._client.post(
             "/api/sso/v1/workspaces",
@@ -203,6 +205,11 @@ class UssoAccountsClient:
         )
         resp.raise_for_status()
         return resp.json()
+
+    async def delete_workspace(self, workspace_id: str) -> None:
+        """Delete a workspace (used to undo a half-made team workspace)."""
+        resp = await self._client.delete(f"/api/sso/v1/workspaces/{workspace_id}")
+        resp.raise_for_status()
 
     async def get_personal_workspace(
         self, *, user_id: str, tenant_id: str | None = None
