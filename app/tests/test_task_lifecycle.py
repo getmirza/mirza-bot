@@ -399,6 +399,23 @@ async def test_metrics_endpoint_serves_exposition() -> None:
     assert "x-trace-id" in resp.headers
 
 
+def test_idle_gauge_counts_from_last_progress_not_submission() -> None:
+    """A long document that keeps reporting pages is old but not idle."""
+    now = time.time()
+    tasks = [
+        # 25 minutes old, last page reported 30 s ago: moving.
+        {"task_type": "ocr", "submitted_at": now - 1500, "last_real_progress_at": now - 30},
+        # 5 minutes old, never reported: idle since submission.
+        {"task_type": "ocr", "submitted_at": now - 300},
+    ]
+    L.observe_pending(tasks, now)
+    assert 1499 < L.OLDEST_PENDING.value(task_type="ocr") < 1501
+    assert 299 < L.LONGEST_IDLE.value(task_type="ocr") < 301
+
+    L.observe_pending([], now)
+    assert L.LONGEST_IDLE.value(task_type="ocr") == 0
+
+
 @pytest.mark.asyncio
 async def test_pending_gauges_reset_when_poller_sees_no_tasks() -> None:
     """An empty poll must zero the gauges, not leave the last non-zero snapshot forever."""

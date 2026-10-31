@@ -109,6 +109,16 @@ OLDEST_PENDING = REGISTRY.register(
         {"task_type": TASK_TYPES},
     )
 )
+# A long document is old but still moving; a stuck task stops reporting
+# progress. Alerts use this, so a 117-page OCR (25 min, a page report every
+# few seconds) is not called stuck.
+LONGEST_IDLE = REGISTRY.register(
+    Gauge(
+        "mirza_bot_longest_idle_pending_task_seconds",
+        "Longest time a pending task has gone without a progress report.",
+        {"task_type": TASK_TYPES},
+    )
+)
 
 
 def utc_iso(epoch: float) -> str:
@@ -436,10 +446,15 @@ async def record_timeout(task: dict) -> None:
 def observe_pending(tasks: list[dict], now: float) -> None:
     """Refresh the pending gauges from one poller snapshot."""
     for task_type in TASK_TYPES:
-        ages = [
-            now - t.get("submitted_at", now)
-            for t in tasks
-            if t.get("task_type") == task_type
-        ]
+        of_type = [t for t in tasks if t.get("task_type") == task_type]
+        ages = [now - t.get("submitted_at", now) for t in of_type]
+        idle = [now - _last_activity(t, now) for t in of_type]
         PENDING.set(len(ages), task_type=task_type)
         OLDEST_PENDING.set(max(ages, default=0), task_type=task_type)
+        LONGEST_IDLE.set(max(idle, default=0), task_type=task_type)
+
+
+def _last_activity(task: dict, now: float) -> float:
+    """When a pending task last moved: its latest progress report, else its submission."""
+    submitted = float(task.get("submitted_at") or now)
+    return max(submitted, float(task.get("last_real_progress_at") or 0))
