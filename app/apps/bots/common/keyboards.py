@@ -201,19 +201,21 @@ def public_media_link(url: str | None) -> str | None:
     The toolkit hands back Media links on the internal address
     (http://media:8000/...). Telegram rejects those in a button with
     BUTTON_URL_INVALID and the whole result message is lost (a 21-page
-    OCR result on 2026-10-31), so they are rebuilt on the public Media URL.
+    OCR result on 2026-10-31), so they are moved to the public site. The
+    bot's own MEDIA_BASE_URL is internal too, so the public origin comes
+    from VIEWER_BASE_URL (https://getmirza.ir/view -> https://getmirza.ir).
     """
     if not url:
         return None
     parts = urlsplit(url)
     if parts.scheme == "https" and "." in (parts.hostname or ""):
         return url
-    if "/f/" not in parts.path:
+    if "/f/" not in parts.path or not parts.path.split("/f/", 1)[1]:
         return None
-    file_id = parts.path.split("/f/", 1)[1].split("/", 1)[0]
-    if not file_id:
+    site = urlsplit(Settings.viewer_base_url)
+    if site.scheme != "https" or "." not in (site.hostname or ""):
         return None
-    return f"{Settings.media_base_url.rstrip('/')}/f/{file_id}"
+    return f"https://{site.netloc}{parts.path}"
 
 
 def notes_list_keyboard(
