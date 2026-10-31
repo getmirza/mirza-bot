@@ -53,6 +53,23 @@ MACHINE_NAMES = [
     "transcript",
     "webpage",
     "youtube_dQw4w9WgXcQ",
+    # The Qalam app's cases (mirza-flow FileNames.kt).
+    "2026-10-31 15.10.m4a",
+    "voice_2026-10-31.oga",
+    "file_23.oga",
+    "AUD-20261031-WA0004.opus",
+    "PTT-20261031-WA0012.opus",
+    "WhatsApp Audio 2026-10-31 at 15.10.22.mpeg",
+    "New Recording 3.m4a",
+    "REC20261031151022.mp3",
+    "PXL_20261031_120000.mp4",
+    "IMG_4471.jpg",
+    "Screenshot_20261031-151022.png",
+    "document.pdf",
+    "a3f9b2c4d5e6f708.wav",
+    "ضبط 2026-10-31 15.10.ogg",
+    "ویس ۱۲.ogg",
+    "x.m4a",
 ]
 
 REAL_NAMES = [
@@ -71,6 +88,12 @@ REAL_NAMES = [
     "پاک‌نویس جلسه",
     "Voice of America interview.mp3",
     "ضبط جلسه هیئت مدیره",
+    # The Qalam app's cases (mirza-flow FileNames.kt).
+    "کلاس آمار - جلسه ۳.ogg",
+    "Team sync notes.m4a",
+    "ویس جلسهٔ هیئت مدیره.ogg",
+    "Interview with Sara 2026.mp3",
+    "درگاه. آخرین نسخه.pdf",
 ]
 
 
