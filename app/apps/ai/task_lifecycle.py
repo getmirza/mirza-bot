@@ -455,6 +455,6 @@ def observe_pending(tasks: list[dict], now: float) -> None:
 
 
 def _last_activity(task: dict, now: float) -> float:
-    """When a pending task last moved: its latest progress report, else its submission."""
+    """When a task last moved: its latest progress report, else its submission."""
     submitted = float(task.get("submitted_at") or now)
     return max(submitted, float(task.get("last_real_progress_at") or 0))

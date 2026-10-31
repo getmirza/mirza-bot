@@ -404,7 +404,11 @@ def test_idle_gauge_counts_from_last_progress_not_submission() -> None:
     now = time.time()
     tasks = [
         # 25 minutes old, last page reported 30 s ago: moving.
-        {"task_type": "ocr", "submitted_at": now - 1500, "last_real_progress_at": now - 30},
+        {
+            "task_type": "ocr",
+            "submitted_at": now - 1500,
+            "last_real_progress_at": now - 30,
+        },
         # 5 minutes old, never reported: idle since submission.
         {"task_type": "ocr", "submitted_at": now - 300},
     ]
