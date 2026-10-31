@@ -6,8 +6,8 @@ import logging
 import re
 
 from apps.ai.clients import PrompticClient
-from apps.bots.common.media_flow import webhook_url_for
 from apps.bots.common.meaningful_name import is_meaningful_name
+from apps.bots.common.media_flow import webhook_url_for
 
 logger = logging.getLogger(__name__)
 

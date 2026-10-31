@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Iterator
 from html import escape
 
 from apps.bots.common import keyboards as kb
@@ -86,7 +87,7 @@ def resolve_result_base_name(
     return fallback
 
 
-def _title_candidates(content: str):
+def _title_candidates(content: str) -> Iterator[str]:
     """Yield the document title, then every non-empty line, in order."""
     if not content:
         return
