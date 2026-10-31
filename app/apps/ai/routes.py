@@ -1252,9 +1252,12 @@ async def _show_local_stt_refusal(
     meta: dict,
     raw_error: str,
 ) -> bool:
-    """Explain a file the local speech model refused; True when it was one."""
-    from apps.ai import pending_tasks
+    """
+    Explain a file the local speech model refused; True when it was one.
 
+    The codes: another language without credit for the standard model, or
+    almost no words for the audio length.
+    """
     key = _LOCAL_STT_REFUSALS.get(raw_error.strip())
     if not key:
         return False
@@ -1268,7 +1271,6 @@ async def _show_local_stt_refusal(
         insufficient=False,
         notify_admin=False,
     )
-    await pending_tasks.remove(payload.uid)
     return True
 
 
@@ -1359,9 +1361,11 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
         )
 
     renderer = get_renderer(str(bot_name)) if bot_name else None
+    # A file the local speech model refused on purpose (ai-toolkit 0.1.114):
+    # nothing was billed and a retry gives the same answer.
     if await _handle_auxiliary_task_error(
         payload, meta, renderer, raw_error=raw_error, insufficient=insufficient
-    ):
+    ) or await _show_local_stt_refusal(renderer, payload, meta, raw_error):
         await pending_tasks.remove(payload.uid)
         return
 
@@ -1384,12 +1388,6 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
             notify_admin=False,
         )
         await pending_tasks.remove(payload.uid)
-        return
-
-    # The local speech model refused the file on purpose (ai-toolkit 0.1.114):
-    # another language without credit for the standard model, or almost no
-    # words for the audio. Nothing was billed and a retry gives the same.
-    if await _show_local_stt_refusal(renderer, payload, meta, raw_error):
         return
 
     # Neither provider funding nor Reader access denial is fixed by charging
