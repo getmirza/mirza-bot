@@ -69,3 +69,39 @@ async def test_notice_replies_to_the_users_message_and_never_raises():
 
     broken = SimpleNamespace(send_text=AsyncMock(side_effect=RuntimeError))
     await routes._send_notice(broken, 42, {}, "note")  # no exception
+
+
+# --- poll path: the webhook was lost and the poller delivers (review, 2026-11-01) ---
+
+
+async def _polled(handler, data: dict) -> TaskWebhookPayload:
+    from apps.ai import task_poller
+
+    deliver = AsyncMock()
+    task = {"task_uid": "t-poll", "meta_data": {"chat_id": 1, "bot_name": "b"}}
+    with (
+        patch("apps.ai.routes._deliver_result", deliver),
+        patch("apps.ai.pending_tasks.remove", AsyncMock()),
+    ):
+        await getattr(task_poller, handler)(task, data, "Transcribe", "audio")
+    return deliver.await_args.args[0]
+
+
+@pytest.mark.parametrize("code", ["unsupported_language", "no_clear_speech"])
+async def test_polled_refusal_keeps_its_code(code):
+    payload = await _polled("_handle_poll_error", {"error": "something", "task_report": code})
+    assert payload.task_report == code
+
+
+async def test_polled_other_error_is_unchanged():
+    payload = await _polled("_handle_poll_error", {"error": "boom", "task_report": "other"})
+    assert payload.task_report == "boom"
+
+
+async def test_polled_result_carries_the_economy_language():
+    payload = await _polled(
+        "_handle_poll_completed",
+        {"result": "text", "meta_data": {"economy_language": "ar", "chat_id": 999}},
+    )
+    assert payload.meta_data["economy_language"] == "ar"
+    assert payload.meta_data["chat_id"] == 1  # routing stays the bot's own
