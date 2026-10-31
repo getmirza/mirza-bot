@@ -996,8 +996,19 @@ async def _deliver_result_inner(payload: TaskWebhookPayload, content_type: str) 
         locale=str(locale),
         user_prompt=user_prompt,
     )
+    await _send_result_notes(renderer, chat_id, payload, meta, str(locale))
+
+
+async def _send_result_notes(
+    renderer: BotRenderer,
+    chat_id: int | str,
+    payload: TaskWebhookPayload,
+    meta: dict,
+    locale: str,
+) -> None:
+    """After a transcript: say if the backup or the standard model wrote it."""
     if payload.ran_on_hedge:
-        await _send_hedge_notice(renderer, chat_id, meta, str(locale))
+        await _send_hedge_notice(renderer, chat_id, meta, locale)
     elif language := (payload.meta_data or {}).get("economy_language"):
         await _send_notice(
             renderer,
@@ -1005,8 +1016,8 @@ async def _deliver_result_inner(payload: TaskWebhookPayload, content_type: str) 
             meta,
             text(
                 "messages.economy_other_language_notice",
-                locale=str(locale),
-                language=language_name(str(language), str(locale)),
+                locale=locale,
+                language=language_name(str(language), locale),
             ),
         )
 
@@ -1235,6 +1246,32 @@ _LOCAL_STT_REFUSALS = {
 }
 
 
+async def _show_local_stt_refusal(
+    renderer: BotRenderer | None,
+    payload: TaskWebhookPayload,
+    meta: dict,
+    raw_error: str,
+) -> bool:
+    """Explain a file the local speech model refused; True when it was one."""
+    from apps.ai import pending_tasks
+
+    key = _LOCAL_STT_REFUSALS.get(raw_error.strip())
+    if not key:
+        return False
+    await _show_task_error(
+        renderer,
+        payload=payload,
+        meta=meta,
+        error_text=text(key, locale=str(meta.get("locale") or "fa")),
+        raw_error=raw_error,
+        upstream_credit=False,
+        insufficient=False,
+        notify_admin=False,
+    )
+    await pending_tasks.remove(payload.uid)
+    return True
+
+
 def _task_failure_reason(
     *, upstream_credit: bool, insufficient: bool, reader_access_denied: bool
 ) -> str:
@@ -1352,19 +1389,7 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
     # The local speech model refused the file on purpose (ai-toolkit 0.1.114):
     # another language without credit for the standard model, or almost no
     # words for the audio. Nothing was billed and a retry gives the same.
-    refusal_key = _LOCAL_STT_REFUSALS.get(raw_error.strip())
-    if refusal_key:
-        await _show_task_error(
-            renderer,
-            payload=payload,
-            meta=meta,
-            error_text=text(refusal_key, locale=str(meta.get("locale") or "fa")),
-            raw_error=raw_error,
-            upstream_credit=False,
-            insufficient=False,
-            notify_admin=False,
-        )
-        await pending_tasks.remove(payload.uid)
+    if await _show_local_stt_refusal(renderer, payload, meta, raw_error):
         return
 
     # Neither provider funding nor Reader access denial is fixed by charging
