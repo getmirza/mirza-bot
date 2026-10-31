@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from apps.bots.common.models import SavedNote
 from apps.bots.common.notes import PAGE_SIZE as NOTES_PAGE_SIZE
@@ -186,11 +186,34 @@ def md_result_keyboard(
             InlineButton(button("get_subtitles"), callback_data="subtitle:menu")
         ])
     rows.append([InlineButton(button("save_note"), callback_data="note:save")])
-    if docx_url:
+    public_docx_url = public_media_link(docx_url)
+    if public_docx_url:
         rows.append([
-            InlineButton("📄 Word (DOCX)", url=docx_url),
+            InlineButton("📄 Word (DOCX)", url=public_docx_url),
         ])
     return InlineKeyboard(rows=rows)
+
+
+def public_media_link(url: str | None) -> str | None:
+    """
+    Return a link Telegram accepts in a button, or None.
+
+    The toolkit hands back Media links on the internal address
+    (http://media:8000/...). Telegram rejects those in a button with
+    BUTTON_URL_INVALID and the whole result message is lost (a 21-page
+    OCR result on 2026-10-31), so they are rebuilt on the public Media URL.
+    """
+    if not url:
+        return None
+    parts = urlsplit(url)
+    if parts.scheme == "https" and "." in (parts.hostname or ""):
+        return url
+    if "/f/" not in parts.path:
+        return None
+    file_id = parts.path.split("/f/", 1)[1].split("/", 1)[0]
+    if not file_id:
+        return None
+    return f"{Settings.media_base_url.rstrip('/')}/f/{file_id}"
 
 
 def notes_list_keyboard(
