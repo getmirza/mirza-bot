@@ -269,7 +269,9 @@ _TOOLKIT_NOTE_KEYS = ("economy_language", "served_by", "hedged")
 def _with_toolkit_notes(task_meta: dict, data: dict) -> dict:
     """Return the bot's meta plus the toolkit's result-note markers."""
     toolkit_meta = data.get("meta_data") or {}
-    notes = {key: toolkit_meta[key] for key in _TOOLKIT_NOTE_KEYS if key in toolkit_meta}
+    notes = {
+        key: toolkit_meta[key] for key in _TOOLKIT_NOTE_KEYS if key in toolkit_meta
+    }
     return {**task_meta, **notes} if notes else task_meta
 
 
