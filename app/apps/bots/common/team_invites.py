@@ -62,15 +62,24 @@ def parse_start_payload(text_value: str) -> str | None:
 
 async def create_team_workspace(*, name: str, owner_usso_uid: str) -> dict:
     """
-    Create a shared workspace (admin-scoped, no KYC) and add the creator as CEO.
+    Create a shared workspace (admin-scoped, no KYC) owned by the creator.
 
-    The two USSO calls are not atomic. If adding the owner fails, the new
-    workspace has no members and nobody can ever use it, so delete it before
-    re-raising. Otherwise every retry by the user leaves one more empty team.
+    USSO attaches the owner as CEO inside the create call, so a team never
+    exists without its owner. Only a USSO without owner support (it ignores
+    ``owner_id``) needs the old second call; that path deletes the workspace
+    if the owner cannot be added, so retries never pile up empty teams.
     """
     async with usso_accounts_client() as client:
-        workspace = await client.create_team_workspace(name)
+        workspace = await client.create_team_workspace(name, owner_id=owner_usso_uid)
         workspace_id = workspace["uid"]
+        if workspace.get("owner_id") == owner_usso_uid:
+            return workspace
+        logger.warning(
+            "USSO did not attach owner on create; adding separately "
+            "workspace_id=%s owner=%s",
+            workspace_id,
+            owner_usso_uid,
+        )
         try:
             await client.add_workspace_member(
                 workspace_id, owner_usso_uid, role="CEO"
