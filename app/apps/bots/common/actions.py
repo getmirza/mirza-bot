@@ -6,6 +6,7 @@ import logging
 import re
 
 from apps.ai.clients import PrompticClient
+from apps.bots.common.meaningful_name import is_meaningful_name
 from apps.bots.common.media_flow import webhook_url_for
 
 logger = logging.getLogger(__name__)
@@ -72,7 +73,8 @@ def action_file_name_hint(
     action_name: str, source_name: str | None, locale: str
 ) -> str | None:
     """Prefix an action result with its localized, meaningful operation name."""
-    if not source_name:
+    if not source_name or not is_meaningful_name(source_name):
+        # "جزوه-1_29557804516" is no title: let delivery name it from content.
         return None
     language = "fa" if locale.lower().startswith("fa") else "en"
     prefixes = _ACTION_FILE_PREFIXES[language]

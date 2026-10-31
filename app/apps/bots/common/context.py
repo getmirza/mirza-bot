@@ -20,6 +20,7 @@ from apps.ai.clients import (
 from apps.bots.common import models
 from apps.bots.common.events import MessageEvent, MessageRole
 from apps.bots.common.handler_context import EventRenderer
+from apps.bots.common.meaningful_name import is_meaningful_name
 from apps.bots.common.renderer_registry import BotRenderer
 from server.config import Settings
 from utils.tracing import get_trace_id, new_trace_id
@@ -231,10 +232,12 @@ def _delivery_meta_from_artifact(artifact: models.Artifact) -> dict[str, str | N
         "current_format": meta.get("current_format")
         if isinstance(meta.get("current_format"), str)
         else None,
-        # base_name carries the topical title generated for hint-less
-        # results, so Convert keeps the delivered name instead of
-        # re-deriving one from the first words of the content.
-        "file_name_hint": artifact.original_name or artifact.base_name,
+        # base_name carries the topical title generated for results without
+        # a real name, so Convert keeps the delivered name instead of
+        # re-deriving one, and never falls back to "1_29557804516.mp3".
+        "file_name_hint": artifact.original_name
+        if is_meaningful_name(artifact.original_name)
+        else artifact.base_name or artifact.original_name,
         "artifact_id": toolkit_id if isinstance(toolkit_id, str) else None,
         # Where the result came from (youtube, mp4, ...); decides the audio and
         # subtitle buttons when the result keyboard is rebuilt.

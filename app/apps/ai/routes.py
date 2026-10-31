@@ -489,7 +489,7 @@ async def _store_completed_delivery(
     base_name = delivery.base_name or _result_name(
         content_type, str(user_id), file_name_hint, content=result
     )
-    if file_name_hint and "." in base_name:
+    if file_name_hint and base_name == file_name_hint and "." in base_name:
         # Strip only a real trailing extension (pdf/md/...), never a '.'
         # inside a Persian title like "درگاه. آخرین نسخه".
         from apps.bots.common.delivery import _strip_real_extension
@@ -731,7 +731,11 @@ def _apply_provider_file_name(
     meta: dict, payload: TaskWebhookPayload, content_type: str
 ) -> None:
     """Attach a stable visible filename from provider metadata."""
-    if meta.get("file_name_hint"):
+    from apps.bots.common.meaningful_name import is_meaningful_name
+
+    # A real name the user gave wins; a machine-made one gives way to the
+    # provider's title.
+    if is_meaningful_name(meta.get("file_name_hint")):
         return
     provider_meta = payload.provider_meta or {}
     title = str(provider_meta.get("title") or "").strip()

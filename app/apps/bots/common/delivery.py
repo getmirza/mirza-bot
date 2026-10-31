@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Iterator
 from html import escape
 
 from apps.bots.common import keyboards as kb
 from apps.bots.common.delivery_types import DeliveryOutcome
+from apps.bots.common.meaningful_name import is_meaningful_name
 from apps.bots.common.renderer_registry import BotRenderer
 from apps.bots.common.text_limits import SAFE_SPLIT_LIMIT, split_for_limit, utf16_len
 from server.config import Settings
@@ -74,12 +76,27 @@ def resolve_result_base_name(
     the result to ``_named_file``/``_markdown_file_name`` for the
     extension.
     """
-    if hint:
-        return hint
-    title = extract_document_title(content) if content else None
-    if title:
-        return _truncate_words(title, _MAX_AUTO_TITLE_WORDS)
+    if is_meaningful_name(hint):
+        return str(hint)
+    # A machine-made hint ("1_29557804516.mp3", "voice.ogg") is never shown;
+    # skip opening lines that are only a number or a date as well.
+    for candidate in _title_candidates(content):
+        title = _truncate_words(candidate, _MAX_AUTO_TITLE_WORDS)
+        if is_meaningful_name(title):
+            return title
     return fallback
+
+
+def _title_candidates(content: str) -> Iterator[str]:
+    """Yield the document title, then every non-empty line, in order."""
+    if not content:
+        return
+    if title := extract_document_title(content):
+        yield title
+    for line in content.splitlines():
+        plain_line = re.sub(r"^[#*\-\s]+", "", line.strip()).rstrip()
+        if plain_line:
+            yield plain_line
 
 
 def _result_name(
@@ -538,6 +555,24 @@ async def deliver_result(
     - processing_message_id is deleted after successful delivery.
     """
     result = strip_wrapping_separators(result)
+    generated_name: str | None = None
+    # Owner's rule (2026-10-31): every file has a real title. A file that
+    # gets a name (a result with actions, or one too long for a message)
+    # and has no real name of its own ("1_29557804516.mp3", "voice.ogg") is
+    # named after its content, before the rich path, which names its copy too.
+    may_name_file = (include_actions and bool(user_id)) or (
+        utf16_len(result) > FILE_THRESHOLD
+    )
+    if may_name_file and not is_meaningful_name(file_name_hint):
+        from apps.bots.common import titles
+
+        generated_name = await titles.result_title(
+            result,
+            fallback=_result_name(content_type, user_id or "", None),
+            user_id=user_id,
+            workspace_id=workspace_id,
+        )
+        file_name_hint = generated_name
     rich_outcome = await _deliver_rich_if_eligible(
         renderer,
         chat_id=chat_id,
@@ -584,8 +619,9 @@ async def deliver_result(
         or should_deliver_docx
         or (include_actions and bool(user_id))
     )
-    generated_name: str | None = None
-    if names_file and not file_name_hint:
+    if names_file and not is_meaningful_name(file_name_hint):
+        # Rare: the rendered text alone outgrew a message. Name it from the
+        # content without another model call.
         generated_name = _result_name(content_type, user_id or "", None, content=result)
         file_name_hint = generated_name
     if should_deliver_docx:

@@ -13,6 +13,7 @@ from apps.bots.common.handler_context import (
     require_verified_callback,
     sent_message_id,
 )
+from apps.bots.common.meaningful_name import is_meaningful_name
 from utils.i18n import text
 from utils.tracing import get_trace_id, sanitize_trace_id
 
@@ -215,7 +216,15 @@ async def _submit_promptic_action(
     )
     source_name = None
     if artifact:
-        source_name = artifact.base_name or artifact.original_name
+        # The delivered title first; a machine-made name ("voice") is skipped.
+        source_name = next(
+            (
+                name
+                for name in (artifact.base_name, artifact.original_name)
+                if is_meaningful_name(name)
+            ),
+            None,
+        )
         caption_metadata = (getattr(artifact, "meta_data", None) or {}).get(
             "caption_metadata"
         )

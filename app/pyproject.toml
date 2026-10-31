@@ -88,6 +88,7 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = [
+    "ambiguous-unicode-character-string",  # Persian letters and digits are test data.
     "undocumented-public-module",  # Test modules are named by behavior, not public API docs.
     "undocumented-public-class",
     "undocumented-public-method",

@@ -78,6 +78,21 @@ async def db(mongo_client: object) -> AsyncGenerator[None]:
     logging.info("Cleaning up database")
 
 
+@pytest.fixture(autouse=True)
+def no_title_model() -> Generator[None]:
+    """
+    Never call the real title model; files are named from their content.
+
+    Tests that check titling patch ``suggest_result_title`` themselves.
+    """
+    from unittest.mock import AsyncMock, patch
+
+    with patch(
+        "apps.bots.common.titles.suggest_result_title", AsyncMock(return_value=None)
+    ):
+        yield
+
+
 @pytest_asyncio.fixture(autouse=True)
 async def isolated_delivery_state(db: None) -> AsyncGenerator[None]:
     """Keep durable delivery/action/support records isolated between scenarios."""
