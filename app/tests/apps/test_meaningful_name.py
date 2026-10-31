@@ -239,7 +239,7 @@ class TestSavedNoteTitle:
         assert notes.derive_title(_TRANSCRIPT, "voice") == (
             "امروز دربارهٔ بودجهٔ سال بعد و سهم بازاریابی صحبت کردیم."
         )
-        assert notes.derive_title("۱۲۳", None) == "۱۲۳"
+        assert notes.derive_title("۱۲۳\nجلسه فروش", None) == "جلسه فروش"
 
     async def test_note_without_real_name_gets_model_title(self) -> None:
         with patch(

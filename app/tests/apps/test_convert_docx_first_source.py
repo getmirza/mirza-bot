@@ -140,7 +140,7 @@ class TestConvertMarkdownFromWordMessage:
                     return_value={
                         "artifact_id": "artifact-ocr",
                         "current_format": "docx",
-                        "file_name_hint": "scan.pdf",
+                        "file_name_hint": "report.pdf",
                     }
                 ),
             ),
@@ -173,7 +173,7 @@ class TestConvertMarkdownFromWordMessage:
         renderer.send_document.assert_awaited_once()
         sent = renderer.send_document.await_args
         assert sent.kwargs["file_data"] == b"# Original OCR\n\nBody"
-        assert sent.kwargs["file_name"] == "scan.md"
+        assert sent.kwargs["file_name"] == "report.md"
 
     @pytest.mark.asyncio
     async def test_downloads_toolkit_markdown_when_local_artifact_misses(self) -> None:
@@ -266,7 +266,7 @@ class TestConvertPdfFromWordMessage:
                     return_value={
                         "artifact_id": "artifact-ocr",
                         "current_format": "docx",
-                        "file_name_hint": "scan.pdf",
+                        "file_name_hint": "report.pdf",
                     }
                 ),
             ),
@@ -303,7 +303,7 @@ class TestConvertPdfFromWordMessage:
         convert.assert_awaited_once_with(
             "# Original OCR",
             "pdf",
-            title="scan.pdf",
+            title="report.pdf",
             artifact_id="artifact-ocr",
             user_id="u1",
         )

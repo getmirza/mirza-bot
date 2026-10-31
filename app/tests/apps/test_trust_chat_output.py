@@ -18,7 +18,8 @@ async def test_long_telegram_fallback_is_one_markdown_file():
     )
     body = "این نتیجه فارسی است و عدد ۱۲۳ دارد.\n" * 500
     with patch.object(delivery.Settings, "telegram_rich_enabled", False), patch(
-        "apps.bots.common.titles.suggest_result_title", AsyncMock(return_value="عنوان")
+        "apps.bots.common.titles.suggest_result_title",
+        AsyncMock(return_value="نتیجه فارسی"),
     ) as title, patch.object(
         delivery.MediaClient, "upload_with_id", AsyncMock(return_value=("url", "file"))
     ):
@@ -27,9 +28,10 @@ async def test_long_telegram_fallback_is_one_markdown_file():
     renderer.send_document.assert_awaited_once()
     sent = renderer.send_document.call_args.kwargs
     assert sent["file_data"] == body.encode("utf-8")
-    assert sent["file_name"].endswith(".md")
+    # A result with no name of its own is named after its topic (2026-10-31).
+    assert sent["file_name"] == "نتیجه فارسی.md"
     assert sent["reply_to"] == 5
-    title.assert_not_awaited()
+    title.assert_awaited_once()
     assert result.message_id == 92
     renderer.send_text.assert_not_awaited()
     renderer.send_inline_text.assert_not_awaited()

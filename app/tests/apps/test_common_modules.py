@@ -224,7 +224,7 @@ class TestActions:
 
     def test_action_file_name_hint_uses_localized_action_prefix(self) -> None:
         assert (
-            actions.action_file_name_hint("structure", "فایل.md", "fa") == "جزوه-فایل"
+            actions.action_file_name_hint("structure", "گزارش.md", "fa") == "جزوه-گزارش"
         )
         assert (
             actions.action_file_name_hint("summarize", "lesson.pdf", "en")
