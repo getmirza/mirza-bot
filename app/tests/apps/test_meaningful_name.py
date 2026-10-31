@@ -1,8 +1,5 @@
 """Every delivered file has a real title (owner's rule, 2026-10-31)."""
 
-# Persian letters and digits are the point of these cases.
-# ruff: noqa: RUF001
-
 from __future__ import annotations
 
 from types import SimpleNamespace
