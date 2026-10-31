@@ -1361,7 +1361,7 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
         )
 
     renderer = get_renderer(str(bot_name)) if bot_name else None
-    # A file the local speech model refused on purpose (ai-toolkit 0.1.114):
+    # A file the local speech model refused on purpose (ai-toolkit 0.1.115):
     # nothing was billed and a retry gives the same answer.
     if await _handle_auxiliary_task_error(
         payload, meta, renderer, raw_error=raw_error, insufficient=insufficient
