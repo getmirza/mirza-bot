@@ -12,6 +12,7 @@ from apps.ai.clients import (
 from apps.bots.common import context, referrals, settings, support, team_invites
 from apps.bots.common import keyboards as kb
 from apps.bots.common.auth_gate import VerifiedUserStatus, resolve_verified_user
+from apps.bots.common.balance_intent import is_balance_question
 from apps.bots.common.caption_classify import (
     classify_attachment_caption,
     is_transcription_request,
@@ -998,6 +999,14 @@ async def _route_verified_message(
         await handle_urls_message(
             event, ctx, text_value, usso_uid, locale, workspace_id=workspace_id
         )
+        return True
+    # «چقدر سکه دارم؟» is answered from the real balance, never by the chat
+    # model. Private chats only: a group must not show a member's balance.
+    if (
+        event.chat_type not in context.GROUP_CHAT_TYPES
+        and is_balance_question(strip_bot_mention(text_value, ctx.bot_username))
+        and await handle_menu_action("balance", event, ctx, locale, usso_uid, bot_user)
+    ):
         return True
     if text_value:
         await _handle_chat_text(
