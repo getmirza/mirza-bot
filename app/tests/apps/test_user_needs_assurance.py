@@ -156,9 +156,7 @@ def test_satisfying_reply_rejects_processing_and_errors() -> None:
     assert not is_satisfying_reply(
         content="خطایی رخ داد. لطفاً با ادمین تماس بگیرید.", content_type="text"
     )
-    assert is_satisfying_reply(
-        content="", content_type="document", file_name="out.md"
-    )
+    assert is_satisfying_reply(content="", content_type="document", file_name="out.md")
     assert is_satisfying_reply(
         content="<b>چکیده:</b> متن خلاصه بلند برای کاربر اینجا می‌آید.",
         content_type="text",
@@ -167,7 +165,9 @@ def test_satisfying_reply_rejects_processing_and_errors() -> None:
     assert is_failure_reply(
         content="نتونستم این درخواست رو کامل کنم. کمی بعد دوباره تلاش کن."
     )
-    apology = "پوزش می‌خواهیم؛ در پردازش این درخواست مشکلی پیش آمد. موضوع به تیم فنی گزارش شد."
+    apology = (
+        "پوزش می‌خواهیم؛ در پردازش این درخواست مشکلی پیش آمد. موضوع به تیم فنی گزارش شد."
+    )
     assert not is_satisfying_reply(content=apology, content_type="text")
     assert is_failure_reply(content=apology)
 
@@ -279,8 +279,15 @@ async def test_classification_counts_spam_and_active_users(
 
 
 async def _file_message(
-    chat: str, mid: str, at: datetime, *, inbound: bool, reply_to: str | None = None,
-    content: str = "", content_type: str = "document", file_name: str | None = None,
+    chat: str,
+    mid: str,
+    at: datetime,
+    *,
+    inbound: bool,
+    reply_to: str | None = None,
+    content: str = "",
+    content_type: str = "document",
+    file_name: str | None = None,
 ) -> None:
     await MessageLog(
         direction="inbound" if inbound else "outbound",
@@ -315,16 +322,24 @@ async def test_failed_file_sent_again_and_answered_is_met(
     await _onboarded_user(chat)
     await _file_message(chat, "first", when, inbound=True, file_name=name)
     await _file_message(
-        chat, "apology", when + timedelta(minutes=7), inbound=False,
-        reply_to="first", content_type="text",
+        chat,
+        "apology",
+        when + timedelta(minutes=7),
+        inbound=False,
+        reply_to="first",
+        content_type="text",
         content="هنوز نتونستم این درخواستت رو کامل کنم؛ مشکل از سمت ما بود، نه تو.",
     )
     await _file_message(
         chat, "second", when + timedelta(minutes=8), inbound=True, file_name=name
     )
     await _file_message(
-        chat, "result", when + timedelta(minutes=90), inbound=False,
-        reply_to="second", file_name="result.docx",
+        chat,
+        "result",
+        when + timedelta(minutes=90),
+        inbound=False,
+        reply_to="second",
+        file_name="result.docx",
     )
 
     buckets = await _classify_window(when - timedelta(hours=1))
@@ -349,8 +364,12 @@ async def test_different_file_answered_later_keeps_the_first_unmet(
         chat, "b", when + timedelta(minutes=5), inbound=True, file_name="b.pdf"
     )
     await _file_message(
-        chat, "b-result", when + timedelta(minutes=9), inbound=False,
-        reply_to="b", file_name="b.docx",
+        chat,
+        "b-result",
+        when + timedelta(minutes=9),
+        inbound=False,
+        reply_to="b",
+        file_name="b.docx",
     )
 
     buckets = await _classify_window(when - timedelta(hours=1))
