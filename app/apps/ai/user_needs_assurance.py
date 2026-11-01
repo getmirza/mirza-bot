@@ -347,7 +347,7 @@ async def _classify_window(since: datetime) -> dict[str, list[dict[str, Any]]]:
 
 
 def _request_key(row: MessageLog, content: str) -> str | None:
-    """What makes two sends the same request: the file name, else the text."""
+    """Return what makes two sends the same request: the file name, else the text."""
     if row.file_name:
         return f"file:{row.file_name}"
     text = " ".join(content.split())
