@@ -236,7 +236,9 @@ async def test_admin_force_command_asks_for_a_fresh_run() -> None:
 
 
 async def test_alert_button_replay_reuses_saved_work() -> None:
-    event = SimpleNamespace(data="replay:old-1", platform="telegram", chat_id=1, message_id=9)
+    event = SimpleNamespace(
+        data="replay:old-1", platform="telegram", chat_id=1, message_id=9
+    )
     ctx = SimpleNamespace(renderer=AsyncMock())
     outcome = replay.ReplayOutcome("old-1", "ocr", "new-1", {})
     run = AsyncMock(return_value=outcome)

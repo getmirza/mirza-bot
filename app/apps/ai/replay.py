@@ -252,9 +252,7 @@ async def replay_task(
     if redis is not None:
         await redis.set(key, new_uid, ex=_REPLAY_KEY_TTL)
     await _show_processing(meta)
-    logger.info(
-        "replay: %s task %s -> %s fresh=%s", kind, task_uid, new_uid, fresh
-    )
+    logger.info("replay: %s task %s -> %s fresh=%s", kind, task_uid, new_uid, fresh)
     return ReplayOutcome(
         original_uid=task_uid, task_type=kind, new_uid=new_uid, meta=meta
     )
