@@ -248,6 +248,9 @@ class SupportPending(BaseEntity):
     bot_name: str
     chat_id: str
     expires_at: datetime
+    # Admin chat only: the case the owner's next message answers (the chat id
+    # is then prefixed ``admin-reply:``, so it never clashes with a user row).
+    case_id: str | None = None
 
     class Settings:
         """Unique identity and lookup indexes."""

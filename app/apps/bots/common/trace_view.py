@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 
 from apps.ai import request_events
 from apps.bots.common.events import CallbackEvent, MessageEvent
-from apps.bots.common.handler_context import BotRuntimeContext
+from apps.bots.common.handler_context import BotRuntimeContext, EventRenderer
 from server.config import Settings
 from utils.clients.toolkit import toolkit_client
 
@@ -203,8 +203,6 @@ async def handle_command(
     event: MessageEvent, ctx: BotRuntimeContext, text_value: str
 ) -> None:
     """Answer ``/trace <handle>`` (or ``/trace`` as a reply) in the admin chat."""
-    from apps.bots.common import keyboards as kb
-
     parts = text_value.split(maxsplit=1)
     handle = parts[1].strip() if len(parts) > 1 else await _handle_from_reply(event)
     if not handle:
@@ -215,22 +213,36 @@ async def handle_command(
             reply_to=event.message_id,
         )
         return
+    await show_trace(ctx.renderer, event.chat_id, handle, reply_to=event.message_id)
+
+
+async def show_trace(
+    renderer: EventRenderer,
+    chat_id: int | str,
+    handle: str,
+    *,
+    reply_to: int | str | None = None,
+    label: str | None = None,
+) -> None:
+    """Look *handle* up in the event log and send its file to *chat_id*."""
+    from apps.bots.common import keyboards as kb
+
     try:
         traces = await resolve(handle)
         rows = await events(traces[-1]) if traces else []
     except Exception as exc:
         logger.warning("trace lookup failed for %s", handle, exc_info=True)
-        await ctx.renderer.send_text(
-            event.chat_id,
-            f"دفتر رویدادها جواب نداد ({type(exc).__name__}). چند لحظه بعد دوباره /trace بزن.",
-            reply_to=event.message_id,
+        await renderer.send_text(
+            chat_id,
+            f"دفتر رویدادها جواب نداد ({type(exc).__name__}). چند لحظه بعد دوباره امتحان کن.",
+            reply_to=reply_to,
         )
         return
     if not traces:
-        await ctx.renderer.send_text(
-            event.chat_id,
-            f"برای «{html.escape(handle)}» درخواستی در ۱۴ روز اخیر پیدا نشد.",
-            reply_to=event.message_id,
+        await renderer.send_text(
+            chat_id,
+            f"برای «{html.escape(label or handle)}» درخواستی در ۱۴ روز اخیر پیدا نشد.",
+            reply_to=reply_to,
         )
         return
     body = render(traces[-1], rows)
@@ -238,19 +250,21 @@ async def handle_command(
         body += f"\n\n({len(traces)} درخواست با این شناسه؛ آخرینش نشان داده شد)"
     origin = origin_message(rows)
     if origin is None:
-        await ctx.renderer.send_text(event.chat_id, body[:4000], reply_to=event.message_id)
+        await renderer.send_text(chat_id, body[:4000], reply_to=reply_to)
         return
     platform, _bot, chat, message = origin
     button = kb.InlineButton(
         "نمایش پیام اصلی",
         callback_data=f"{SHOW_CALLBACK}{platform[:1]}:{chat}:{message}",
     )
-    await ctx.renderer.send_inline_text(
-        event.chat_id,
+    await renderer.send_inline_text(
+        chat_id,
         body[:4000],
         kb.InlineKeyboard(rows=[[button]]),
-        reply_to=event.message_id,
+        reply_to=reply_to,
     )
+
+
 
 
 async def handle_callback(event: CallbackEvent, ctx: BotRuntimeContext) -> bool:
