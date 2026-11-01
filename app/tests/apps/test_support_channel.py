@@ -64,6 +64,8 @@ class FakeRenderer:
         self, chat_id, text_value, inline_keyboard, reply_to=None
     ):
         await note_side_effect("reply")
+        if str(chat_id) in self.fail_text_to:
+            raise RuntimeError("blocked by user")
         msg = self._msg()
         self.inline_reply[msg.id] = None if reply_to is None else str(reply_to)
         self.sent.append(("inline", str(chat_id), text_value, inline_keyboard, msg.id))
@@ -784,6 +786,7 @@ async def test_header_failure_still_counts_the_forward(world):
         return await real(chat_id, text_value, reply_to, reply_keyboard)
 
     world.tg.send_text = flaky
+    world.tg.send_inline_text = AsyncMock(side_effect=RuntimeError("flood"))
     await support.submit(user_msg(2, "سلام"), world.tg_ctx, "fa", text_value="سلام")
     row = await SupportMessage.get_pymongo_collection().find_one({})
     assert row["state"] == "sent" and len(row["admin_message_ids"]) == 1
