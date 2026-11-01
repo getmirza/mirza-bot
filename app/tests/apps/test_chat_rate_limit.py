@@ -17,7 +17,7 @@ import pytest
 
 from apps.ai import clients
 from apps.ai.clients import AIRateLimitedError, CompletionClient, failure_kind
-from apps.bots.common import context, keyboards, settings
+from apps.bots.common import context, settings
 from apps.bots.common.delivery_types import DeliveryOutcome
 from apps.bots.common.events import InlineQueryEvent, MessageEvent, MessageRef, Sender
 from apps.bots.common.models import Message
@@ -353,25 +353,18 @@ async def test_chat_completion_busy_returns_ai_busy_with_reference_code() -> Non
             "apps.bots.common.context.CompletionClient.complete",
             AsyncMock(side_effect=_busy()),
         ),
-        patch(
-            "apps.bots.common.settings.get_user_model",
-            AsyncMock(return_value="codex/gpt-6.1-sol"),
-        ),
         patch("apps.bots.common.context.logger") as log,
     ):
         reply = await context.chat_completion(_event(), "hi", locale="fa")
 
     assert "شلوغ" in reply
     assert "43a7133b0d26" in reply
-    # An explicit single-account model can cool down for hours: point the
-    # user at the model picker instead of "a few minutes".
-    assert "codex/gpt-6.1-sol" in reply
-    assert "⚙️ تنظیمات" in reply
+    # Users cannot pick a model any more, so the notice never names one.
+    assert "codex/gpt-6.1-sol" not in reply
     assert failure_kind(reply) == "ai_busy"
     log.exception.assert_not_called()
-    log.log.assert_called_once()
-    assert log.log.call_args.args[0] == logging.WARNING
-    warned = repr(log.log.call_args_list)
+    log.error.assert_called_once()
+    warned = repr(log.error.call_args_list)
     assert "43a7133b0d26" in warned
     assert TRACE_ID in warned
     assert "codex/gpt-6.1-sol" in warned
@@ -386,8 +379,7 @@ async def test_busy_default_combo_is_an_error_level_outage(model: str | None) ->
         reply = context.busy_reply(exc, locale="en", source="reply_chat")
 
     # Every member of the failover combo is exhausted: this must still alert.
-    log.log.assert_called_once()
-    assert log.log.call_args.args[0] == logging.ERROR
+    log.error.assert_called_once()
     assert "few minutes" in reply
     assert "Reference code: 43a7133b0d26" in reply
     assert failure_kind(reply) == "ai_busy"
@@ -398,10 +390,6 @@ async def test_chat_completion_busy_reference_in_english() -> None:
         patch(
             "apps.bots.common.context.CompletionClient.complete",
             AsyncMock(side_effect=_busy()),
-        ),
-        patch(
-            "apps.bots.common.settings.get_user_model",
-            AsyncMock(return_value=None),
         ),
     ):
         reply = await context.chat_completion(
@@ -420,10 +408,6 @@ async def test_chat_completion_unclassified_error_is_still_recorded() -> None:
         patch(
             "apps.bots.common.context.CompletionClient.complete",
             AsyncMock(side_effect=RuntimeError("boom")),
-        ),
-        patch(
-            "apps.bots.common.settings.get_user_model",
-            AsyncMock(return_value=None),
         ),
         patch("apps.bots.common.context.logger") as log,
     ):
@@ -550,10 +534,6 @@ async def test_chat_handler_does_not_store_busy_notice_as_assistant_turn() -> No
         patch(
             "apps.bots.common.context.build_reply_chain_messages",
             AsyncMock(return_value=[{"role": "user", "content": "hi"}]),
-        ),
-        patch(
-            "apps.bots.common.settings.get_user_model",
-            AsyncMock(return_value="codex/gpt-6.1-sol"),
         ),
         patch.object(handler, "deliver_md_result", deliver),
     ):
@@ -707,44 +687,5 @@ async def test_inline_query_busy_answers_with_reference_code() -> None:
 
 def test_default_model_is_router_failover_combo() -> None:
     assert settings.DEFAULT_MODEL == "mirza-chat"
-    assert settings.AVAILABLE_MODELS[0] == settings.DEFAULT_MODEL
-    # The single-account model stays an explicit opt-in.
-    assert settings.is_allowed_model("codex/gpt-6.1-sol")
-
-
-def _current_marks(keyboard: keyboards.InlineKeyboard) -> list[str]:
-    return [
-        button.label
-        for row in keyboard.rows
-        for button in row
-        if button.label.startswith("✅")
-    ]
-
-
-@pytest.mark.parametrize(
-    ("current", "marked"),
-    [
-        ("openai/gpt-5.6-luna", "✅ mirza-chat"),
-        ("retired/model", "✅ mirza-chat"),
-        ("mirza-chat", "✅ mirza-chat"),
-        ("codex/gpt-6.1-sol", "✅ codex/gpt-6.1-sol"),
-    ],
-)
-def test_model_keyboard_always_marks_one_current_choice(
-    current: str, marked: str
-) -> None:
-    assert _current_marks(keyboards.settings_model_keyboard(current)) == [marked]
-
-
-async def test_stale_stored_model_is_served_as_default() -> None:
-    from apps.bots.common.models import BotUser
-
-    bot_user = BotUser(
-        user_id="u-stale",
-        platform_user_id="tg-stale-77006",
-        telegram_user_id="tg-stale-77006",
-        preferred_model="retired/model",
-    )
-    await bot_user.save()
-
-    assert await settings.get_user_model("tg-stale-77006") == "mirza-chat"
+    # The picker was removed; nothing else can be chosen.
+    assert not hasattr(settings, "AVAILABLE_MODELS")

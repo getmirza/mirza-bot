@@ -760,13 +760,9 @@ class TestMenuHandlers:
             sender=Sender(id=9),
             metadata={},
         )
-        with patch(
-            "apps.bots.common.handlers.menu.settings.get_user_model",
-            AsyncMock(return_value="gpt"),
-        ):
-            assert await handle_menu_action("help", event, ctx, "fa", "u1")
-            assert await handle_menu_action("info", event, ctx, "fa", "u1")
-            assert await handle_menu_action("models", event, ctx, "fa", "u1")
+        assert await handle_menu_action("help", event, ctx, "fa", "u1")
+        assert await handle_menu_action("info", event, ctx, "fa", "u1")
+        assert await handle_menu_action("models", event, ctx, "fa", "u1")
 
         with patch(
             "apps.bots.common.handlers.menu.billing.fetch_products_page",
@@ -1077,17 +1073,13 @@ class TestPrefsAndSettings:
 
         renderer = AsyncMock()
         ctx = _ctx(renderer)
-        with patch(
-            "apps.bots.common.settings.get_user_model",
-            AsyncMock(return_value="m"),
-        ):
-            assert await handle_settings_callback(
-                "settings:model:menu",
-                _callback("settings:model:menu"),
-                ctx,
-                "fa",
-                "u1",
-            )
+        assert await handle_settings_callback(
+            "settings:model:menu",
+            _callback("settings:model:menu"),
+            ctx,
+            "fa",
+            "u1",
+        )
         renderer.edit_message.assert_awaited()
 
 
@@ -1139,52 +1131,17 @@ class TestChatHandlersDeep:
 
 class TestSettingsCoverage:
     @pytest.mark.asyncio
-    async def test_set_language_and_model(self) -> None:
+    async def test_set_language(self) -> None:
         from apps.bots.common import settings
 
-        bot_user = MagicMock(usso_user_id="u", preferred_language="fa", preferred_model="")
+        bot_user = MagicMock(usso_user_id="u", preferred_language="fa")
         bot_user.save = AsyncMock()
 
         with patch(
             "apps.bots.common.settings.get_bot_user", AsyncMock(return_value=bot_user)
         ):
             await settings.set_preferred_language("9", "en")
-            assert await settings.set_preferred_model("9", settings.DEFAULT_MODEL)
             assert await settings.get_user_locale("9") == "en"
-            assert await settings.get_user_model("9") == settings.DEFAULT_MODEL
-        assert settings.is_allowed_model(settings.DEFAULT_MODEL)
-        assert not settings.is_allowed_model("nope")
-
-    @pytest.mark.asyncio
-    async def test_settings_model_change_callback(self) -> None:
-        from apps.bots.common import settings as settings_mod
-        from apps.bots.common.callbacks.prefs import handle_settings_callback
-
-        renderer = AsyncMock()
-        ctx = _ctx(renderer)
-        model = settings_mod.DEFAULT_MODEL
-        with (
-            patch(
-                "apps.bots.common.callbacks.prefs.require_verified_callback",
-                AsyncMock(return_value=("u1", MagicMock())),
-            ),
-            patch(
-                "apps.bots.common.settings.set_preferred_model",
-                AsyncMock(),
-            ),
-            patch(
-                "apps.bots.common.settings.get_user_model",
-                AsyncMock(return_value=model),
-            ),
-        ):
-            assert await handle_settings_callback(
-                f"settings:model:{model}",
-                _callback(f"settings:model:{model}"),
-                ctx,
-                "fa",
-                "u1",
-            )
-
 
 class TestMediaFlowAndUrls:
     @pytest.mark.asyncio
