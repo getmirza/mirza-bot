@@ -428,10 +428,7 @@ def _header(
         lines.append(f"🧾 پرونده‌ی درخواست: /trace {esc(code)}")
     if recent:
         lines.append("سابقه‌ی اخیر:\n" + "\n".join(esc(r) for r in recent))
-    lines.append(
-        f"↩️ برای پاسخ روی همین پیام «Reply» بزنید · "
-        f"بستن: /close {_number(case)} · فهرست: /cases"
-    )
+    lines.append("👇 با دکمه‌های زیر جواب بده یا پرونده را ببند.")
     return "\n".join(lines)
 
 
@@ -509,16 +506,40 @@ async def _forward_to_admin(
         recent=await _recent_activity(event),
     )
     try:
-        sent = await _timed(
-            target.renderer.send_text(target.chat_id, header, reply_to=content_id)
-        )
-        if header_id := _message_id(sent):
+        if header_id := await _send_header(target, case, header, content_id):
             ids.append(header_id)
     except Exception:
         logger.warning(
             "support: header to admin failed case=%s", case["case_id"], exc_info=True
         )
     return ids
+
+
+async def _send_header(
+    target: AdminTarget, case: dict, header: str, reply_to: str | None
+) -> str | None:
+    """Send the case header with its buttons (plain text if buttons fail)."""
+    from apps.bots.common import support_panel
+
+    # The user has just written, so the case is waiting even before it is saved.
+    waiting = {**case, "status": "registered"}
+    waiting["waiting_since"] = case.get("waiting_since") or time.time()
+    with suppress(Exception):
+        sent = await _timed(
+            target.renderer.send_inline_text(
+                target.chat_id,
+                header,
+                support_panel.case_keyboard(
+                    waiting, with_list=False, with_message=False
+                ),
+                reply_to=reply_to,
+            )
+        )
+        if _message_id(sent):
+            return _message_id(sent)
+    return _message_id(
+        await _timed(target.renderer.send_text(target.chat_id, header, reply_to=reply_to))
+    )
 
 
 async def _locale_of(case: dict) -> str:
@@ -635,6 +656,9 @@ async def _submit(
                 "closed_at": None,
                 "admin_notified": bool(ids),
                 "waiting_since": case.get("waiting_since") or now,
+                "last_user_text": (text_value or "")[:500],
+                "last_user_type": str(event.content_type),
+                "last_user_at": now,
             }
         },
     )
@@ -1204,9 +1228,7 @@ def reminder_text(case: dict, now: float) -> str:
         f"{who} ({platform}) {waited} است منتظر جواب توست.",
         "پیامش همان پیامی است که این یادآوری زیرش آمده.",
         "",
-        "↩️ جواب: روی پیام پرونده «Reply» بزن و بنویس",
-        f"🔒 جواب لازم ندارد: /close {number} بی‌جواب",
-        "📋 همه‌ی پرونده‌ها: /cases",
+        "👇 با دکمه‌های زیر جواب بده، یا اگر جواب لازم ندارد ببند.",
     ])
 
 
@@ -1215,6 +1237,28 @@ async def _last_forward(case: dict) -> dict | None:
         {"case_id": case["case_id"], "direction": "user", "state": "sent"},
         sort=[("started_at", -1)],
     )
+
+
+async def _remind_with_buttons(
+    renderer: EventRenderer,
+    chat_id: int | str,
+    body: str,
+    case: dict,
+    reply_to: int | str | None,
+) -> bool:
+    """Send a reminder with the case buttons; plain text if buttons fail."""
+    from apps.bots.common import support_panel
+
+    with suppress(Exception):
+        sent = await renderer.send_inline_text(
+            chat_id,
+            body,
+            support_panel.case_keyboard(case, with_list=False, with_message=True),
+            reply_to=reply_to,
+        )
+        if sent:
+            return True
+    return bool(await renderer.send_text(chat_id, body, reply_to=reply_to))
 
 
 async def _send_reminder(case: dict, now: float) -> bool:
@@ -1230,15 +1274,19 @@ async def _send_reminder(case: dict, now: float) -> bool:
             ids = forward.get("admin_message_ids") or []
             # Under the case header (itself a reply to the user's message).
             with suppress(Exception):
-                if ids and await renderer.send_text(chat, body, reply_to=ids[-1]):
+                if ids and await _remind_with_buttons(
+                    renderer, chat, body, case, ids[-1]
+                ):
                     return True
             with suppress(Exception):
-                return bool(await renderer.send_text(chat, body))
+                return await _remind_with_buttons(renderer, chat, body, case, None)
     target = admin_target(str(case.get("platform")), None)  # type: ignore[arg-type]
     if target is None:
         return False
     with suppress(Exception):
-        return bool(await target.renderer.send_text(target.chat_id, body))
+        return await _remind_with_buttons(
+            target.renderer, target.chat_id, body, case, None
+        )
     return False
 
 

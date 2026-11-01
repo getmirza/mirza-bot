@@ -46,6 +46,7 @@ class FakeRenderer:
         self.sent: list[tuple] = []
         self._next = start
         self.fail_text_to: set[str] = set()
+        self.inline_reply: dict[int, str | None] = {}
 
     def _msg(self) -> SimpleNamespace:
         self._next += 1
@@ -64,6 +65,7 @@ class FakeRenderer:
     ):
         await note_side_effect("reply")
         msg = self._msg()
+        self.inline_reply[msg.id] = None if reply_to is None else str(reply_to)
         self.sent.append(("inline", str(chat_id), text_value, inline_keyboard, msg.id))
         return msg
 
@@ -186,7 +188,13 @@ async def route(event: MessageEvent, ctx, text: str | None = None) -> bool:
 
 
 def header_of(renderer: FakeRenderer, chat=TG_ADMIN) -> tuple:
-    return next(s for s in renderer.to(chat) if s[0] == "text" and "🆘" in s[2])
+    """The case header as ("text", chat, body, reply_to, id), buttons or not."""
+    row = next(
+        s for s in renderer.to(chat) if s[0] in ("text", "inline") and "🆘" in s[2]
+    )
+    if row[0] == "inline":
+        return ("text", row[1], row[2], renderer.inline_reply.get(row[4]), row[4])
+    return row
 
 
 async def open_case_via_button(world, text="اپ کار نمی‌کند") -> dict:
@@ -222,7 +230,7 @@ async def test_next_message_opens_case_forwards_and_confirms(world):
     assert header[3] == str(forward[3])  # header replies to the forwarded message
     assert "پرونده #1 (پرونده‌ی جدید)" in header[2]
     assert "Ali (@ali)" in header[2] and str(TG_USER) in header[2]
-    assert "/close 1" in header[2]
+    assert "دکمه‌های زیر" in header[2]
     confirmation = world.tg.to(TG_USER)[-1]
     assert confirmation[2] == RECEIVED_1 and confirmation[3] == 2
     assert not await support.has_pending(user_msg(9), TG_BOT)
@@ -862,11 +870,12 @@ async def test_reminder_names_the_case_under_its_message_once_a_day(world):
     header_id = header_of(world.tg)[4]
     now = await _age_case(13)
     assert await support.remind_waiting(now) == 1
-    kind, _chat, body, reply_to, _ = world.tg.to(TG_ADMIN)[-1]
-    assert (kind, str(reply_to)) == ("text", str(header_id))
+    kind, _chat, body, keyboard, mid = world.tg.to(TG_ADMIN)[-1]
+    assert (kind, world.tg.inline_reply[mid]) == ("inline", str(header_id))
+    assert "support:case:m:1" in data_of(keyboard)
     assert body.startswith("⏳ یادآوری پشتیبانی — پرونده #1")
     assert "13 ساعت است منتظر جواب توست" in body
-    assert "/close 1 بی‌جواب" in body and "/cases" in body
+    assert "با دکمه‌های زیر" in body
     assert await support.remind_waiting(now + 3600) == 0  # not every few hours
     assert await support.remind_waiting(now + 25 * 3600) == 1  # once a day
 
@@ -952,7 +961,7 @@ async def test_bare_close_and_trace_show_the_single_case_card(world):
         assert data_of(keyboard) == [
             "support:case:r:1",
             "support:case:u:1",  # still waiting: only «بستن بدون جواب»
-            "support:case:t:1",
+            "support:case:m:1",  # no task: no trace button
         ]
 
 
@@ -1053,10 +1062,13 @@ async def test_trace_button_opens_the_case_trace(world, monkeypatch):
     from apps.bots.common import trace_view
 
     await open_case_via_button(world)
+    await FeedbackCase.get_pymongo_collection().update_many(
+        {}, {"$set": {"task_uid": "task-9"}}
+    )
     shown = AsyncMock()
     monkeypatch.setattr(trace_view, "show_trace", shown)
     assert await tap(world, "support:case:t:1")
-    assert shown.await_args.args[1:3] == (TG_ADMIN, "case:1")
+    assert shown.await_args.args[1:3] == (TG_ADMIN, "task-9")
 
 
 async def test_buttons_only_work_in_the_admin_chat(world):
@@ -1087,3 +1099,34 @@ async def test_report_comes_with_case_buttons(world, monkeypatch):
     kind, _chat, body, keyboard, _id = world.tg.sent[-1]
     assert (kind, body) == ("inline", "📋 گزارش الان")  # ONE message
     assert data_of(keyboard) == ["support:case:v:1", "support:case:l:0"]
+
+
+async def test_case_header_has_buttons_and_card_shows_the_users_message(world):
+    await open_case_via_button(world, "اپ کار نمی‌کند")
+    header = next(
+        s for s in world.tg.to(TG_ADMIN) if s[0] == "inline" and "🆘" in s[2]
+    )
+    assert data_of(header[3]) == ["support:case:r:1", "support:case:u:1"]
+    case = await case_doc()
+    assert case["last_user_text"] == "اپ کار نمی‌کند"
+    assert await tap(world, "support:case:v:1")
+    card = world.tg.sent[-1][2]
+    assert "پیام کاربر:\nاپ کار نمی‌کند" in card
+
+
+async def test_card_of_an_old_case_points_to_the_message_button(world):
+    await open_case_via_button(world)
+    await FeedbackCase.get_pymongo_collection().update_many(
+        {}, {"$unset": {"last_user_text": "", "last_user_type": ""}}
+    )
+    await tap(world, "support:case:v:1")
+    assert "با «پیام کاربر» ببینش" in world.tg.sent[-1][2]
+
+
+async def test_message_button_copies_the_forwarded_message(world):
+    await open_case_via_button(world)
+    assert await tap(world, "support:case:m:1")
+    kind, chat, source, reply_to, _ = world.tg.sent[-1]
+    assert (kind, chat) == ("copy", str(TG_ADMIN))
+    assert source[0] == str(TG_ADMIN)  # copied from the admin chat itself
+    assert str(reply_to) == "7777"
