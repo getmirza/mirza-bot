@@ -9,7 +9,7 @@ from apps.ai.clients import (
     InsufficientCreditsError,
     OpenRouterCreditsExhaustedError,
 )
-from apps.bots.common import context, referrals, settings, support, team_invites
+from apps.bots.common import context, referrals, support, team_invites
 from apps.bots.common import keyboards as kb
 from apps.bots.common.auth_gate import VerifiedUserStatus, resolve_verified_user
 from apps.bots.common.caption_classify import (

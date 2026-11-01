@@ -1143,6 +1143,7 @@ class TestSettingsCoverage:
             await settings.set_preferred_language("9", "en")
             assert await settings.get_user_locale("9") == "en"
 
+
 class TestMediaFlowAndUrls:
     @pytest.mark.asyncio
     async def test_media_flow_helpers(self) -> None:

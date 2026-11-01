@@ -1,4 +1,5 @@
-"""The chat model is chosen by the bot, not by the user (owner, 2026-11-01).
+"""
+The chat model is chosen by the bot, not by the user (owner, 2026-11-01).
 
 The model picker showed raw model names that confused users, so it was
 removed. Every chat runs on the automatic combo; old picker buttons and the
