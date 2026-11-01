@@ -88,7 +88,11 @@ async def test_models_command_opens_settings() -> None:
     renderer = AsyncMock()
     ctx = SimpleNamespace(renderer=renderer)
     event = MessageEvent(
-        platform="telegram", chat_id=1, message_id=2, sender=Sender(id="9"), text="/models"
+        platform="telegram",
+        chat_id=1,
+        message_id=2,
+        sender=Sender(id="9"),
+        text="/models",
     )
 
     assert await _handle_slash_commands(event, ctx, "/models", "fa")
