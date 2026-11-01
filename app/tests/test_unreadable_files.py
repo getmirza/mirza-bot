@@ -46,7 +46,10 @@ async def test_unreadable_file_without_status_message_gets_a_reply() -> None:
     renderer = AsyncMock()
     ctx = SimpleNamespace(renderer=renderer, bot_name="bot")
     await files.handle_file_event(
-        event=_event("a.rar"), ctx=ctx, user_id="u1", locale="en",
+        event=_event("a.rar"),
+        ctx=ctx,
+        user_id="u1",
+        locale="en",
         response_message_id=10,
     )
     renderer.send_text.assert_awaited_once_with(

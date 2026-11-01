@@ -27,13 +27,37 @@ logger = logging.getLogger(__name__)
 # speech, so they are refused up front instead of failing as an empty result
 # (2026-11-01: an .apk was sent to page reading and came back empty).
 UNREADABLE_EXTENSIONS = frozenset({
-    "apk", "aab", "xapk", "ipa", "exe", "msi", "dll", "so", "bin", "dmg", "iso",
-    "img", "deb", "rpm", "jar", "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz",
+    "apk",
+    "aab",
+    "xapk",
+    "ipa",
+    "exe",
+    "msi",
+    "dll",
+    "so",
+    "bin",
+    "dmg",
+    "iso",
+    "img",
+    "deb",
+    "rpm",
+    "jar",
+    "zip",
+    "rar",
+    "7z",
+    "tar",
+    "gz",
+    "tgz",
+    "bz2",
+    "xz",
 })
 
 
 async def _refuse_unreadable(
-    *, event: MessageEvent, ctx: BotRuntimeContext, locale: str,
+    *,
+    event: MessageEvent,
+    ctx: BotRuntimeContext,
+    locale: str,
     response_message_id: int | str,
 ) -> None:
     """Tell the user this kind of file has nothing to read; nothing is charged."""
@@ -87,7 +111,9 @@ async def handle_file_event(  # ruff: ignore[complex-structure]
     ext = file_name.rsplit(".", 1)[-1].lower() if "." in file_name else ""
     if ext in UNREADABLE_EXTENSIONS:
         await _refuse_unreadable(
-            event=event, ctx=ctx, locale=locale,
+            event=event,
+            ctx=ctx,
+            locale=locale,
             response_message_id=response_message_id,
         )
         return
