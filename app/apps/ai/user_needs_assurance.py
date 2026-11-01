@@ -342,7 +342,43 @@ async def _classify_window(since: datetime) -> dict[str, list[dict[str, Any]]]:
             pending_by_reply=pending_by_reply,
             buckets=buckets,
         )
+    _settle_resent_requests(buckets)
     return buckets
+
+
+def _request_key(row: MessageLog, content: str) -> str | None:
+    """Return what makes two sends the same request: the file name, else the text."""
+    if row.file_name:
+        return f"file:{row.file_name}"
+    text = " ".join(content.split())
+    return f"text:{text}" if text else None
+
+
+def _settle_resent_requests(buckets: dict[str, list[dict[str, Any]]]) -> None:
+    """
+    Count an unmet request as met when the user sent it again and got an answer.
+
+    After a failure users often send the same file again; the second send
+    answers the need, so the first must not alert the admin for a day.
+    """
+    answered: dict[tuple[str, str], list[datetime]] = {}
+    for item in buckets["met"]:
+        if item.get("request_key") and item.get("created_at") is not None:
+            key = (str(item["chat_id"]), item["request_key"])
+            answered.setdefault(key, []).append(_as_utc(item["created_at"]))
+    for name in ("unmet_stuck", "unmet_failed", "unmet_silence"):
+        kept = []
+        for item in buckets[name]:
+            key = (str(item["chat_id"]), item.get("request_key") or "")
+            sent = item.get("created_at")
+            later = answered.get(key, [])
+            if sent is not None and any(t > _as_utc(sent) for t in later):
+                item["state"] = "met"
+                item["answered_on_resend"] = True
+                buckets["met"].append(item)
+            else:
+                kept.append(item)
+        buckets[name] = kept
 
 
 async def _load_inbound_requests(
@@ -495,6 +531,7 @@ def _append_outcome_bucket(
         "platform": row.platform or "telegram",
         "content_type": row.content_type,
         "file_name": row.file_name,
+        "request_key": _request_key(row, content),
         "preview": _host_hint(content) or (row.file_name or row.content_type or ""),
         "created_at": row.created_at,
         "age_seconds": _age_seconds(row.created_at, now),

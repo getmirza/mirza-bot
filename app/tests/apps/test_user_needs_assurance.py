@@ -156,9 +156,7 @@ def test_satisfying_reply_rejects_processing_and_errors() -> None:
     assert not is_satisfying_reply(
         content="خطایی رخ داد. لطفاً با ادمین تماس بگیرید.", content_type="text"
     )
-    assert is_satisfying_reply(
-        content="", content_type="document", file_name="out.md"
-    )
+    assert is_satisfying_reply(content="", content_type="document", file_name="out.md")
     assert is_satisfying_reply(
         content="<b>چکیده:</b> متن خلاصه بلند برای کاربر اینجا می‌آید.",
         content_type="text",
@@ -167,7 +165,9 @@ def test_satisfying_reply_rejects_processing_and_errors() -> None:
     assert is_failure_reply(
         content="نتونستم این درخواست رو کامل کنم. کمی بعد دوباره تلاش کن."
     )
-    apology = "پوزش می‌خواهیم؛ در پردازش این درخواست مشکلی پیش آمد. موضوع به تیم فنی گزارش شد."
+    apology = (
+        "پوزش می‌خواهیم؛ در پردازش این درخواست مشکلی پیش آمد. موضوع به تیم فنی گزارش شد."
+    )
     assert not is_satisfying_reply(content=apology, content_type="text")
     assert is_failure_reply(content=apology)
 
@@ -276,3 +276,103 @@ async def test_classification_counts_spam_and_active_users(
     assert len(buckets["inbound_chats"]) == 3
     assert set(buckets["inbound_chats"]) == {"spam-chat", "real-chat"}
     assert [i["message_id"] for i in buckets["unmet_silence"]] == ["r2"]
+
+
+async def _file_message(
+    chat: str,
+    mid: str,
+    at: datetime,
+    *,
+    inbound: bool,
+    reply_to: str | None = None,
+    content: str = "",
+    content_type: str = "document",
+    file_name: str | None = None,
+) -> None:
+    await MessageLog(
+        direction="inbound" if inbound else "outbound",
+        platform="telegram",
+        chat_id=chat,
+        message_id=mid,
+        reply_to_message_id=reply_to,
+        created_at=at,
+        sender_is_bot=False if inbound else None,
+        content=content,
+        content_type=content_type,
+        file_name=file_name,
+    ).save()
+
+
+@pytest.mark.asyncio
+async def test_failed_file_sent_again_and_answered_is_met(
+    db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The user sent the same PDF again after a failure and got the result.
+
+    The first send must not keep the admin alerted for 24 hours
+    (2026-10-31: «The Shepherd Wizard» PDF, answered on the second send).
+    """
+    from apps.ai import pending_tasks
+
+    monkeypatch.setattr(pending_tasks, "all_pending", AsyncMock(return_value=[]))
+    chat = "resent-file-chat"
+    name = "[025] The Shepherd Wizard.pdf"
+    when = datetime.now(UTC) + timedelta(days=3)
+    await _onboarded_user(chat)
+    await _file_message(chat, "first", when, inbound=True, file_name=name)
+    await _file_message(
+        chat,
+        "apology",
+        when + timedelta(minutes=7),
+        inbound=False,
+        reply_to="first",
+        content_type="text",
+        content="هنوز نتونستم این درخواستت رو کامل کنم؛ مشکل از سمت ما بود، نه تو.",
+    )
+    await _file_message(
+        chat, "second", when + timedelta(minutes=8), inbound=True, file_name=name
+    )
+    await _file_message(
+        chat,
+        "result",
+        when + timedelta(minutes=90),
+        inbound=False,
+        reply_to="second",
+        file_name="result.docx",
+    )
+
+    buckets = await _classify_window(when - timedelta(hours=1))
+
+    assert sorted(_msgs(buckets["met"], chat)) == ["first", "second"]
+    for name_ in ("unmet_stuck", "unmet_failed", "unmet_silence"):
+        assert _msgs(buckets[name_], chat) == []
+
+
+@pytest.mark.asyncio
+async def test_different_file_answered_later_keeps_the_first_unmet(
+    db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apps.ai import pending_tasks
+
+    monkeypatch.setattr(pending_tasks, "all_pending", AsyncMock(return_value=[]))
+    chat = "other-file-chat"
+    when = datetime.now(UTC) + timedelta(days=4)
+    await _onboarded_user(chat)
+    await _file_message(chat, "a", when, inbound=True, file_name="a.pdf")
+    await _file_message(
+        chat, "b", when + timedelta(minutes=5), inbound=True, file_name="b.pdf"
+    )
+    await _file_message(
+        chat,
+        "b-result",
+        when + timedelta(minutes=9),
+        inbound=False,
+        reply_to="b",
+        file_name="b.docx",
+    )
+
+    buckets = await _classify_window(when - timedelta(hours=1))
+
+    assert _msgs(buckets["met"], chat) == ["b"]
+    assert _msgs(buckets["unmet_silence"], chat) == ["a"]
