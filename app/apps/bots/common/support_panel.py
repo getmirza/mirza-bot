@@ -41,7 +41,7 @@ REPORT_BUTTONS = 5
 REPORT_INLINE_MAX = 3800
 
 VIEW, REPLY, CLOSE, CLOSE_UNANSWERED = "v", "r", "c", "u"
-TRACE, LIST, CANCEL = "t", "l", "x"
+TRACE, LIST, CANCEL, MESSAGE = "t", "l", "x", "m"
 
 
 def _data(action: str, number: str | int = 0) -> str:
@@ -132,6 +132,18 @@ def _platform(case: dict) -> str:
     return support._PLATFORM_FA.get(case.get("platform", ""), str(case.get("platform")))
 
 
+def _user_message_line(case: dict) -> str:
+    support = _support()
+    body = str(case.get("last_user_text") or "").strip()
+    if body:
+        return f"پیام کاربر:\n{html.escape(body)}"
+    kind = case.get("last_user_type")
+    if kind and kind != "text":
+        label = support._CONTENT_FA.get(str(kind), "پیام")
+        return f"پیام کاربر: [{label}] — با «پیام کاربر» ببین"
+    return "متن پیام کاربر اینجا ذخیره نشده؛ با «پیام کاربر» ببینش."
+
+
 def case_card(case: dict, now: float | None = None) -> str:
     """Everything the owner needs to decide, in a few lines."""
     support = _support()
@@ -143,6 +155,7 @@ def case_card(case: dict, now: float | None = None) -> str:
     ]
     if case.get("opened_at"):
         lines.append(f"باز شده: {support._age(now - float(case['opened_at']))} پیش")
+    lines.append(_user_message_line(case))
     lines.append("")
     if case.get("status") == "resolved":
         lines.append("این پرونده بسته شده است.")
@@ -153,20 +166,31 @@ def case_card(case: dict, now: float | None = None) -> str:
     return "\n".join(lines)
 
 
-def case_keyboard(case: dict, *, with_list: bool = True) -> InlineKeyboard:
+def case_keyboard(
+    case: dict, *, with_list: bool = True, with_message: bool = True
+) -> InlineKeyboard:
+    """
+    Buttons of one case.
+
+    «پیام کاربر» is left out right under the forwarded message itself;
+    «ردیابی» only when the case belongs to a task (else the trace has nothing).
+    """
     number = _support()._number(case)
-    if case.get("status") == "resolved":
-        rows = [[InlineButton("🧾 ردیابی", _data(TRACE, number))]]
-    else:
+    extra = []
+    if with_message:
+        extra.append(InlineButton("👁 پیام کاربر", _data(MESSAGE, number)))
+    if case.get("task_uid"):
+        extra.append(InlineButton("🧾 ردیابی", _data(TRACE, number)))
+    rows: list[list[InlineButton]] = []
+    if case.get("status") != "resolved":
         close = (
             InlineButton("🔒 بستن بدون جواب", _data(CLOSE_UNANSWERED, number))
             if case.get("waiting_since")
             else InlineButton("🔒 بستن پرونده", _data(CLOSE, number))
         )
-        rows = [
-            [InlineButton("✍️ پاسخ به کاربر", _data(REPLY, number))],
-            [close, InlineButton("🧾 ردیابی", _data(TRACE, number))],
-        ]
+        rows += [[InlineButton("✍️ پاسخ به کاربر", _data(REPLY, number))], [close]]
+    if extra:
+        rows.append(extra)
     if with_list:
         rows.append([InlineButton("📋 همه‌ی پرونده‌ها", _data(LIST))])
     return InlineKeyboard(rows=rows)
@@ -333,6 +357,8 @@ async def _dispatch(
     num = support._number(case)
     if action == VIEW:
         await _show(event, ctx, case_card(case), case_keyboard(case))
+    elif action == MESSAGE:
+        await _show_user_message(event, ctx, case)
     elif action == TRACE:
         from apps.bots.common import trace_view
 
@@ -357,6 +383,29 @@ async def _dispatch(
         await _show(event, ctx, result, _back())
     else:
         await _show(event, ctx, "این دکمه دیگر معتبر نیست.", _back())
+
+
+async def _show_user_message(
+    event: CallbackEvent, ctx: BotRuntimeContext, case: dict
+) -> None:
+    """Bring the user's own message (text, voice or file) back into the admin chat."""
+    support = _support()
+    forward = await support._last_forward(case)
+    ids = (forward or {}).get("admin_message_ids") or []
+    source = (forward or {}).get("admin_chat_id")
+    copy = getattr(ctx.renderer, "copy_message", None)
+    if ids and source and copy is not None and str(source) == str(event.chat_id):
+        try:
+            await copy(event.chat_id, ids[0], event.chat_id, reply_to=event.message_id)
+            return
+        except Exception:
+            logger.info("support panel: copy failed", exc_info=True)
+    body = str(case.get("last_user_text") or "").strip()
+    await ctx.renderer.send_text(
+        event.chat_id,
+        f"پیام کاربر:\n{html.escape(body)}" if body else "پیام کاربر دیگر در دسترس نیست.",
+        reply_to=event.message_id,
+    )
 
 
 async def _start_reply(
