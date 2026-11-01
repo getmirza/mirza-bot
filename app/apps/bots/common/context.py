@@ -44,16 +44,12 @@ def reference_code(trace_id: str | None = None) -> str:
 
 def busy_reply(exc: AIRateLimitedError, *, locale: str, source: str) -> ChatReply:
     """Log a classified router 429 and return the ``ai_busy`` notice."""
-    from apps.bots.common.settings import DEFAULT_MODEL
     from utils.i18n import text as t
 
     ref = reference_code(exc.trace_id)
-    # The default combo fails over across models and accounts, so a 429 there
-    # means all of them are exhausted: a service outage that must alert. A
-    # model the user picked can cool down for hours on its own account.
-    chosen = exc.model if exc.model and exc.model != DEFAULT_MODEL else None
-    logger.log(
-        logging.WARNING if chosen else logging.ERROR,
+    # Chats run on the failover combo, so a 429 means every model and account
+    # in it is exhausted: a service outage that must alert.
+    logger.error(
         "AI router busy source=%s ref=%s trace_id=%s model=%s retry_after=%s detail=%s",
         source,
         ref,
@@ -62,11 +58,7 @@ def busy_reply(exc: AIRateLimitedError, *, locale: str, source: str) -> ChatRepl
         exc.retry_after,
         exc.detail,
     )
-    if chosen:
-        notice = t("messages.ai_busy_model", locale=locale, ref=ref, model=chosen)
-    else:
-        notice = t("messages.ai_busy", locale=locale, ref=ref)
-    return failure_reply(notice, "ai_busy")
+    return failure_reply(t("messages.ai_busy", locale=locale, ref=ref), "ai_busy")
 
 
 async def store_message(
@@ -720,16 +712,12 @@ async def chat_completion(
         )
     if not messages:
         messages = [{"role": "user", "content": user_text}]
-    model = None
-    sender_id = str(event.sender.id) if event.sender else None
-    if sender_id:
-        from apps.bots.common.settings import get_user_model
+    from apps.bots.common.settings import DEFAULT_MODEL
 
-        model = await get_user_model(sender_id)
     try:
         return await CompletionClient.complete(
             messages,
-            model=model,
+            model=DEFAULT_MODEL,
             user_id=usso_uid,
             workspace_id=workspace_id,
             audit_source="reply_chat",
@@ -764,16 +752,13 @@ async def extracted_content_completion(
     locale: str = "fa",
 ) -> str:
     """Answer a prompt after the referenced attachment has been extracted."""
-    model = None
-    if sender_id:
-        from apps.bots.common.settings import get_user_model
+    from apps.bots.common.settings import DEFAULT_MODEL
 
-        model = await get_user_model(str(sender_id))
     message = f"[محتوای استخراج‌شده]\n{content}\n\n[درخواست کاربر]\n{prompt}"
     try:
         return await CompletionClient.complete(
             [{"role": "user", "content": message}],
-            model=model,
+            model=DEFAULT_MODEL,
             user_id=user_id,
             workspace_id=workspace_id,
             audit_source=audit_source,

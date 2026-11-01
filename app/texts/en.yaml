@@ -37,9 +37,7 @@ buttons:
   delete: "Delete"
   share_contact: "Share Contact"
   settings: "⚙️ Settings"
-  models: "🧠 Models"
   info: "ℹ️ Info"
-  change_model: "Change Model"
   stt_engine: "🎙 Speech-to-text model"
   stt_standard: "Standard"
   stt_economy: "Economy (1/10 price)"
@@ -176,7 +174,6 @@ messages:
   content_added_to_chat: "Content was added to the conversation. Ask your question now."
   ai_error: "The AI service is temporarily unavailable. Please try again."
   ai_busy: "The AI service is busy right now and could not answer this message. Please send it again in a few minutes.\nReference code: {ref}"
-  ai_busy_model: "The model you chose ({model}) is busy right now and could not answer this message. It may stay busy for a while: pick another model in ⚙️ Settings, or send the message again later.\nReference code: {ref}"
   feedback_received: "Your feedback was received and sent straight to the Mirza team. We will review it shortly. For urgent help you can also message @mahdikiani on Telegram. 🙏"
   support_prompt: |
     Send your problem or question to the Mirza support team in one message: text, voice, photo or file. The answer arrives right here in the bot.
@@ -278,9 +275,6 @@ messages:
     /help
   settings_prompt: "Settings:"
   language_changed: "Your language was updated."
-  model_prompt: "Choose your model:"
-  model_changed: "Model changed to {model}."
-  model_not_allowed: "That model is not allowed."
   stt_engine_prompt: |
     Which model should turn your audio and video into text?
 
