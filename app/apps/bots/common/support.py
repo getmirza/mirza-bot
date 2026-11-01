@@ -19,8 +19,10 @@ Admin side (``ADMIN_CHAT_ID`` on Telegram; ``BALE_ADMIN_CHAT_ID`` only when
 * A reply to a forwarded message or its header is relayed to the user on
   their platform, prefixed with the case number, and the case becomes
   ``answered``. The admin chat gets a delivery receipt.
-* ``/cases`` lists open cases; ``/close <number>`` (or ``/close`` as a reply)
-  resolves a case and tells the user.
+* ``/cases``, bare ``/close`` and bare ``/trace`` show the open cases with
+  inline buttons (reply, close, trace; see ``support_panel``);
+  ``/close <number>`` (or ``/close`` as a reply) resolves a case and tells
+  the user.
 
 Every relayed message has a ``SupportMessage`` row keyed by its source
 message, so a replayed update never forwards or answers twice. Sends go
@@ -783,7 +785,11 @@ async def _handle_user(
 async def handle_callback(
     event: CallbackEvent, ctx: BotRuntimeContext, locale: str
 ) -> bool:
-    """Handle the «انصراف» button under the support prompt."""
+    """Handle the «انصراف» button under the support prompt and the owner's case buttons."""
+    from apps.bots.common import support_panel
+
+    if await support_panel.handle_callback(event, ctx):
+        return True
     if (event.data or "") != CANCEL_CALLBACK:
         return False
     await _guarded(_cancel(event, ctx, locale), "cancel")
@@ -800,15 +806,49 @@ async def _guarded(awaitable: Awaitable[object], what: str) -> None:
 # --- admin side ----------------------------------------------------------
 
 
+async def _answer_chosen_case(
+    event: MessageEvent, ctx: BotRuntimeContext, command: str | None, text_value: str
+) -> bool:
+    """
+    Relay the owner's message to the case chosen with «پاسخ به کاربر».
+
+    True when the message was that answer. A command or a Reply means the
+    owner changed their mind: the choice is forgotten and routing goes on.
+    """
+    from apps.bots.common import support_panel
+
+    chosen = await support_panel.pending_reply_case(event, ctx)
+    if chosen is None:
+        return False
+    await support_panel.clear_reply_pending(event.platform, ctx.bot_name, event.chat_id)
+    if command is not None or event.reply_to is not None:
+        return False
+    if chosen.get("status") == "resolved":
+        await _admin_reply(
+            event, ctx, f"پرونده #{_number(chosen)} بسته شده است؛ پاسخی ارسال نشد."
+        )
+    else:
+        await _guarded(_answer(event, ctx, chosen, text_value), "answer")
+    return True
+
+
 async def _handle_admin(
     event: MessageEvent, ctx: BotRuntimeContext, text_value: str
 ) -> bool:
+    from apps.bots.common import support_panel
+
     command = _command(text_value)
+    if await _answer_chosen_case(event, ctx, command, text_value):
+        return True
+    has_args = len(text_value.split()) > 1
     if command == "/cases":
-        await _guarded(_list_cases(event, ctx), "cases")
+        await _guarded(support_panel.handle_bare_command(event, ctx), "cases")
         return True
     if command == "/close":
-        await _guarded(_close(event, ctx, text_value), "close")
+        if has_args or event.reply_to is not None:
+            await _guarded(_close(event, ctx, text_value), "close")
+        else:
+            await _guarded(support_panel.handle_bare_command(event, ctx), "close")
         return True
     if command == "/report":
         await _guarded(_report(event, ctx, text_value), "report")
@@ -816,7 +856,10 @@ async def _handle_admin(
     if command == "/trace":
         from apps.bots.common import trace_view
 
-        await _guarded(trace_view.handle_command(event, ctx, text_value), "trace")
+        if has_args or event.reply_to is not None:
+            await _guarded(trace_view.handle_command(event, ctx, text_value), "trace")
+        else:
+            await _guarded(support_panel.handle_bare_command(event, ctx), "trace")
         return True
     if event.reply_to is None:
         return False
@@ -864,11 +907,13 @@ async def _report(event: MessageEvent, ctx: BotRuntimeContext, text_value: str) 
             event, ctx, f"گزارش آماده نشد ({type(exc).__name__}). چند لحظه بعد دوباره /report بزن."
         )
         return
-    await _admin_reply(event, ctx, body)
+    from apps.bots.common import support_panel
+
+    await support_panel.send_report(event, ctx, body)
 
 
 def _user_renderer(
-    event: MessageEvent, ctx: BotRuntimeContext, case: dict
+    event: MessageEvent | CallbackEvent, ctx: BotRuntimeContext, case: dict
 ) -> tuple[EventRenderer | None, bool]:
     """Return the renderer of the case's bot and whether it is this bot."""
     if case["platform"] == event.platform and case["bot_name"] == ctx.bot_name:
@@ -988,31 +1033,6 @@ def _age(seconds: float) -> str:
     return f"{hours // 24} روز"
 
 
-async def _list_cases(event: MessageEvent, ctx: BotRuntimeContext) -> None:
-    rows = (
-        await _cases()
-        .find({"kind": SUPPORT_KIND, "status": {"$ne": "resolved"}})
-        .sort("opened_at", 1)
-        .to_list(length=50)
-    )
-    if not rows:
-        await _admin_reply(event, ctx, "هیچ پرونده‌ی باز پشتیبانی‌ای نیست ✅")
-        return
-    now = time.time()
-    lines = [f"📋 پرونده‌های باز پشتیبانی ({len(rows)}):"]
-    for row in rows:
-        if row.get("waiting_since"):
-            state = f"⏳ منتظر پاسخ، {_age(now - float(row['waiting_since']))}"
-        else:
-            answered = float(row.get("answered_at") or now)
-            state = f"✅ پاسخ داده شد، {_age(now - answered)} پیش"
-        platform = _PLATFORM_FA.get(row.get("platform", ""), row.get("platform"))
-        who = html.escape(str(row.get("user_label") or row.get("chat_id")))
-        lines.append(f"#{_number(row)} · {platform} · {who} · {state}")
-    lines.append("بستن: /close شماره · پرونده‌ی درخواست: /trace شماره یا کد · وضعیت الان: /report")
-    await _admin_reply(event, ctx, "\n".join(lines))
-
-
 async def _case_to_close(
     event: MessageEvent, ctx: BotRuntimeContext, text_value: str
 ) -> dict | None:
@@ -1078,6 +1098,20 @@ async def _close(event: MessageEvent, ctx: BotRuntimeContext, text_value: str) -
             "(به کاربر پیامی نمی‌رود).",
         )
         return
+    await _admin_reply(event, ctx, await close_case(event, ctx, case))
+
+
+async def close_case(
+    event: MessageEvent | CallbackEvent, ctx: BotRuntimeContext, case: dict
+) -> str:
+    """
+    Resolve *case* (the caller already decided an unanswered close is wanted).
+
+    Returns the owner-facing result line; the user is told unless the case
+    was still waiting for an answer.
+    """
+    number = _number(case)
+    unanswered = bool(case.get("waiting_since"))
     closed = await _cases().find_one_and_update(
         {"case_id": case["case_id"], "status": {"$ne": "resolved"}},
         {
@@ -1090,8 +1124,7 @@ async def _close(event: MessageEvent, ctx: BotRuntimeContext, text_value: str) -
         },
     )
     if closed is None:
-        await _admin_reply(event, ctx, f"پرونده #{number} قبلاً بسته شده است.")
-        return
+        return f"پرونده #{number} قبلاً بسته شده است."
     _case_event(
         case,
         "support.closed",
@@ -1099,12 +1132,7 @@ async def _close(event: MessageEvent, ctx: BotRuntimeContext, text_value: str) -
         f"case #{number}" + (" without an answer" if unanswered else ""),
     )
     if unanswered:
-        await _admin_reply(
-            event,
-            ctx,
-            f"🔒 پرونده #{number} بی‌جواب بسته شد؛ به کاربر پیامی نرفت.",
-        )
-        return
+        return f"🔒 پرونده #{number} بی‌جواب بسته شد؛ به کاربر پیامی نرفت."
     renderer, _same = _user_renderer(event, ctx, case)
     told = False
     if renderer is not None:
@@ -1117,12 +1145,10 @@ async def _close(event: MessageEvent, ctx: BotRuntimeContext, text_value: str) -
                 )
             )
             told = True
-    await _admin_reply(
-        event,
-        ctx,
+    return (
         f"🔒 پرونده #{number} بسته شد و به کاربر اطلاع داده شد."
         if told
-        else f"🔒 پرونده #{number} بسته شد، ولی پیام بستن به کاربر نرسید.",
+        else f"🔒 پرونده #{number} بسته شد، ولی پیام بستن به کاربر نرسید."
     )
 
 
