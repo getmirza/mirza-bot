@@ -1,4 +1,8 @@
-"""Detect a plain-language "what is my coin balance?" question in free chat.
+# ruff: noqa: RUF001, SIM905
+# (Persian letters look like Latin ones to RUF001; word lists are kept as plain
+# split strings because they read better than long list literals.)
+"""
+Detect a plain-language balance question in free chat.
 
 The coin balance is owned by Mirza itself, so such a question must never reach
 the chat model (it cannot see the balance and would claim it has no access).
