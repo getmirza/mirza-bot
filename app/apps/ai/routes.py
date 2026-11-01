@@ -996,8 +996,68 @@ async def _deliver_result_inner(payload: TaskWebhookPayload, content_type: str) 
         locale=str(locale),
         user_prompt=user_prompt,
     )
+    await _send_result_notes(renderer, chat_id, payload, meta, str(locale))
+
+
+async def _send_result_notes(
+    renderer: BotRenderer,
+    chat_id: int | str,
+    payload: TaskWebhookPayload,
+    meta: dict,
+    locale: str,
+) -> None:
+    """After a transcript: say if the backup or the standard model wrote it."""
     if payload.ran_on_hedge:
-        await _send_hedge_notice(renderer, chat_id, meta, str(locale))
+        await _send_hedge_notice(renderer, chat_id, meta, locale)
+    elif language := (payload.meta_data or {}).get("economy_language"):
+        await _send_notice(
+            renderer,
+            chat_id,
+            meta,
+            text(
+                "messages.economy_other_language_notice",
+                locale=locale,
+                language=language_name(str(language), locale),
+            ),
+        )
+
+
+# Names for the languages users send most, for the economy notice; anything
+# else is shown as its code.
+_LANGUAGE_NAMES = {
+    "fa": {
+        "ar": "عربی", "tr": "ترکی", "de": "آلمانی", "fr": "فرانسوی",
+        "ru": "روسی", "es": "اسپانیایی", "it": "ایتالیایی", "pt": "پرتغالی",
+        "ur": "اردو", "hi": "هندی", "ps": "پشتو", "az": "آذربایجانی",
+        "tg": "تاجیکی", "zh": "چینی", "ja": "ژاپنی", "ko": "کره‌ای",
+        "nl": "هلندی", "he": "عبری", "hy": "ارمنی", "ka": "گرجی",
+    },
+    "en": {
+        "ar": "Arabic", "tr": "Turkish", "de": "German", "fr": "French",
+        "ru": "Russian", "es": "Spanish", "it": "Italian", "pt": "Portuguese",
+        "ur": "Urdu", "hi": "Hindi", "ps": "Pashto", "az": "Azerbaijani",
+        "tg": "Tajik", "zh": "Chinese", "ja": "Japanese", "ko": "Korean",
+        "nl": "Dutch", "he": "Hebrew", "hy": "Armenian", "ka": "Georgian",
+    },
+}  # fmt: skip
+
+
+def language_name(code: str, locale: str) -> str:
+    """Return the language name for ``code`` in the user's locale."""
+    names = _LANGUAGE_NAMES.get(locale) or _LANGUAGE_NAMES["fa"]
+    return names.get(code, code)
+
+
+async def _send_notice(
+    renderer: BotRenderer, chat_id: int | str, meta: dict, body: str
+) -> None:
+    """Send a short note after a delivered result. Best effort."""
+    try:
+        await renderer.send_text(
+            chat_id, body, reply_to=_as_message_id(meta.get("reply_to_message_id"))
+        )
+    except Exception:
+        logger.warning("notice not sent chat=%s", chat_id, exc_info=True)
 
 
 async def _send_hedge_notice(
@@ -1176,7 +1236,42 @@ async def _notify_admin_task_error(
 
 
 # Our own fixed failure codes; anything else stays out of the stored reason.
-_PLAIN_FAILURE_CODES = frozenset({"completed_without_result"})
+_PLAIN_FAILURE_CODES = frozenset(
+    {"completed_without_result", "unsupported_language", "no_clear_speech"}
+)
+# ai-toolkit codes for files the local speech model refused, and their text.
+_LOCAL_STT_REFUSALS = {
+    "unsupported_language": "messages.stt_language_unsupported",
+    "no_clear_speech": "messages.stt_no_clear_speech",
+}
+
+
+async def _show_local_stt_refusal(
+    renderer: BotRenderer | None,
+    payload: TaskWebhookPayload,
+    meta: dict,
+    raw_error: str,
+) -> bool:
+    """
+    Explain a file the local speech model refused; True when it was one.
+
+    The codes: another language without credit for the standard model, or
+    almost no words for the audio length.
+    """
+    key = _LOCAL_STT_REFUSALS.get(raw_error.strip())
+    if not key:
+        return False
+    await _show_task_error(
+        renderer,
+        payload=payload,
+        meta=meta,
+        error_text=text(key, locale=str(meta.get("locale") or "fa")),
+        raw_error=raw_error,
+        upstream_credit=False,
+        insufficient=False,
+        notify_admin=False,
+    )
+    return True
 
 
 def _task_failure_reason(
@@ -1266,9 +1361,11 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
         )
 
     renderer = get_renderer(str(bot_name)) if bot_name else None
+    # A file the local speech model refused on purpose (ai-toolkit 0.1.115):
+    # nothing was billed and a retry gives the same answer.
     if await _handle_auxiliary_task_error(
         payload, meta, renderer, raw_error=raw_error, insufficient=insufficient
-    ):
+    ) or await _show_local_stt_refusal(renderer, payload, meta, raw_error):
         await pending_tasks.remove(payload.uid)
         return
 

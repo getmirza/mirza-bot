@@ -259,6 +259,22 @@ _FETCH_MAP: dict[str, tuple[str, str]] = {
 }
 
 
+# ai-toolkit codes for files the local speech model refused (see routes).
+LOCAL_STT_REFUSAL_CODES = frozenset({"unsupported_language", "no_clear_speech"})
+# Toolkit task meta the result notes read; the rest of the stored routing
+# meta stays the bot's own.
+_TOOLKIT_NOTE_KEYS = ("economy_language", "served_by", "hedged")
+
+
+def _with_toolkit_notes(task_meta: dict, data: dict) -> dict:
+    """Return the bot's meta plus the toolkit's result-note markers."""
+    toolkit_meta = data.get("meta_data") or {}
+    notes = {
+        key: toolkit_meta[key] for key in _TOOLKIT_NOTE_KEYS if key in toolkit_meta
+    }
+    return {**task_meta, **notes} if notes else task_meta
+
+
 async def _handle_poll_completed(task: dict, data: dict, label: str, ct: str) -> None:
     from apps.ai.routes import _deliver_result
 
@@ -284,7 +300,7 @@ async def _handle_poll_completed(task: dict, data: dict, label: str, ct: str) ->
     payload = TaskWebhookPayload(
         uid=task_uid,
         task_status="completed",
-        meta_data=task_meta,
+        meta_data=_with_toolkit_notes(task_meta, data),
         result=result,
         task_end_at=data.get("task_end_at"),
         provider_meta=data.get("provider_meta"),
@@ -301,6 +317,9 @@ async def _handle_poll_error(task: dict, data: dict, label: str, ct: str) -> Non
     task_uid = task["task_uid"]
     task_meta = task.get("meta_data") or {}
     error_result = data.get("result") or data.get("error") or "Unknown error"
+    if str(data.get("task_report") or "").strip() in LOCAL_STT_REFUSAL_CODES:
+        # A deliberate refusal (ai-toolkit 0.1.115) keeps its own message.
+        error_result = str(data["task_report"]).strip()
     logger.warning("Poller: %s task %s error: %s", label, task_uid, error_result[:200])
 
     payload = TaskWebhookPayload(
