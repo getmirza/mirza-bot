@@ -1,4 +1,4 @@
-# ruff: file-ignore[RUF001, SIM905]
+# ruff: file-ignore[ambiguous-unicode-character-string, split-static-string]
 # (Persian letters look like Latin ones to RUF001; word lists are kept as plain
 # split strings because they read better than long list literals.)
 """
