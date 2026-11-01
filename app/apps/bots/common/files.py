@@ -23,6 +23,26 @@ from utils.i18n import text
 
 logger = logging.getLogger(__name__)
 
+# Programs, archives and disk images: nothing in them can be read as text or
+# speech, so they are refused up front instead of failing as an empty result
+# (2026-11-01: an .apk was sent to page reading and came back empty).
+UNREADABLE_EXTENSIONS = frozenset({
+    "apk", "aab", "xapk", "ipa", "exe", "msi", "dll", "so", "bin", "dmg", "iso",
+    "img", "deb", "rpm", "jar", "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz",
+})
+
+
+async def _refuse_unreadable(
+    *, event: MessageEvent, ctx: BotRuntimeContext, locale: str,
+    response_message_id: int | str,
+) -> None:
+    """Tell the user this kind of file has nothing to read; nothing is charged."""
+    message = text("messages.file_type_unreadable", locale=locale)
+    if response_message_id != event.message_id:
+        await ctx.renderer.edit_message(event.chat_id, response_message_id, message)
+    else:
+        await ctx.renderer.send_text(event.chat_id, message, reply_to=event.message_id)
+
 
 async def _download_attached(
     *,
@@ -65,6 +85,12 @@ async def handle_file_event(  # ruff: ignore[complex-structure]
 
     file_name = event.file.file_name or "file.bin"
     ext = file_name.rsplit(".", 1)[-1].lower() if "." in file_name else ""
+    if ext in UNREADABLE_EXTENSIONS:
+        await _refuse_unreadable(
+            event=event, ctx=ctx, locale=locale,
+            response_message_id=response_message_id,
+        )
+        return
     if ext in SUPPORTED_EXTENSIONS:
         downloaded = await _download_attached(
             event=event,
