@@ -24,11 +24,12 @@ import html
 import logging
 import time
 from datetime import UTC, datetime
+from types import ModuleType
 
 from pymongo.errors import DuplicateKeyError
 
 from apps.bots.common.events import CallbackEvent, MessageEvent
-from apps.bots.common.handler_context import BotRuntimeContext
+from apps.bots.common.handler_context import BotRuntimeContext, EventRenderer
 from apps.bots.common.keyboards import InlineButton, InlineKeyboard
 from apps.bots.common.models import SupportPending
 
@@ -39,14 +40,15 @@ MAX_BUTTONS = 20
 REPORT_BUTTONS = 5
 REPORT_INLINE_MAX = 3800
 
-VIEW, REPLY, CLOSE, CLOSE_UNANSWERED, TRACE, LIST, CANCEL = "v", "r", "c", "u", "t", "l", "x"
+VIEW, REPLY, CLOSE, CLOSE_UNANSWERED = "v", "r", "c", "u"
+TRACE, LIST, CANCEL = "t", "l", "x"
 
 
 def _data(action: str, number: str | int = 0) -> str:
     return f"{CALLBACK}{action}:{number}"
 
 
-def _support():
+def _support() -> ModuleType:
     from apps.bots.common import support
 
     return support
@@ -184,10 +186,11 @@ def list_text(cases: list[dict], now: float | None = None) -> str:
     now = now or time.time()
     support = _support()
     lines = [f"📋 پرونده‌های باز پشتیبانی ({len(cases)}):"]
-    for case in cases:
-        lines.append(
-            f"#{support._number(case)} · {_platform(case)} · {_who(case)} · {_state(case, now)}"
-        )
+    lines.extend(
+        f"#{support._number(case)} · {_platform(case)} · {_who(case)}"
+        f" · {_state(case, now)}"
+        for case in cases
+    )
     lines.append("")
     lines.append("برای هر پرونده روی دکمه‌اش بزن.")
     return "\n".join(lines)
@@ -214,7 +217,12 @@ def report_keyboard(cases: list[dict]) -> InlineKeyboard | None:
 # --- bare commands ---------------------------------------------------------
 
 
-async def _send_picker(renderer, chat_id, cases: list[dict], reply_to=None) -> None:
+async def _send_picker(
+    renderer: EventRenderer,
+    chat_id: int | str,
+    cases: list[dict],
+    reply_to: int | str | None = None,
+) -> None:
     if not cases:
         await renderer.send_text(
             chat_id, "هیچ پرونده‌ی باز پشتیبانی‌ای نیست ✅", reply_to=reply_to
@@ -333,19 +341,7 @@ async def _dispatch(
             ctx.renderer, event.chat_id, handle, label=f"پرونده #{num}"
         )
     elif action == REPLY:
-        if case.get("status") == "resolved":
-            await _show(event, ctx, f"پرونده #{num} بسته شده است؛ پاسخی ارسال نمی‌شود.", _back())
-            return
-        await _set_reply_pending(event, ctx, case)
-        cancel = InlineKeyboard(
-            rows=[[InlineButton("انصراف", _data(CANCEL, num))]]
-        )
-        await ctx.renderer.send_inline_text(
-            event.chat_id,
-            f"✍️ پیامت را برای کاربر پرونده #{num} بنویس (متن، ویس، عکس یا فایل).\n"
-            "همین که بفرستی، به کاربر می‌رسد.",
-            cancel,
-        )
+        await _start_reply(event, ctx, case)
     elif action in (CLOSE, CLOSE_UNANSWERED):
         if action == CLOSE and case.get("waiting_since"):
             # A stale card: the user wrote again after it was shown.
@@ -361,6 +357,25 @@ async def _dispatch(
         await _show(event, ctx, result, _back())
     else:
         await _show(event, ctx, "این دکمه دیگر معتبر نیست.", _back())
+
+
+async def _start_reply(
+    event: CallbackEvent, ctx: BotRuntimeContext, case: dict
+) -> None:
+    num = _support()._number(case)
+    if case.get("status") == "resolved":
+        await _show(
+            event, ctx, f"پرونده #{num} بسته شده است؛ پاسخی ارسال نمی‌شود.", _back()
+        )
+        return
+    await _set_reply_pending(event, ctx, case)
+    cancel = InlineKeyboard(rows=[[InlineButton("انصراف", _data(CANCEL, num))]])
+    await ctx.renderer.send_inline_text(
+        event.chat_id,
+        f"✍️ پیامت را برای کاربر پرونده #{num} بنویس (متن، ویس، عکس یا فایل).\n"
+        "همین که بفرستی، به کاربر می‌رسد.",
+        cancel,
+    )
 
 
 def _back() -> InlineKeyboard:

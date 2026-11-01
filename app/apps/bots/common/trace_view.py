@@ -234,7 +234,8 @@ async def show_trace(
         logger.warning("trace lookup failed for %s", handle, exc_info=True)
         await renderer.send_text(
             chat_id,
-            f"دفتر رویدادها جواب نداد ({type(exc).__name__}). چند لحظه بعد دوباره امتحان کن.",
+            f"دفتر رویدادها جواب نداد ({type(exc).__name__}). "
+            "چند لحظه بعد دوباره امتحان کن.",
             reply_to=reply_to,
         )
         return
@@ -263,8 +264,6 @@ async def show_trace(
         kb.InlineKeyboard(rows=[[button]]),
         reply_to=reply_to,
     )
-
-
 
 
 async def handle_callback(event: CallbackEvent, ctx: BotRuntimeContext) -> bool:

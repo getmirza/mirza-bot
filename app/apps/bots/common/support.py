@@ -806,29 +806,40 @@ async def _guarded(awaitable: Awaitable[object], what: str) -> None:
 # --- admin side ----------------------------------------------------------
 
 
+async def _answer_chosen_case(
+    event: MessageEvent, ctx: BotRuntimeContext, command: str | None, text_value: str
+) -> bool:
+    """
+    Relay the owner's message to the case chosen with «پاسخ به کاربر».
+
+    True when the message was that answer. A command or a Reply means the
+    owner changed their mind: the choice is forgotten and routing goes on.
+    """
+    from apps.bots.common import support_panel
+
+    chosen = await support_panel.pending_reply_case(event, ctx)
+    if chosen is None:
+        return False
+    await support_panel.clear_reply_pending(event.platform, ctx.bot_name, event.chat_id)
+    if command is not None or event.reply_to is not None:
+        return False
+    if chosen.get("status") == "resolved":
+        await _admin_reply(
+            event, ctx, f"پرونده #{_number(chosen)} بسته شده است؛ پاسخی ارسال نشد."
+        )
+    else:
+        await _guarded(_answer(event, ctx, chosen, text_value), "answer")
+    return True
+
+
 async def _handle_admin(
     event: MessageEvent, ctx: BotRuntimeContext, text_value: str
 ) -> bool:
     from apps.bots.common import support_panel
 
     command = _command(text_value)
-    chosen = await support_panel.pending_reply_case(event, ctx)
-    if chosen is not None and command is None and event.reply_to is None:
-        # The owner tapped «پاسخ به کاربر»: this message is the answer.
-        await support_panel.clear_reply_pending(
-            event.platform, ctx.bot_name, event.chat_id
-        )
-        if chosen.get("status") == "resolved":
-            await _admin_reply(
-                event, ctx, f"پرونده #{_number(chosen)} بسته شده است؛ پاسخی ارسال نشد."
-            )
-        else:
-            await _guarded(_answer(event, ctx, chosen, text_value), "answer")
+    if await _answer_chosen_case(event, ctx, command, text_value):
         return True
-    if chosen is not None:  # a command or a reply: the owner changed their mind
-        await support_panel.clear_reply_pending(
-            event.platform, ctx.bot_name, event.chat_id
-        )
     has_args = len(text_value.split()) > 1
     if command == "/cases":
         await _guarded(support_panel.handle_bare_command(event, ctx), "cases")
