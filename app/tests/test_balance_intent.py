@@ -67,6 +67,7 @@ async def _send(
         platform=platform,
         renderer=renderer,
         capabilities=PlatformCapabilities(max_text_chars=4096),
+        bot_username="mirza_bot",
     )
     event = MessageEvent(
         platform=platform,
@@ -112,7 +113,7 @@ async def test_ordinary_text_still_goes_to_chat() -> None:
 @pytest.mark.asyncio
 async def test_group_chat_never_shows_balance() -> None:
     _, chat, balance = await _send(
-        "چقدر سکه دارم؟", platform="telegram", chat_type="group"
+        "@mirza_bot چقدر سکه دارم؟", platform="telegram", chat_type="group"
     )
 
     balance.assert_not_called()

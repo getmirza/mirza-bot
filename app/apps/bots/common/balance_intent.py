@@ -26,7 +26,7 @@ _FILLERS = frozenset(
     "چقدر چقدره چند چنده چندتا تعداد میزان مقدار دارم من ام م هام هامو های مو "
     "هست هستش است الان لطفا ببینم بگو بگید بگین بدونم می خوام میخوام نشون بده "
     "بهم به مونده مانده باقی باقیمونده باقیمانده کل حساب حسابم اکانت کیف پول "
-    "پولم الآن فعلی فعلا رو".split()
+    "پولم الآن فعلی فعلا رو تا".split()
 )
 # Words that show the user asks about their own quantity (needed with «سکه»).
 _QUANTITY_MARKERS = frozenset(
@@ -52,7 +52,7 @@ def _topic_of(token: str) -> str | None:
 def is_balance_question(text_value: str) -> bool:
     """Return True when the whole message just asks for the user's balance."""
     tokens = _tokens(text_value)
-    if not tokens or len(tokens) > 6:
+    if not tokens or len(tokens) > 8:
         return False
     topics: list[str] = []
     for token in tokens:
