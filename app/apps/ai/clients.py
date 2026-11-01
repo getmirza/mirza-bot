@@ -174,6 +174,17 @@ def _webhook_headers() -> dict[str, str] | None:
     return {"x-api-key": key} if key else None
 
 
+def _refresh(refresh: bool) -> dict[str, dict[str, str]]:
+    """
+    Return the request option that asks AI Toolkit for a fresh run.
+
+    Without it the Toolkit reuses earlier work on the same file (a finished
+    result, or pages a failed attempt already paid for). Only an admin's
+    explicit re-run sets it (apps/ai/replay.py).
+    """
+    return {"params": {"refresh": "true"}} if refresh else {}
+
+
 class OCRClient:
     """Submit OCR tasks to AI Toolkit and receive results via webhook."""
 
@@ -184,6 +195,7 @@ class OCRClient:
         webhook_url: str,
         meta_data: dict | None = None,
         workspace_id: str | None = None,
+        refresh: bool = False,
     ) -> dict:
         """Submit an OCR task to AI Toolkit."""
         payload: dict[str, object] = {
@@ -197,10 +209,7 @@ class OCRClient:
         if headers := _webhook_headers():
             payload["webhook_custom_headers"] = headers
         async with task_lifecycle.timed_submit("ocr"), toolkit_client() as c:
-            resp = await c.post(
-                "/ocrs",
-                json=payload,
-            )
+            resp = await c.post("/ocrs", json=payload, **_refresh(refresh))
             resp.raise_for_status()
             return resp.json()
 
@@ -224,6 +233,7 @@ class TranscribeClient:
         meta_data: dict | None = None,
         workspace_id: str | None = None,
         provider: str | None = None,
+        refresh: bool = False,
     ) -> dict:
         """Submit a transcription task to AI Toolkit."""
         payload: dict[str, object] = {
@@ -245,10 +255,7 @@ class TranscribeClient:
             task_lifecycle.timed_submit("transcribe"),
             toolkit_client() as c,
         ):
-            resp = await c.post(
-                "/transcribes",
-                json=payload,
-            )
+            resp = await c.post("/transcribes", json=payload, **_refresh(refresh))
             resp.raise_for_status()
             return resp.json()
 
@@ -291,6 +298,7 @@ class YoutubeClient:
         webhook_url: str | None = None,
         meta_data: dict | None = None,
         workspace_id: str | None = None,
+        refresh: bool = False,
     ) -> dict:
         """Submit a YouTube transcription task."""
         payload: dict[str, object] = {"video_id": video_id, "user_id": user_id}
@@ -306,7 +314,7 @@ class YoutubeClient:
             task_lifecycle.timed_submit("youtube"),
             toolkit_client() as c,
         ):
-            resp = await c.post("/youtube", json=payload)
+            resp = await c.post("/youtube", json=payload, **_refresh(refresh))
             resp.raise_for_status()
             return resp.json()
 
@@ -329,6 +337,7 @@ class WebpageClient:
         webhook_url: str,
         meta_data: dict | None = None,
         workspace_id: str | None = None,
+        refresh: bool = False,
     ) -> dict:
         """Submit a webpage extraction task."""
         payload: dict[str, object] = {
@@ -345,7 +354,7 @@ class WebpageClient:
             task_lifecycle.timed_submit("webpage"),
             toolkit_client() as c,
         ):
-            resp = await c.post("/webpages", json=payload)
+            resp = await c.post("/webpages", json=payload, **_refresh(refresh))
             resp.raise_for_status()
             return resp.json()
 

@@ -366,6 +366,8 @@ async def submit_ocr_url(
     user_id: str,
     meta_data: dict,
     workspace_id: str | None = None,
+    *,
+    refresh: bool = False,
 ) -> str | None:
     """Submit OCR for a remote file URL."""
     result = await OCRClient.submit(
@@ -374,6 +376,7 @@ async def submit_ocr_url(
         webhook_url=webhook_url_for("ocr_webhook"),
         meta_data=meta_data,
         workspace_id=workspace_id,
+        refresh=refresh,
     )
     return str(result.get("uid") or result.get("id") or "") or None
 
@@ -407,6 +410,8 @@ async def submit_transcribe_url(
     user_id: str,
     meta_data: dict,
     workspace_id: str | None = None,
+    *,
+    refresh: bool = False,
 ) -> str | None:
     """Submit transcribe for a remote file URL."""
     provider = await _transcribe_provider(meta_data)
@@ -417,6 +422,7 @@ async def submit_transcribe_url(
         meta_data=meta_data,
         workspace_id=workspace_id,
         provider=provider,
+        refresh=refresh,
     )
     return str(result.get("uid") or result.get("id") or "") or None
 

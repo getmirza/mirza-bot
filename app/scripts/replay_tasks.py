@@ -70,7 +70,11 @@ async def main() -> None:
     parser.add_argument("uids", nargs="*", help="Toolkit task uids to replay")
     parser.add_argument("--user", help="usso user id: replay their failed tasks")
     parser.add_argument("--since-hours", type=float, default=24)
-    parser.add_argument("--force", action="store_true", help="replay non-error tasks")
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="replay non-error tasks too, running fresh (no reused result)",
+    )
     parser.add_argument("--yes", action="store_true", help="actually replay")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -90,7 +94,7 @@ async def main() -> None:
             logger.info("would replay %s %s  (%s)", kind or "?", uid, note)
             continue
         try:
-            outcome = await replay_task(uid, kind, force=args.force)
+            outcome = await replay_task(uid, kind, force=args.force, fresh=args.force)
         except ReplayError as exc:
             logger.info("skip %s: %s", uid, exc)
             continue
