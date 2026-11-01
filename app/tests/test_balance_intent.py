@@ -81,7 +81,7 @@ async def _send(
     balance = AsyncMock(return_value="موجودی تو: ۱۲ سکه")
     with (
         patch(
-            "apps.bots.common.handlers.messages.resolve_verified_user",
+            "apps.bots.common.handler_context.resolve_verified_user",
             AsyncMock(return_value=_ok_verified(telegram_user_id="123")),
         ),
         patch("apps.bots.common.handlers.messages._handle_chat_text", chat),
