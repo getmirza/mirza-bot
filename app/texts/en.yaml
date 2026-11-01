@@ -191,6 +191,7 @@ messages:
   support_closed: "Support case {number} is closed. Thank you for telling us 🙏 If you need help again, tap 💬 Support."
   context_limit_exceeded: "This conversation or document is too long for the model. Send a shorter message, reply to a shorter chain, or use a smaller document."
   file_processing_error: "An error occurred while processing the file."
+  file_type_unreadable: "This kind of file (such as an app installer or an archive) has nothing to read, and nothing was charged. Send a document, image, audio or video instead."
   convert_failed_service: "Could not convert to {format}: the conversion service returned an error. Please press the button again in a few minutes. Reference: {ref}"
   convert_failed_download: "The {format} file was created, but downloading it from storage failed. Please press the button again in a moment. Reference: {ref}"
   convert_failed_send: "The {format} file is ready, but sending it through the messenger failed. Please try again shortly. Reference: {ref}"
