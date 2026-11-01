@@ -99,7 +99,6 @@ def settings_language_keyboard(current_lang: str = "fa") -> InlineKeyboard:
                 )
                 for lang in LANGUAGES
             ],
-            [InlineButton(button("change_model"), callback_data="settings:model:menu")],
             [InlineButton(button("stt_engine"), callback_data="settings:stt:menu")],
         ]
     )
@@ -118,25 +117,6 @@ def settings_stt_keyboard(current_engine: str) -> InlineKeyboard:
         ]
         for engine in STT_ENGINES
     ]
-    rows.append([InlineButton(button("back"), callback_data="settings:lang:menu")])
-    return InlineKeyboard(rows=rows)
-
-
-def settings_model_keyboard(current_model: str) -> InlineKeyboard:
-    """
-    Build model selection inline keyboard.
-
-    A stored model that left the allowlist is served as the default model,
-    so the default is the one marked current.
-    """
-    from apps.bots.common.settings import AVAILABLE_MODELS, DEFAULT_MODEL
-
-    if current_model not in AVAILABLE_MODELS:
-        current_model = DEFAULT_MODEL
-    rows: list[list[InlineButton]] = []
-    for model in AVAILABLE_MODELS:
-        label = f"{'✅ ' if model == current_model else ''}{model}"
-        rows.append([InlineButton(label, callback_data=f"settings:model:{model}")])
     rows.append([InlineButton(button("back"), callback_data="settings:lang:menu")])
     return InlineKeyboard(rows=rows)
 

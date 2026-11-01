@@ -284,38 +284,6 @@ class TestSettings:
         assert updated is not None
         assert updated.preferred_language == "en"
 
-    def test_is_allowed_model(self) -> None:
-        assert settings.is_allowed_model(settings.DEFAULT_MODEL)
-        assert not settings.is_allowed_model("evil/not-a-model")
-
-    @pytest.mark.asyncio
-    async def test_set_preferred_model_rejects_non_allowlisted(self) -> None:
-        user = BotUser(
-            user_id="u-model",
-            platform_user_id="tg-model",
-            telegram_user_id="tg-model",
-            preferred_model=settings.DEFAULT_MODEL,
-            phone_verified=True,
-        )
-        await user.save()
-        result = await settings.set_preferred_model("tg-model", "evil/not-a-model")
-        assert result is None
-        refreshed = await onboarding.get_bot_user("tg-model")
-        assert refreshed is not None
-        assert refreshed.preferred_model == settings.DEFAULT_MODEL
-
-    @pytest.mark.asyncio
-    async def test_get_user_model_falls_back_when_not_allowlisted(self) -> None:
-        user = BotUser(
-            user_id="u-model2",
-            platform_user_id="tg-model2",
-            telegram_user_id="tg-model2",
-            preferred_model="legacy/disallowed-model",
-            phone_verified=True,
-        )
-        await user.save()
-        assert await settings.get_user_model("tg-model2") == settings.DEFAULT_MODEL
-
 
 class TestBilling:
     @pytest.mark.asyncio

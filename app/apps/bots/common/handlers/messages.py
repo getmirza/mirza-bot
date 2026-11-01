@@ -9,7 +9,7 @@ from apps.ai.clients import (
     InsufficientCreditsError,
     OpenRouterCreditsExhaustedError,
 )
-from apps.bots.common import context, referrals, settings, support, team_invites
+from apps.bots.common import context, referrals, support, team_invites
 from apps.bots.common import keyboards as kb
 from apps.bots.common.auth_gate import VerifiedUserStatus, resolve_verified_user
 from apps.bots.common.caption_classify import (
@@ -281,7 +281,8 @@ async def _handle_slash_commands(
         await _send_version(event, ctx, locale)
         return True
     if is_command(text_value, "/models"):
-        await _send_models(event, ctx, locale)
+        # The model picker is gone; old habits land on settings.
+        await _send_settings(event, ctx, locale)
         return True
     return False
 
@@ -334,24 +335,6 @@ async def _send_version(
     await ctx.renderer.send_text(
         event.chat_id,
         text("messages.version", locale=locale, version=app_version()),
-        reply_to=event.message_id,
-    )
-
-
-async def _send_models(
-    event: MessageEvent, ctx: BotRuntimeContext, locale: str
-) -> None:
-    """Send the current model and its settings keyboard."""
-    messenger_id = event_user_id(event)
-    current_model = (
-        await settings.get_user_model(messenger_id)
-        if messenger_id
-        else settings.DEFAULT_MODEL
-    )
-    await ctx.renderer.send_inline_text(
-        event.chat_id,
-        text("messages.model_prompt", locale=locale),
-        kb.settings_model_keyboard(current_model=current_model),
         reply_to=event.message_id,
     )
 

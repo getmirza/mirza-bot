@@ -171,14 +171,10 @@ class TestMessagesCoverage95:
         renderer = AsyncMock()
         ctx = _ctx(renderer)
         event = _msg()
-        with patch(
-            "apps.bots.common.handlers.messages.settings.get_user_model",
-            AsyncMock(return_value="m"),
-        ):
-            assert await _handle_slash_commands(event, ctx, "/settings", "fa")
-            assert await _handle_slash_commands(event, ctx, "/info", "fa")
-            assert await _handle_slash_commands(event, ctx, "/version", "fa")
-            assert await _handle_slash_commands(event, ctx, "/models", "fa")
+        assert await _handle_slash_commands(event, ctx, "/settings", "fa")
+        assert await _handle_slash_commands(event, ctx, "/info", "fa")
+        assert await _handle_slash_commands(event, ctx, "/version", "fa")
+        assert await _handle_slash_commands(event, ctx, "/models", "fa")
         assert renderer.send_inline_text.await_count >= 2
         assert renderer.send_text.await_count >= 2
 
@@ -478,10 +474,6 @@ class TestContextCoverage95:
                 AsyncMock(return_value=[]),
             ),
             patch(
-                "apps.bots.common.settings.get_user_model",
-                AsyncMock(return_value="m"),
-            ),
-            patch(
                 "apps.bots.common.context.CompletionClient.complete",
                 AsyncMock(side_effect=RuntimeError("x")),
             ),
@@ -508,10 +500,6 @@ class TestContextCoverage95:
         from apps.bots.common import context
 
         with (
-            patch(
-                "apps.bots.common.settings.get_user_model",
-                AsyncMock(return_value=None),
-            ),
             patch(
                 "apps.bots.common.context.CompletionClient.complete",
                 AsyncMock(side_effect=RuntimeError("x")),
@@ -2166,17 +2154,13 @@ class TestMoreBranchesTo95:
             await handle_settings_callback("nope", _cb("nope"), ctx, "fa", "u1")
             is False
         )
-        with patch(
-            "apps.bots.common.callbacks.prefs.require_verified_callback",
-            AsyncMock(return_value=("u1", MagicMock())),
-        ):
-            assert await handle_settings_callback(
-                "settings:model:not-a-model",
-                _cb("settings:model:not-a-model"),
-                ctx,
-                "fa",
-                "u1",
-            )
+        assert await handle_settings_callback(
+            "settings:model:not-a-model",
+            _cb("settings:model:not-a-model"),
+            ctx,
+            "fa",
+            "u1",
+        )
 
     @pytest.mark.asyncio
     async def test_contact_mismatch_and_inline_need_auth(self) -> None:
@@ -2323,7 +2307,6 @@ class TestMoreBranchesTo95:
             AsyncMock(return_value=None),
         ):
             assert await settings.get_user_locale("9") in {"fa", "en"}
-            assert await settings.get_user_model("9")
 
         assert onboarding.detect_locale(None) == "fa"
 

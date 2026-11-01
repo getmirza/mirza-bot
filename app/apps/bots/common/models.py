@@ -27,6 +27,7 @@ class BotUser(UserOwnedEntity):
     # than every member who was later added to it.
     owned_workspace_ids: list[str] = Field(default_factory=list)
     preferred_language: str = "fa"
+    # No longer read: the bot always uses settings.DEFAULT_MODEL.
     preferred_model: str = "openai/gpt-5.6-luna"
     # Speech-to-text engine: "standard" (Soniox) or "economy" (Shenava, 1/10 price).
     preferred_stt_engine: str = "standard"
