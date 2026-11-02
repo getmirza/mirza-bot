@@ -24,8 +24,14 @@ async def test_rejected_video_gets_plain_message_without_retry_or_admin_alert(
     locale, report, key, ledger_code
 ):
     renderer = AsyncMock()
-    meta = {"chat_id": 12, "message_id": 34, "bot_name": "yt-test",
-            "user_id": "owner", "locale": locale, "source_type": "youtube"}
+    meta = {
+        "chat_id": 12,
+        "message_id": 34,
+        "bot_name": "yt-test",
+        "user_id": "owner",
+        "locale": locale,
+        "source_type": "youtube",
+    }
     payload = TaskWebhookPayload(uid="yt-task", task_status="error", task_report=report)
     with (
         patch("apps.ai.routes._resolve_delivery_meta", AsyncMock(return_value=meta)),
@@ -36,7 +42,9 @@ async def test_rejected_video_gets_plain_message_without_retry_or_admin_alert(
         patch("apps.ai.delivery_ledger.note_receipt", AsyncMock()),
         patch("apps.ai.delivery_ledger.get", AsyncMock(return_value=None)),
         patch("apps.ai.routes._notify_admin_task_error", AsyncMock()) as admin,
-        patch("apps.ai.recovery.recover_failed_task", AsyncMock(return_value="generic")) as retry,
+        patch(
+            "apps.ai.recovery.recover_failed_task", AsyncMock(return_value="generic")
+        ) as retry,
     ):
         await _notify_task_error(payload)
     remove.assert_awaited_once_with("yt-task")
