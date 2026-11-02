@@ -1237,13 +1237,29 @@ async def _notify_admin_task_error(
 
 # Our own fixed failure codes; anything else stays out of the stored reason.
 _PLAIN_FAILURE_CODES = frozenset(
-    {"completed_without_result", "unsupported_language", "no_clear_speech"}
+    {
+        "completed_without_result",
+        "unsupported_language",
+        "no_clear_speech",
+        "transcript_language_mismatch",
+        "no_transcript",
+    }
 )
 # ai-toolkit codes for files the local speech model refused, and their text.
 _LOCAL_STT_REFUSALS = {
     "unsupported_language": "messages.stt_language_unsupported",
     "no_clear_speech": "messages.stt_no_clear_speech",
+    # YouTube: only a translated track exists, or no transcript at all.
+    "transcript_language_mismatch": "messages.youtube_transcript_language_mismatch",
+    "no_transcript": "messages.youtube_no_transcript",
 }
+_NO_TRANSCRIPT_PREFIX = "No transcript found for video ID"
+
+
+def _refusal_code(raw_error: str) -> str:
+    """Canonical code of a deliberate refusal; the toolkit words one as a sentence."""
+    code = raw_error.strip()
+    return "no_transcript" if code.startswith(_NO_TRANSCRIPT_PREFIX) else code
 
 
 async def _show_local_stt_refusal(
@@ -1258,7 +1274,7 @@ async def _show_local_stt_refusal(
     The codes: another language without credit for the standard model, or
     almost no words for the audio length.
     """
-    key = _LOCAL_STT_REFUSALS.get(raw_error.strip())
+    key = _LOCAL_STT_REFUSALS.get(_refusal_code(raw_error))
     if not key:
         return False
     await _show_task_error(
@@ -1322,7 +1338,11 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
                 insufficient=insufficient,
                 reader_access_denied=reader_access_denied,
             )
-            + (f":{raw_error}" if raw_error in _PLAIN_FAILURE_CODES else ""),
+            + (
+                f":{_refusal_code(raw_error)}"
+                if _refusal_code(raw_error) in _PLAIN_FAILURE_CODES
+                else ""
+            ),
         )
     except Exception:
         logger.warning("could not record failed outcome for %s", payload.uid)
