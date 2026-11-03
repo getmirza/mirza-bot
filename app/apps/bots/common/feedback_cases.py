@@ -246,7 +246,13 @@ async def _recovery_evidence(case: dict) -> tuple[str, str] | None:
     tasks = TaskDelivery.get_pymongo_collection()
     task_uid = case.get("task_uid") or ""
     task = await tasks.find_one({"task_uid": task_uid}) if task_uid else None
-    if task and task.get("delivery_state") == "delivered":
+    # An error notice that reached the user is "delivered" too, but it is not
+    # a result (``outcome == "failed"``); it must never close the case.
+    if (
+        task
+        and task.get("delivery_state") == "delivered"
+        and task.get("outcome") != "failed"
+    ):
         return "task_delivered", task_uid
     if task and task.get("delivery_state") in _TASK_IN_RECOVERY:
         return None
@@ -274,6 +280,7 @@ async def _recovery_evidence(case: dict) -> tuple[str, str] | None:
             **owner,
             "task_uid": {"$ne": task_uid},
             "delivery_state": "delivered",
+            "outcome": {"$ne": "failed"},
             "submitted_at": {"$gt": since},
         },
         sort=[("submitted_at", 1)],

@@ -405,6 +405,33 @@ async def test_case_closes_when_the_same_user_later_gets_a_result():
     assert closed["resolved_by_task_uid"] == "newer"
 
 
+async def test_delivered_error_notice_does_not_close_its_case():
+    """The failure message reaching the user is not a result (2026-11-03)."""
+    await register("bad", submitted_at=1000)
+    await ledger.collection().update_one(
+        {"task_uid": "bad"},
+        {"$set": {"delivery_state": "delivered", "outcome": "failed"}},
+    )
+    opened = await case("technical", "bad")
+    assert await feedback_cases.resolve_recovered_once() == 0
+    assert (await status(opened))["status"] == "escalated"
+
+
+async def test_later_error_notice_does_not_count_as_a_later_result():
+    await register("first", submitted_at=1000)
+    await ledger.collection().update_one(
+        {"task_uid": "first"}, {"$set": {"delivery_state": "escalated"}}
+    )
+    await register("retry", submitted_at=2000)
+    await ledger.collection().update_one(
+        {"task_uid": "retry"},
+        {"$set": {"delivery_state": "delivered", "outcome": "failed"}},
+    )
+    opened = await case("technical", "first")
+    assert await feedback_cases.resolve_recovered_once() == 0
+    assert (await status(opened))["status"] == "escalated"
+
+
 async def test_older_or_other_users_results_do_not_close_a_case():
     await register("failed", submitted_at=2000)
     await ledger.collection().update_one(
