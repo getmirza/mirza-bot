@@ -239,6 +239,21 @@ AUTO_KINDS = ("technical", "delivery_uncertain")
 _TASK_IN_RECOVERY = ("pending", "sending", "retry", "uncertain")
 
 
+def _result_reached_user(task: dict) -> bool:
+    """
+    True only when the user received the actual result.
+
+    An error notice that reached the user is also ``delivered``, but it is not
+    a result. Two independent marks tell them apart (``outcome == "failed"``
+    and ``processing_state == "error"``); either one rules the task out.
+    """
+    return (
+        task.get("delivery_state") == "delivered"
+        and task.get("outcome") != "failed"
+        and task.get("processing_state") != "error"
+    )
+
+
 async def _recovery_evidence(case: dict) -> tuple[str, str] | None:
     """Return (reason, task_uid) when the user has since received a result."""
     from apps.bots.common.models import TaskDelivery
@@ -246,13 +261,7 @@ async def _recovery_evidence(case: dict) -> tuple[str, str] | None:
     tasks = TaskDelivery.get_pymongo_collection()
     task_uid = case.get("task_uid") or ""
     task = await tasks.find_one({"task_uid": task_uid}) if task_uid else None
-    # An error notice that reached the user is "delivered" too, but it is not
-    # a result (``outcome == "failed"``); it must never close the case.
-    if (
-        task
-        and task.get("delivery_state") == "delivered"
-        and task.get("outcome") != "failed"
-    ):
+    if task and _result_reached_user(task):
         return "task_delivered", task_uid
     if task and task.get("delivery_state") in _TASK_IN_RECOVERY:
         return None
@@ -281,6 +290,7 @@ async def _recovery_evidence(case: dict) -> tuple[str, str] | None:
             "task_uid": {"$ne": task_uid},
             "delivery_state": "delivered",
             "outcome": {"$ne": "failed"},
+            "processing_state": {"$ne": "error"},
             "submitted_at": {"$gt": since},
         },
         sort=[("submitted_at", 1)],

@@ -432,6 +432,30 @@ async def test_later_error_notice_does_not_count_as_a_later_result():
     assert (await status(opened))["status"] == "escalated"
 
 
+async def test_error_state_alone_also_keeps_the_case_open():
+    """Second, independent signal: the task callback itself was an error."""
+    await register("err", submitted_at=1000)
+    await ledger.collection().update_one(
+        {"task_uid": "err"},
+        {"$set": {"delivery_state": "delivered", "processing_state": "error"}},
+    )
+    opened = await case("technical", "err")
+    assert await feedback_cases.resolve_recovered_once() == 0
+    assert (await status(opened))["status"] == "escalated"
+
+
+async def test_completed_result_still_closes_after_the_guard():
+    await register("ok", submitted_at=1000)
+    await ledger.collection().update_one(
+        {"task_uid": "ok"},
+        {"$set": {"delivery_state": "delivered", "processing_state": "completed"}},
+    )
+    opened = await case("technical", "ok")
+    with patch("apps.bots.common.renderer_registry.get_renderer", return_value=AsyncMock()):
+        assert await feedback_cases.resolve_recovered_once() == 1
+    assert (await status(opened))["status"] == "resolved"
+
+
 async def test_older_or_other_users_results_do_not_close_a_case():
     await register("failed", submitted_at=2000)
     await ledger.collection().update_one(
