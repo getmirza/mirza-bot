@@ -456,6 +456,29 @@ async def test_completed_result_still_closes_after_the_guard():
     assert (await status(opened))["status"] == "resolved"
 
 
+async def test_unresolved_failures_stay_counted_until_a_real_result():
+    """Monitoring must not go quiet while a user is still without a result."""
+    await register("lost", submitted_at=1000)
+    await ledger.collection().update_one(
+        {"task_uid": "lost"},
+        {"$set": {"delivery_state": "delivered", "outcome": "failed"}},
+    )
+    await case("technical", "lost")
+    await case("user_support", None)  # written by a user: not an automatic one
+    assert await feedback_cases.unresolved_failure_count() == 1
+    await feedback_cases.resolve_recovered_once()
+    assert await feedback_cases.unresolved_failure_count() == 1  # error notice
+    await ledger.collection().update_one(
+        {"task_uid": "lost"},
+        {"$set": {"outcome": None, "processing_state": "completed"}},
+    )
+    with patch(
+        "apps.bots.common.renderer_registry.get_renderer", return_value=AsyncMock()
+    ):
+        await feedback_cases.resolve_recovered_once()
+    assert await feedback_cases.unresolved_failure_count() == 0
+
+
 async def test_older_or_other_users_results_do_not_close_a_case():
     await register("failed", submitted_at=2000)
     await ledger.collection().update_one(

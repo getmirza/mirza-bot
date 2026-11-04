@@ -239,6 +239,20 @@ AUTO_KINDS = ("technical", "delivery_uncertain")
 _TASK_IN_RECOVERY = ("pending", "sending", "retry", "uncertain")
 
 
+async def unresolved_failure_count() -> int:
+    """
+    Bot-opened failure cases still waiting for a real result.
+
+    Unlike a "new escalation" rate, this stays above zero until the user got
+    the result (or an admin closed the case), so a failure that was never
+    fixed cannot disappear from monitoring on its own.
+    """
+    return await collection().count_documents({
+        "kind": {"$in": list(AUTO_KINDS)},
+        "status": {"$ne": "resolved"},
+    })
+
+
 def _result_reached_user(task: dict) -> bool:
     """
     True only when the user received the actual result.

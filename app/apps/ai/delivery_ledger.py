@@ -56,6 +56,13 @@ BACKLOG = REGISTRY.register(
 OPEN_CASES = REGISTRY.register(
     Gauge("mirza_bot_feedback_open_cases", "Support cases awaiting resolution.", {})
 )
+UNRESOLVED_FAILURES = REGISTRY.register(
+    Gauge(
+        "mirza_bot_unresolved_failures",
+        "Failed requests whose user has not received a result yet.",
+        {},
+    )
+)
 OVERDUE = REGISTRY.register(
     Gauge("mirza_bot_delivery_overdue", "Tasks beyond their absolute deadline.", {})
 )
@@ -612,6 +619,7 @@ async def recover_once() -> None:
         BACKLOG.set(
             await collection().count_documents({"delivery_state": state}), state=state
         )
+    UNRESOLVED_FAILURES.set(await feedback_cases.unresolved_failure_count())
     OPEN_CASES.set(
         await feedback_cases.collection().count_documents({
             "status": {"$ne": "resolved"}
