@@ -13,6 +13,7 @@ from apps.bots.common import context, referrals, support, team_invites
 from apps.bots.common import keyboards as kb
 from apps.bots.common.auth_gate import VerifiedUserStatus, resolve_verified_user
 from apps.bots.common.caption_classify import (
+    CaptionClassification,
     classify_attachment_caption,
     is_transcription_request,
 )
@@ -396,10 +397,8 @@ async def _handle_inbound_file(
     response_id, eta_line = await _acknowledge_file(event, ctx, locale, ext)
 
     try:
-        classification = await classify_attachment_caption(
-            _attachment_caption(text_value, ctx),
-            user_id=usso_uid,
-            workspace_id=workspace_id,
+        classification = await _classify_caption(
+            event, text_value, ctx, user_id=usso_uid, workspace_id=workspace_id
         )
         user_prompt = _with_chain_context(
             classification.caption if classification.kind == "instruction" else None,
@@ -503,6 +502,30 @@ def _attachment_caption(text_value: str, ctx: BotRuntimeContext) -> str:
     return "" if is_transcription_request(caption) else caption
 
 
+async def _classify_caption(
+    event: MessageEvent,
+    text_value: str,
+    ctx: BotRuntimeContext,
+    *,
+    user_id: str | None,
+    workspace_id: str | None,
+) -> CaptionClassification:
+    """
+    Decide whether a file's caption is a request or just describes the file.
+
+    A forwarded post keeps its author's caption (a channel title, a handle),
+    so it is never the user's request (incident 2026-11-04).
+    """
+    caption = _attachment_caption(text_value, ctx)
+    if event.metadata.get("forwarded") and caption.strip():
+        return CaptionClassification(
+            kind="metadata", caption=caption.strip(), source="forwarded"
+        )
+    return await classify_attachment_caption(
+        caption, user_id=user_id, workspace_id=workspace_id
+    )
+
+
 async def _answer_from_cached_transcript(
     event: MessageEvent,
     ctx: BotRuntimeContext,
@@ -536,9 +559,8 @@ async def _answer_from_cached_transcript(
     if not transcript:
         return False
 
-    caption = _attachment_caption(text_value, ctx)
-    classification = await classify_attachment_caption(
-        caption, user_id=usso_uid, workspace_id=workspace_id
+    classification = await _classify_caption(
+        event, text_value, ctx, user_id=usso_uid, workspace_id=workspace_id
     )
     prompt = classification.caption if classification.kind == "instruction" else None
     result = transcript
@@ -567,7 +589,7 @@ async def _answer_from_cached_transcript(
         user_id=usso_uid,
         workspace_id=workspace_id,
         locale=locale,
-        include_actions=not prompt,
+        include_actions=True,
     )
     if delivery and delivery.message_id:
         await context.store_artifact_message(

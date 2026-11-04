@@ -520,7 +520,8 @@ async def test_case_a_question_is_answered_from_cached_transcript() -> None:
     file_flow.assert_not_called()
     assert answer.await_args.args == (TRANSCRIPT, "چی گفت؟")
     assert deliver.await_args.kwargs["result"] == "ساعت ده"
-    assert deliver.await_args.kwargs["include_actions"] is False
+    # Owner rule 2026-11-04: an answer to a question keeps its buttons too.
+    assert deliver.await_args.kwargs["include_actions"] is True
 
 
 @pytest.mark.asyncio
