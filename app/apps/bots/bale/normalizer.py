@@ -143,6 +143,15 @@ def _file_from_message(payload: dict[str, Any]) -> tuple[FileRef | None, Content
     return None, "text"
 
 
+# Bot API fields that mark a forwarded message (old and new names).
+_FORWARD_FIELDS = (
+    "forward_origin",
+    "forward_from",
+    "forward_from_chat",
+    "forward_date",
+)
+
+
 def normalize_bale_message(payload: dict[str, Any], bot_name: str) -> MessageEvent:
     """Normalize a Bale message payload into MessageEvent."""
     chat = payload.get("chat") or {}
@@ -187,6 +196,7 @@ def normalize_bale_message(payload: dict[str, Any], bot_name: str) -> MessageEve
             "bot_name": bot_name,
             "platform": "bale",
             "language_code": (payload.get("from") or {}).get("language_code"),
+            "forwarded": any(payload.get(key) for key in _FORWARD_FIELDS),
         },
         raw=payload,
     )

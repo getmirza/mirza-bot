@@ -1,0 +1,321 @@
+"""
+Every result reply carries its action keyboard (owner rule, 2026-11-04).
+
+Incident 2026-11-04: the owner forwarded a channel video whose caption was
+the channel's own title and handle ("... تحلیل کامل ۶ دقیقه‌ای ... @handle").
+The word rule read «تحلیل» as a request, the bot answered the caption instead
+of returning the transcript, and that answer was sent with no buttons.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from apps.ai.schemas import TaskWebhookPayload
+from apps.bots.common.delivery import deliver_md_result
+from apps.bots.common.delivery_types import DeliveryOutcome
+from apps.bots.common.events import FileRef, MessageEvent, Sender
+
+FORWARDED_CAPTION = (
+    "تأثیرات انتخابات میان دوره آمریکا بر جنگ ایران و آمریکا\n\n"
+    "تحلیل کامل ۶ دقیقه‌ای انتخابات میان دوره آمریکا\n\n"
+    "@mrl_crypto"
+)
+
+
+# --- 1. A forwarded post's caption describes the file; it is not a request --
+
+
+def _kurigram_message(**extra: object) -> SimpleNamespace:
+    media = {
+        "document": None,
+        "photo": None,
+        "voice": None,
+        "audio": None,
+        "video": None,
+        "video_note": None,
+        "sticker": None,
+    }
+    sender = SimpleNamespace(
+        id=5, is_bot=False, username="u", first_name="A", last_name=None
+    )
+    return SimpleNamespace(
+        id=11140,
+        text=None,
+        caption=FORWARDED_CAPTION,
+        from_user=sender,
+        chat=SimpleNamespace(id=47, type=SimpleNamespace(name="PRIVATE")),
+        reply_to_message=None,
+        **media,
+        **extra,
+    )
+
+
+def test_telegram_forward_is_marked_forwarded() -> None:
+    from apps.bots.telegram.normalizer import normalize_kurigram_message
+
+    forwarded = normalize_kurigram_message(
+        _kurigram_message(forward_origin=SimpleNamespace(type="channel")), "bot"
+    )
+    sent_directly = normalize_kurigram_message(
+        _kurigram_message(forward_origin=None), "bot"
+    )
+
+    assert forwarded.metadata["forwarded"] is True
+    assert sent_directly.metadata["forwarded"] is False
+
+
+@pytest.mark.parametrize(
+    "forward_field",
+    ["forward_from_chat", "forward_from", "forward_origin", "forward_date"],
+)
+def test_bale_forward_is_marked_forwarded(forward_field: str) -> None:
+    from apps.bots.bale.normalizer import normalize_bale_message
+
+    payload = {
+        "chat": {"id": 1, "type": "private"},
+        "message_id": 2,
+        "caption": FORWARDED_CAPTION,
+        "from": {"id": 9},
+        "video": {"file_id": "v1"},
+    }
+    forwarded = normalize_bale_message(
+        {**payload, forward_field: {"id": 3} if forward_field != "forward_date" else 1},
+        "bot",
+    )
+    sent_directly = normalize_bale_message(payload, "bot")
+
+    assert forwarded.metadata["forwarded"] is True
+    assert sent_directly.metadata["forwarded"] is False
+
+
+def _video_event(*, forwarded: bool, caption: str) -> MessageEvent:
+    return MessageEvent(
+        platform="telegram",
+        chat_id=47,
+        message_id=11140,
+        caption=caption,
+        content_type="video",
+        sender=Sender(id="47"),
+        file=FileRef(file_id="f1", file_name="video.mp4"),
+        metadata={"forwarded": forwarded},
+    )
+
+
+async def _submitted_prompt(event: MessageEvent) -> dict:
+    from apps.bots.common.handlers import messages
+
+    ctx = SimpleNamespace(renderer=AsyncMock(), bot_username="mirzabot")
+    handle = AsyncMock()
+    with (
+        patch.object(messages, "_acknowledge_file", AsyncMock(return_value=(5, None))),
+        patch.object(messages.context, "store_message", AsyncMock()),
+        patch.object(messages, "handle_file_event", handle),
+        patch(
+            "apps.bots.common.caption_classify.CompletionClient.complete",
+            AsyncMock(side_effect=AssertionError("no AI call for a forward")),
+        ),
+    ):
+        await messages._handle_inbound_file(
+            event,
+            ctx,
+            usso_uid="u1",
+            locale="fa",
+            text_value=event.caption or "",
+            workspace_id="u1",
+        )
+    return handle.await_args.kwargs
+
+
+@pytest.mark.asyncio
+async def test_forwarded_video_caption_is_metadata_not_instruction() -> None:
+    kwargs = await _submitted_prompt(
+        _video_event(forwarded=True, caption=FORWARDED_CAPTION)
+    )
+
+    assert kwargs["user_prompt"] is None
+    assert kwargs["caption_metadata"] == FORWARDED_CAPTION
+
+
+@pytest.mark.asyncio
+async def test_own_caption_on_direct_video_is_still_an_instruction() -> None:
+    event = _video_event(forwarded=False, caption="خلاصه کن")
+    kwargs = await _submitted_prompt(event)
+
+    assert kwargs["user_prompt"] == "خلاصه کن"
+
+
+# --- 2. Every async result reply type keeps its keyboard --------------------
+
+
+RESULT_CASES = [
+    # Each case: a name, the content type and the task meta.
+    ("forwarded video with caption", "video", {"user_prompt": "یک سؤال؟"}),
+    ("direct video", "video", {}),
+    ("audio", "audio", {}),
+    ("voice with a question", "voice", {"user_prompt": "خلاصه کن"}),
+    ("document", "document", {}),
+    ("document with a question", "document", {"user_prompt": "ترجمه کن"}),
+    ("youtube link", "youtube", {"source_type": "youtube"}),
+    ("minutes as word", "promptic", {"output_format": "docx"}),
+    (
+        "minutes as word with a question",
+        "promptic",
+        {"output_format": "docx", "user_prompt": "بنویس"},
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "content_type", "meta"), RESULT_CASES, ids=[c[0] for c in RESULT_CASES]
+)
+async def test_every_result_reply_keeps_its_keyboard(
+    name: str, content_type: str, meta: dict
+) -> None:
+    from apps.ai import routes
+
+    outcome = DeliveryOutcome(message_id=99)
+    md = AsyncMock(return_value=outcome)
+    docx = AsyncMock(return_value=outcome)
+    with (
+        patch.object(routes, "deliver_md_result", md),
+        patch.object(routes, "deliver_docx_first_result", docx),
+        patch.object(routes, "_store_completed_delivery", AsyncMock()),
+        patch("apps.ai.pending_tasks.remove", AsyncMock()),
+        patch("apps.ai.delivery_ledger.note_receipt", AsyncMock()),
+    ):
+        await routes._deliver_completed_content(
+            payload=TaskWebhookPayload(uid="t1", task_status="completed"),
+            content_type=content_type,
+            meta={"reply_to_message_id": 11140, **meta},
+            renderer=AsyncMock(),
+            chat_id=47,
+            response_message_id=11141,
+            result="answer",
+            artifact_content="transcript",
+            user_id="u1",
+            locale="fa",
+            user_prompt=str(meta.get("user_prompt") or ""),
+        )
+
+    sent = md if md.await_count else docx
+    assert sent.await_count == 1, name
+    assert sent.await_args.kwargs["include_actions"] is True, name
+
+
+@pytest.mark.asyncio
+async def test_reused_transcript_with_a_question_keeps_its_keyboard() -> None:
+    """A reply to an already-transcribed voice with a new question."""
+    from apps.bots.common.handlers import messages
+
+    event = MessageEvent(
+        platform="telegram",
+        chat_id=47,
+        message_id=20,
+        caption="خلاصه کن",
+        content_type="voice",
+        sender=Sender(id="47"),
+        file=FileRef(
+            file_id="f1", file_name="v.ogg", metadata={"source_message_id": 10}
+        ),
+    )
+    md = AsyncMock(return_value=DeliveryOutcome(message_id=21))
+    with (
+        patch.object(
+            messages.context, "get_cached_transcript", AsyncMock(return_value="متن")
+        ),
+        patch.object(
+            messages.context,
+            "extracted_content_completion",
+            AsyncMock(return_value="خلاصه"),
+        ),
+        patch.object(messages.context, "store_artifact_message", AsyncMock()),
+        patch.object(messages, "deliver_md_result", md),
+    ):
+        handled = await messages._answer_from_cached_transcript(
+            event,
+            SimpleNamespace(renderer=AsyncMock(), bot_username="mirzabot"),
+            usso_uid="u1",
+            locale="fa",
+            text_value="خلاصه کن",
+            workspace_id="u1",
+        )
+
+    assert handled is True
+    assert md.await_args.kwargs["include_actions"] is True
+
+
+# --- 3. The keyboard really reaches the chat, short or long -----------------
+
+
+class _ChatRenderer:
+    """A chat renderer with no rich-text support (like Bale)."""
+
+    platform = "bale"
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict]] = []
+        self._next = 100
+
+    def _receipt(self) -> SimpleNamespace:
+        self._next += 1
+        return SimpleNamespace(id=self._next)
+
+    async def send_inline_text(self, chat_id, text_value, inline_keyboard, **kw):
+        self.sent.append(("inline_text", {"keyboard": inline_keyboard}))
+        return self._receipt()
+
+    async def send_text(self, chat_id, text_value, **kw):
+        self.sent.append(("text", {"keyboard": kw.get("inline_keyboard")}))
+        return self._receipt()
+
+    async def send_document(self, **kw):
+        self.sent.append(("document", {"keyboard": kw.get("inline_keyboard")}))
+        return self._receipt()
+
+    async def delete_message(self, *a, **kw):
+        return None
+
+
+def _action_rows(keyboard) -> list[str]:
+    return [b.callback_data for row in (keyboard.rows if keyboard else []) for b in row]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content_type", ["video", "audio", "voice", "document"])
+@pytest.mark.parametrize("length", [200, 30_000], ids=["short", "long"])
+async def test_keyboard_reaches_the_chat(content_type: str, length: int) -> None:
+    renderer = _ChatRenderer()
+    with (
+        patch(
+            "apps.bots.common.delivery.MediaClient.upload_with_id",
+            AsyncMock(return_value=("https://m/x.md", "mf1")),
+        ),
+        patch(
+            "utils.clients.toolkit.convert_markdown_to_docx",
+            AsyncMock(return_value=b"docx"),
+        ),
+    ):
+        delivery = await deliver_md_result(
+            renderer,
+            chat_id=47,
+            message_id=11140,
+            result="سلام دنیا. " * (length // 11),
+            content_type=content_type,
+            user_id="u1",
+            workspace_id="u1",
+            file_name_hint="video.mp4",
+            include_actions=True,
+        )
+
+    assert delivery.message_id is not None
+    # The message (or last part) the user sees carries the action buttons.
+    last_kind, last = renderer.sent[-1]
+    assert "action:raw_transcript" in _action_rows(last["keyboard"]), (
+        last_kind,
+        renderer.sent,
+    )
