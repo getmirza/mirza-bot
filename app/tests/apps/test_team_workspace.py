@@ -5,6 +5,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from apps.bots.common import team_invites
@@ -129,7 +130,8 @@ async def test_pending_invite_noop_without_redis() -> None:
 
 
 @pytest.mark.asyncio
-async def test_create_team_workspace_adds_creator_as_ceo() -> None:
+async def test_create_team_workspace_old_usso_adds_creator_as_ceo() -> None:
+    # A USSO without owner support ignores owner_id: attach the owner separately.
     client = AsyncMock()
     client.create_team_workspace = AsyncMock(return_value={"uid": "ws-1"})
     client.add_workspace_member = AsyncMock()
@@ -146,10 +148,127 @@ async def test_create_team_workspace_adds_creator_as_ceo() -> None:
         )
 
     assert workspace == {"uid": "ws-1"}
-    client.create_team_workspace.assert_awaited_once_with("Team X")
+    client.create_team_workspace.assert_awaited_once_with("Team X", owner_id="usso-1")
     client.add_workspace_member.assert_awaited_once_with(
         "ws-1", "usso-1", role="CEO"
     )
+
+
+def _usso_client_cm(client: AsyncMock) -> AsyncMock:
+    client_cm = AsyncMock()
+    client_cm.__aenter__.return_value = client
+    client_cm.__aexit__.return_value = False
+    return client_cm
+
+
+def _forbidden() -> httpx.HTTPStatusError:
+    request = httpx.Request("POST", "http://usso/api/sso/v1/workspaces/ws-1/members")
+    response = httpx.Response(403, request=request)
+    return httpx.HTTPStatusError("403 Forbidden", request=request, response=response)
+
+
+@pytest.mark.asyncio
+async def test_create_team_workspace_owner_attached_by_usso_in_one_call() -> None:
+    client = AsyncMock()
+    client.create_team_workspace = AsyncMock(
+        return_value={"uid": "ws-1", "owner_id": "usso-1"}
+    )
+    client.add_workspace_member = AsyncMock()
+    client.delete_workspace = AsyncMock()
+
+    with patch(
+        "apps.bots.common.team_invites.usso_accounts_client",
+        return_value=_usso_client_cm(client),
+    ):
+        workspace = await team_invites.create_team_workspace(
+            name="Team X", owner_usso_uid="usso-1"
+        )
+
+    assert workspace == {"uid": "ws-1", "owner_id": "usso-1"}
+    client.create_team_workspace.assert_awaited_once_with("Team X", owner_id="usso-1")
+    client.add_workspace_member.assert_not_awaited()
+    client.delete_workspace.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_create_team_workspace_failed_create_leaves_nothing_to_undo() -> None:
+    # Unknown owner or attach failure: USSO refuses and keeps no workspace.
+    client = AsyncMock()
+    request = httpx.Request("POST", "http://usso/api/sso/v1/workspaces")
+    client.create_team_workspace = AsyncMock(
+        side_effect=httpx.HTTPStatusError(
+            "404", request=request, response=httpx.Response(404, request=request)
+        )
+    )
+    client.add_workspace_member = AsyncMock()
+    client.delete_workspace = AsyncMock()
+
+    with (
+        patch(
+            "apps.bots.common.team_invites.usso_accounts_client",
+            return_value=_usso_client_cm(client),
+        ),
+        pytest.raises(httpx.HTTPStatusError),
+    ):
+        await team_invites.create_team_workspace(name="Team X", owner_usso_uid="u1")
+
+    client.add_workspace_member.assert_not_awaited()
+    client.delete_workspace.assert_not_awaited()
+
+@pytest.mark.asyncio
+async def test_create_team_workspace_deletes_workspace_when_owner_add_fails() -> None:
+    # Production 2026-10-31: the bot key lacked manage:sso/usso/member, USSO
+    # answered 403 on add-member and left a team workspace with no members.
+    client = AsyncMock()
+    client.create_team_workspace = AsyncMock(return_value={"uid": "ws-1"})
+    client.add_workspace_member = AsyncMock(side_effect=_forbidden())
+    client.delete_workspace = AsyncMock()
+
+    with (
+        patch(
+            "apps.bots.common.team_invites.usso_accounts_client",
+            return_value=_usso_client_cm(client),
+        ),
+        pytest.raises(httpx.HTTPStatusError),
+    ):
+        await team_invites.create_team_workspace(name="Team X", owner_usso_uid="u1")
+
+    client.delete_workspace.assert_awaited_once_with("ws-1")
+
+
+@pytest.mark.asyncio
+async def test_create_team_workspace_keeps_original_error_if_delete_fails() -> None:
+    client = AsyncMock()
+    client.create_team_workspace = AsyncMock(return_value={"uid": "ws-1"})
+    client.add_workspace_member = AsyncMock(side_effect=_forbidden())
+    client.delete_workspace = AsyncMock(side_effect=RuntimeError("usso down"))
+
+    with (
+        patch(
+            "apps.bots.common.team_invites.usso_accounts_client",
+            return_value=_usso_client_cm(client),
+        ),
+        pytest.raises(httpx.HTTPStatusError),
+    ):
+        await team_invites.create_team_workspace(name="Team X", owner_usso_uid="u1")
+
+    client.delete_workspace.assert_awaited_once_with("ws-1")
+
+
+@pytest.mark.asyncio
+async def test_create_team_workspace_does_not_delete_on_success() -> None:
+    client = AsyncMock()
+    client.create_team_workspace = AsyncMock(return_value={"uid": "ws-1"})
+    client.add_workspace_member = AsyncMock()
+    client.delete_workspace = AsyncMock()
+
+    with patch(
+        "apps.bots.common.team_invites.usso_accounts_client",
+        return_value=_usso_client_cm(client),
+    ):
+        await team_invites.create_team_workspace(name="Team X", owner_usso_uid="u1")
+
+    client.delete_workspace.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -301,7 +420,7 @@ async def test_team_create_sets_owner_and_active_workspace() -> None:
     bot_user = await _bot_user(usso_user_id="usso-7")
     renderer = FakeRenderer()
     client = AsyncMock()
-    client.create_team_workspace = AsyncMock(return_value={"uid": "ws-new"})
+    client.create_team_workspace = AsyncMock(return_value={"uid": "ws-new", "owner_id": "usso-7"})
     client.add_workspace_member = AsyncMock()
     client_cm = AsyncMock()
     client_cm.__aenter__.return_value = client

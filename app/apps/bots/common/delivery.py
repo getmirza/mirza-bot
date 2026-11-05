@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Iterator
 from html import escape
 
 from apps.bots.common import keyboards as kb
 from apps.bots.common.delivery_types import DeliveryOutcome
+from apps.bots.common.meaningful_name import is_meaningful_name
 from apps.bots.common.renderer_registry import BotRenderer
 from apps.bots.common.text_limits import SAFE_SPLIT_LIMIT, split_for_limit, utf16_len
 from server.config import Settings
@@ -74,12 +76,27 @@ def resolve_result_base_name(
     the result to ``_named_file``/``_markdown_file_name`` for the
     extension.
     """
-    if hint:
-        return hint
-    title = extract_document_title(content) if content else None
-    if title:
-        return _truncate_words(title, _MAX_AUTO_TITLE_WORDS)
+    if is_meaningful_name(hint):
+        return str(hint)
+    # A machine-made hint ("1_29557804516.mp3", "voice.ogg") is never shown;
+    # skip opening lines that are only a number or a date as well.
+    for candidate in _title_candidates(content):
+        title = _truncate_words(candidate, _MAX_AUTO_TITLE_WORDS)
+        if is_meaningful_name(title):
+            return title
     return fallback
+
+
+def _title_candidates(content: str) -> Iterator[str]:
+    """Yield the document title, then every non-empty line, in order."""
+    if not content:
+        return
+    if title := extract_document_title(content):
+        yield title
+    for line in content.splitlines():
+        plain_line = re.sub(r"^[#*\-\s]+", "", line.strip()).rstrip()
+        if plain_line:
+            yield plain_line
 
 
 def _result_name(
@@ -251,10 +268,18 @@ async def _deliver_rich(
     include_actions: bool,
     processing_message_id: int | str | None,
     artifact_id: str | None,
+    audio_button: bool = False,
+    subtitle_button: bool = False,
 ) -> DeliveryOutcome | None:
     """Send ``result`` as a rich message; None means "use the normal path"."""
     keyboard = _result_keyboard(
-        kb.md_result_keyboard(content_type) if include_actions else None,
+        kb.md_result_keyboard(
+            content_type,
+            audio_button=audio_button,
+            subtitle_button=subtitle_button,
+        )
+        if include_actions
+        else None,
         False,
         "fa",
     )
@@ -336,6 +361,8 @@ async def _deliver_rich_if_eligible(
     processing_message_id: int | str | None,
     artifact_id: str | None,
     free_fallback: bool,
+    audio_button: bool = False,
+    subtitle_button: bool = False,
 ) -> DeliveryOutcome | None:
     """Try rich delivery only when this renderer and result support it."""
     if not rich_eligible(renderer, result, free_fallback=free_fallback):
@@ -352,6 +379,8 @@ async def _deliver_rich_if_eligible(
         include_actions=include_actions,
         processing_message_id=processing_message_id,
         artifact_id=artifact_id,
+        audio_button=audio_button,
+        subtitle_button=subtitle_button,
     )
 
 
@@ -385,6 +414,7 @@ async def _deliver_chat_chunks(
     audio_button: bool,
     free_fallback: bool = False,
     chunks: list[str] | None = None,
+    subtitle_button: bool = False,
 ) -> DeliveryOutcome:
     """
     Keep every Telegram result readable in chat, including rich fallback.
@@ -399,7 +429,11 @@ async def _deliver_chat_chunks(
     confirmed = await confirmed_parts(len(chunks))
     ids: list[int | str] = []
     keyboard = _result_keyboard(
-        kb.md_result_keyboard(content_type, audio_button=audio_button)
+        kb.md_result_keyboard(
+            content_type,
+            audio_button=audio_button,
+            subtitle_button=subtitle_button,
+        )
         if include_actions
         else None,
         free_fallback,
@@ -455,6 +489,27 @@ async def deliver_plain_text(
             include_actions=False,
             file_name_hint="transcript",
         )
+    if utf16_len(text_value) > SAFE_SPLIT_LIMIT:
+        # More than one message: one Markdown file, not a wall of parts
+        # (2026-10-29: a 42K-character text went to Bale as 13 messages).
+        file_name = _markdown_file_name(
+            _result_name("text", user_id or "", "transcript", content=text_value)
+        )
+        try:
+            sent = await renderer.send_document(
+                chat_id=chat_id,
+                file_data=text_value.encode("utf-8"),
+                file_name=file_name,
+                caption=_document_caption(locale, False),
+                reply_to=message_id,
+            )
+            sent_id = getattr(sent, "id", None) or getattr(sent, "message_id", None)
+            if sent_id is not None:
+                return DeliveryOutcome(
+                    message_id=sent_id, message_ids=[sent_id], current_format="md"
+                )
+        except Exception:
+            logger.exception("Raw text file failed; sending it as messages")
     return await _deliver_chat_chunks(
         renderer,
         chat_id=chat_id,
@@ -487,6 +542,7 @@ async def deliver_result(
     force_docx: bool | None = None,
     free_fallback: bool = False,
     audio_button: bool = False,
+    subtitle_button: bool = False,
 ) -> DeliveryOutcome:
     """
     Send AI result — always as reply to the original user message.
@@ -499,6 +555,24 @@ async def deliver_result(
     - processing_message_id is deleted after successful delivery.
     """
     result = strip_wrapping_separators(result)
+    generated_name: str | None = None
+    # Owner's rule (2026-10-31): every file has a real title. A file that
+    # gets a name (a result with actions, or one too long for a message)
+    # and has no real name of its own ("1_29557804516.mp3", "voice.ogg") is
+    # named after its content, before the rich path, which names its copy too.
+    may_name_file = (include_actions and bool(user_id)) or (
+        utf16_len(result) > FILE_THRESHOLD
+    )
+    if may_name_file and not is_meaningful_name(file_name_hint):
+        from apps.bots.common import titles
+
+        generated_name = await titles.result_title(
+            result,
+            fallback=_result_name(content_type, user_id or "", None),
+            user_id=user_id,
+            workspace_id=workspace_id,
+        )
+        file_name_hint = generated_name
     rich_outcome = await _deliver_rich_if_eligible(
         renderer,
         chat_id=chat_id,
@@ -512,6 +586,8 @@ async def deliver_result(
         processing_message_id=processing_message_id,
         artifact_id=artifact_id,
         free_fallback=free_fallback,
+        audio_button=audio_button,
+        subtitle_button=subtitle_button,
     )
     if rich_outcome is not None:
         return rich_outcome
@@ -543,8 +619,9 @@ async def deliver_result(
         or should_deliver_docx
         or (include_actions and bool(user_id))
     )
-    generated_name: str | None = None
-    if names_file and not file_name_hint:
+    if names_file and not is_meaningful_name(file_name_hint):
+        # Rare: the rendered text alone outgrew a message. Name it from the
+        # content without another model call.
         generated_name = _result_name(content_type, user_id or "", None, content=result)
         file_name_hint = generated_name
     if should_deliver_docx:
@@ -566,12 +643,18 @@ async def deliver_result(
             artifact_id=artifact_id,
             fallback_to_markdown=True,
             free_fallback=free_fallback,
+            audio_button=audio_button,
+            subtitle_button=subtitle_button,
         )
         outcome.base_name = outcome.base_name or generated_name
         return outcome
 
     keyboard = _result_keyboard(
-        kb.md_result_keyboard(content_type, audio_button=audio_button)
+        kb.md_result_keyboard(
+            content_type,
+            audio_button=audio_button,
+            subtitle_button=subtitle_button,
+        )
         if include_actions
         else None,
         free_fallback,
@@ -637,6 +720,7 @@ async def deliver_result(
         artifact_id=artifact_id,
         free_fallback=free_fallback,
         audio_button=audio_button,
+        subtitle_button=subtitle_button,
     )
     outcome.base_name = generated_name
     return outcome
@@ -659,6 +743,7 @@ async def _deliver_as_file(
     artifact_id: str | None,
     free_fallback: bool = False,
     audio_button: bool = False,
+    subtitle_button: bool = False,
 ) -> DeliveryOutcome:
     base_name = _result_name(content_type, user_id, file_name_hint, content=result)
     file_name = _markdown_file_name(base_name)
@@ -682,6 +767,7 @@ async def _deliver_as_file(
             media_url=media_url,
             docx_url=docx_url,
             audio_button=audio_button,
+            subtitle_button=subtitle_button,
         )
         if include_actions
         else None,
@@ -730,6 +816,8 @@ async def deliver_docx_first_result(
     docx_url: str | None = None,
     artifact_id: str | None = None,
     fallback_to_markdown: bool = True,
+    audio_button: bool = False,
+    subtitle_button: bool = False,
     free_fallback: bool = False,
 ) -> DeliveryOutcome:
     """
@@ -795,6 +883,8 @@ async def deliver_docx_first_result(
                 artifact_id=artifact_id,
                 force_docx=not fallback_to_markdown,
                 free_fallback=free_fallback,
+                audio_button=audio_button,
+                subtitle_button=subtitle_button,
             )
 
     base_name = _result_name(content_type, user_id, file_name_hint, content=result)
@@ -808,7 +898,13 @@ async def deliver_docx_first_result(
     # problem -- reuse it here instead of a second, buggy implementation.
     file_name = _named_file(base_name, ".docx")
     keyboard = _result_keyboard(
-        kb.md_result_keyboard(content_type) if include_actions else None,
+        kb.md_result_keyboard(
+            content_type,
+            audio_button=audio_button,
+            subtitle_button=subtitle_button,
+        )
+        if include_actions
+        else None,
         free_fallback,
         locale,
     )
@@ -871,6 +967,7 @@ async def deliver_md_result(
     artifact_id: str | None = None,
     free_fallback: bool = False,
     audio_button: bool = False,
+    subtitle_button: bool = False,
 ) -> DeliveryOutcome:
     """Legacy wrapper; delegates to deliver_result."""
     return await deliver_result(
@@ -889,6 +986,7 @@ async def deliver_md_result(
         artifact_id=artifact_id,
         free_fallback=free_fallback,
         audio_button=audio_button,
+        subtitle_button=subtitle_button,
     )
 
 

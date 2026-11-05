@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from apps.bots.common.models import SavedNote
 from apps.bots.common.notes import PAGE_SIZE as NOTES_PAGE_SIZE
@@ -99,26 +99,24 @@ def settings_language_keyboard(current_lang: str = "fa") -> InlineKeyboard:
                 )
                 for lang in LANGUAGES
             ],
-            [InlineButton(button("change_model"), callback_data="settings:model:menu")],
+            [InlineButton(button("stt_engine"), callback_data="settings:stt:menu")],
         ]
     )
 
 
-def settings_model_keyboard(current_model: str) -> InlineKeyboard:
-    """
-    Build model selection inline keyboard.
+def settings_stt_keyboard(current_engine: str) -> InlineKeyboard:
+    """Build the speech-to-text engine choice (standard / economy)."""
+    from apps.bots.common.settings import STT_ENGINES
 
-    A stored model that left the allowlist is served as the default model,
-    so the default is the one marked current.
-    """
-    from apps.bots.common.settings import AVAILABLE_MODELS, DEFAULT_MODEL
-
-    if current_model not in AVAILABLE_MODELS:
-        current_model = DEFAULT_MODEL
-    rows: list[list[InlineButton]] = []
-    for model in AVAILABLE_MODELS:
-        label = f"{'✅ ' if model == current_model else ''}{model}"
-        rows.append([InlineButton(label, callback_data=f"settings:model:{model}")])
+    rows = [
+        [
+            InlineButton(
+                f"{'✅ ' if engine == current_engine else ''}{button(f'stt_{engine}')}",
+                callback_data=f"settings:stt:{engine}",
+            )
+        ]
+        for engine in STT_ENGINES
+    ]
     rows.append([InlineButton(button("back"), callback_data="settings:lang:menu")])
     return InlineKeyboard(rows=rows)
 
@@ -128,6 +126,7 @@ def md_result_keyboard(
     media_url: str | None = None,
     docx_url: str | None = None,
     audio_button: bool = False,
+    subtitle_button: bool = False,
 ) -> InlineKeyboard:
     """Build action buttons for OCR/transcribe results."""
     rows = [
@@ -162,12 +161,41 @@ def md_result_keyboard(
         )
     if audio_button:
         rows.append([InlineButton(button("get_audio"), callback_data="audio:get")])
-    rows.append([InlineButton(button("save_note"), callback_data="note:save")])
-    if docx_url:
+    if subtitle_button:
         rows.append([
-            InlineButton("📄 Word (DOCX)", url=docx_url),
+            InlineButton(button("get_subtitles"), callback_data="subtitle:menu")
+        ])
+    rows.append([InlineButton(button("save_note"), callback_data="note:save")])
+    public_docx_url = public_media_link(docx_url)
+    if public_docx_url:
+        rows.append([
+            InlineButton("📄 Word (DOCX)", url=public_docx_url),
         ])
     return InlineKeyboard(rows=rows)
+
+
+def public_media_link(url: str | None) -> str | None:
+    """
+    Return a link Telegram accepts in a button, or None.
+
+    The toolkit hands back Media links on the internal address
+    (http://media:8000/...). Telegram rejects those in a button with
+    BUTTON_URL_INVALID and the whole result message is lost (a 21-page
+    OCR result on 2026-10-31), so they are moved to the public site. The
+    bot's own MEDIA_BASE_URL is internal too, so the public origin comes
+    from VIEWER_BASE_URL (https://getmirza.ir/view -> https://getmirza.ir).
+    """
+    if not url:
+        return None
+    parts = urlsplit(url)
+    if parts.scheme == "https" and "." in (parts.hostname or ""):
+        return url
+    if "/f/" not in parts.path or not parts.path.split("/f/", 1)[1]:
+        return None
+    site = urlsplit(Settings.viewer_base_url)
+    if site.scheme != "https" or "." not in (site.hostname or ""):
+        return None
+    return f"https://{site.netloc}{parts.path}"
 
 
 def notes_list_keyboard(
@@ -222,9 +250,13 @@ def convert_keyboard(
     file_id: str | None = None,
     view_callback: bool = True,
     current_format: str | None = None,
+    subtitle_button: bool = False,
 ) -> InlineKeyboard:
     """
     Build the conversion and online-view sub-menu keyboard.
+
+    A video result also lists the subtitle file here, next to the other
+    output formats, since that is where users look for it.
 
     Viewer only accepts ``?url=`` (it has no Media API access). Prefer a
     durable Media HTTPS URL button so every click opens the viewer. Never
@@ -255,6 +287,10 @@ def convert_keyboard(
             rows.append([
                 InlineButton(button("view_online"), callback_data="convert:view")
             ])
+    if subtitle_button:
+        rows.append([
+            InlineButton(button("get_subtitles"), callback_data="subtitle:menu")
+        ])
     rows.append([InlineButton(button("back"), callback_data="convert:back")])
     return InlineKeyboard(rows=rows)
 

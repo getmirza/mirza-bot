@@ -81,9 +81,27 @@ def _locale(meta: dict) -> str:
     return str(meta.get("locale") or "fa")
 
 
+def failure_ref(meta: dict) -> str:
+    """
+    The code a user forwards to support: the trace's last 8 hex digits.
+
+    ``/trace`` and the event log find a request by it. Falls back to the
+    task uid's tail for the rare task stored without a trace.
+    """
+    from utils.tracing import trace_ref
+
+    ref = trace_ref(str(meta.get("trace_id") or "")) if meta.get("trace_id") else ""
+    if ref:
+        return ref
+    uid = str(meta.get("task_uid") or meta.get("uid") or "")
+    return uid.replace("-", "")[-8:] or "-"
+
+
 def failed_apology_text(meta: dict) -> str:
-    """User text for a request that failed and waits for a fix."""
-    return text("messages.task_failed_apology", locale=_locale(meta))
+    """User text for a request that failed, with the code to forward to support."""
+    return text(
+        "messages.task_failed_apology", locale=_locale(meta), ref=failure_ref(meta)
+    )
 
 
 async def _claim_delay_apology(meta: dict) -> bool:

@@ -22,6 +22,7 @@ from apps.bots.common.delivery import (
 )
 from apps.bots.common.delivery_types import DeliveryOutcome
 from apps.bots.common.renderer_registry import BotRenderer, get_renderer
+from apps.bots.common.subtitle_export import wants_subtitle_button
 from server.config import Settings
 from utils.i18n import text
 from utils.tracing import adopt_trace_id
@@ -488,7 +489,7 @@ async def _store_completed_delivery(
     base_name = delivery.base_name or _result_name(
         content_type, str(user_id), file_name_hint, content=result
     )
-    if file_name_hint and "." in base_name:
+    if file_name_hint and base_name == file_name_hint and "." in base_name:
         # Strip only a real trailing extension (pdf/md/...), never a '.'
         # inside a Persian title like "درگاه. آخرین نسخه".
         from apps.bots.common.delivery import _strip_real_extension
@@ -513,6 +514,10 @@ async def _store_completed_delivery(
         media_url=delivery.media_url,
         meta_data={
             "task_uid": meta.get("task_uid"),
+            # The YouTube/transcription task a structured result was made from.
+            "source_task_uid": meta.get("auto_structure_source_uid")
+            or meta.get("task_uid"),
+            "trace_id": meta.get("trace_id"),
             "source_kind": meta.get("source_type"),
             "media_message_id": meta.get("media_message_id"),
             "caption_metadata": meta.get("caption_metadata"),
@@ -608,7 +613,7 @@ async def _deliver_completed_content(
             workspace_id=str(meta.get("workspace_id") or "") or None,
             locale=str(locale),
             file_name_hint=str(meta.get("file_name_hint") or "") or None,
-            include_actions=not user_prompt,
+            include_actions=True,
             processing_message_id=response_message_id,
             docx_title=text("buttons.minutes", locale=str(locale)),
             artifact_id=str(artifact_id) if artifact_id else None,
@@ -655,7 +660,7 @@ async def _deliver_completed_content(
             workspace_id=str(meta.get("workspace_id") or "") or None,
             locale=str(locale),
             file_name_hint=str(meta.get("file_name_hint") or "") or None,
-            include_actions=not user_prompt,
+            include_actions=True,
             processing_message_id=response_message_id,
             docx_title=str(meta.get("file_name_hint") or ""),
             docx_url=str(ocr_docx_url) if ocr_docx_url else None,
@@ -692,12 +697,13 @@ async def _deliver_completed_content(
         locale=str(locale),
         file_name_hint=str(meta.get("file_name_hint") or "") or None,
         reply_to=_as_message_id(meta.get("reply_to_message_id")),
-        include_actions=not user_prompt,
+        include_actions=True,
         processing_message_id=response_message_id,
         docx_url=str(ocr_docx_url) if ocr_docx_url else None,
         artifact_id=str(artifact_id) if artifact_id else None,
         free_fallback=payload.ran_on_free_fallback,
         audio_button=wants_audio_button(content_type, meta.get("source_type")),
+        subtitle_button=wants_subtitle_button(content_type, meta.get("source_type")),
     )
     if delivery:
         from apps.ai.delivery_ledger import note_receipt
@@ -725,7 +731,11 @@ def _apply_provider_file_name(
     meta: dict, payload: TaskWebhookPayload, content_type: str
 ) -> None:
     """Attach a stable visible filename from provider metadata."""
-    if meta.get("file_name_hint"):
+    from apps.bots.common.meaningful_name import is_meaningful_name
+
+    # A real name the user gave wins; a machine-made one gives way to the
+    # provider's title.
+    if is_meaningful_name(meta.get("file_name_hint")):
         return
     provider_meta = payload.provider_meta or {}
     title = str(provider_meta.get("title") or "").strip()
@@ -997,6 +1007,87 @@ async def _deliver_result_inner(payload: TaskWebhookPayload, content_type: str) 
         locale=str(locale),
         user_prompt=user_prompt,
     )
+    await _send_result_notes(renderer, chat_id, payload, meta, str(locale))
+
+
+async def _send_result_notes(
+    renderer: BotRenderer,
+    chat_id: int | str,
+    payload: TaskWebhookPayload,
+    meta: dict,
+    locale: str,
+) -> None:
+    """After a transcript: say if the backup or the standard model wrote it."""
+    if payload.ran_on_hedge:
+        await _send_hedge_notice(renderer, chat_id, meta, locale)
+    elif language := (payload.meta_data or {}).get("economy_language"):
+        await _send_notice(
+            renderer,
+            chat_id,
+            meta,
+            text(
+                "messages.economy_other_language_notice",
+                locale=locale,
+                language=language_name(str(language), locale),
+            ),
+        )
+
+
+# Names for the languages users send most, for the economy notice; anything
+# else is shown as its code.
+_LANGUAGE_NAMES = {
+    "fa": {
+        "ar": "عربی", "tr": "ترکی", "de": "آلمانی", "fr": "فرانسوی",
+        "ru": "روسی", "es": "اسپانیایی", "it": "ایتالیایی", "pt": "پرتغالی",
+        "ur": "اردو", "hi": "هندی", "ps": "پشتو", "az": "آذربایجانی",
+        "tg": "تاجیکی", "zh": "چینی", "ja": "ژاپنی", "ko": "کره‌ای",
+        "nl": "هلندی", "he": "عبری", "hy": "ارمنی", "ka": "گرجی",
+    },
+    "en": {
+        "ar": "Arabic", "tr": "Turkish", "de": "German", "fr": "French",
+        "ru": "Russian", "es": "Spanish", "it": "Italian", "pt": "Portuguese",
+        "ur": "Urdu", "hi": "Hindi", "ps": "Pashto", "az": "Azerbaijani",
+        "tg": "Tajik", "zh": "Chinese", "ja": "Japanese", "ko": "Korean",
+        "nl": "Dutch", "he": "Hebrew", "hy": "Armenian", "ka": "Georgian",
+    },
+}  # fmt: skip
+
+
+def language_name(code: str, locale: str) -> str:
+    """Return the language name for ``code`` in the user's locale."""
+    names = _LANGUAGE_NAMES.get(locale) or _LANGUAGE_NAMES["fa"]
+    return names.get(code, code)
+
+
+async def _send_notice(
+    renderer: BotRenderer, chat_id: int | str, meta: dict, body: str
+) -> None:
+    """Send a short note after a delivered result. Best effort."""
+    try:
+        await renderer.send_text(
+            chat_id, body, reply_to=_as_message_id(meta.get("reply_to_message_id"))
+        )
+    except Exception:
+        logger.warning("notice not sent chat=%s", chat_id, exc_info=True)
+
+
+async def _send_hedge_notice(
+    renderer: BotRenderer, chat_id: int | str, meta: dict, locale: str
+) -> None:
+    """
+    Tell the user the transcript came from the backup engine (owner, 2026-10-29).
+
+    A separate short message, so the stored transcript (used by every later
+    button) stays the text alone. Best effort: the result is already sent.
+    """
+    try:
+        await renderer.send_text(
+            chat_id,
+            text("messages.hedge_notice", locale=locale),
+            reply_to=_as_message_id(meta.get("reply_to_message_id")),
+        )
+    except Exception:
+        logger.warning("hedge notice not sent chat=%s", chat_id, exc_info=True)
 
 
 _INSUFFICIENT_QUOTA_DETAIL_RE = re.compile(r"insufficient_quota:([\d.]+):([\d.]+)")
@@ -1137,6 +1228,10 @@ async def _notify_admin_task_error(
     if content_type:
         lines.append(f"type: {content_type}")
     lines.extend(["error:", detail])
+    from apps.ai.recovery import failure_ref
+
+    # The same code the user sees, so a forwarded notice and this alert meet.
+    lines.append(f"پرونده: /trace {failure_ref({**meta, 'task_uid': payload.uid})}")
     context = "\n".join(lines)
 
     user_message_id = meta.get("reply_to_message_id")
@@ -1151,8 +1246,71 @@ async def _notify_admin_task_error(
     )
 
 
+# Our own fixed failure codes; anything else stays out of the stored reason.
+_PLAIN_FAILURE_CODES = frozenset(
+    {
+        "completed_without_result",
+        "unsupported_language",
+        "no_clear_speech",
+        "transcript_language_mismatch",
+        "no_transcript",
+    }
+)
+# ai-toolkit codes for files the local speech model refused, and their text.
+_LOCAL_STT_REFUSALS = {
+    "unsupported_language": "messages.stt_language_unsupported",
+    "no_clear_speech": "messages.stt_no_clear_speech",
+    # YouTube: only a translated track exists, or no transcript at all.
+    "transcript_language_mismatch": "messages.youtube_transcript_language_mismatch",
+    "no_transcript": "messages.youtube_no_transcript",
+}
+_NO_TRANSCRIPT_PREFIX = "No transcript found for video ID"
+
+
+def _refusal_code(raw_error: str) -> str:
+    """Canonical code of a deliberate refusal; the toolkit words one as a sentence."""
+    code = raw_error.strip()
+    return "no_transcript" if code.startswith(_NO_TRANSCRIPT_PREFIX) else code
+
+
+async def _show_local_stt_refusal(
+    renderer: BotRenderer | None,
+    payload: TaskWebhookPayload,
+    meta: dict,
+    raw_error: str,
+) -> bool:
+    """
+    Explain a file the local speech model refused; True when it was one.
+
+    The codes: another language without credit for the standard model, or
+    almost no words for the audio length.
+    """
+    key = _LOCAL_STT_REFUSALS.get(_refusal_code(raw_error))
+    if not key:
+        return False
+    await _show_task_error(
+        renderer,
+        payload=payload,
+        meta=meta,
+        error_text=text(key, locale=str(meta.get("locale") or "fa")),
+        raw_error=raw_error,
+        upstream_credit=False,
+        insufficient=False,
+        notify_admin=False,
+    )
+    return True
+
+
+# Toolkit code for a YouTube video whose transcript is not in the spoken language.
+_TRANSCRIPT_MISMATCH_CODE = "transcript_language_mismatch"
+
+
 def _task_failure_reason(
-    *, upstream_credit: bool, insufficient: bool, reader_access_denied: bool
+    *,
+    upstream_credit: bool,
+    insufficient: bool,
+    reader_access_denied: bool,
+    transcript_mismatch: bool = False,
 ) -> str:
     """Keep actionable failure categories distinct in the event stream."""
     if upstream_credit:
@@ -1161,6 +1319,8 @@ def _task_failure_reason(
         return "insufficient_quota"
     if reader_access_denied:
         return "link_access_denied"
+    if transcript_mismatch:
+        return _TRANSCRIPT_MISMATCH_CODE
     return "processing_error"
 
 
@@ -1187,19 +1347,34 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
     reader_access_denied = bool(
         re.fullmatch(r"Jina Reader error:\s*403", raw_error.strip(), re.IGNORECASE)
     )
+    transcript_mismatch = raw_error.strip() == _TRANSCRIPT_MISMATCH_CODE
     should_notify_admin = not insufficient and not upstream_credit
+
+    failure_reason = _task_failure_reason(
+        upstream_credit=upstream_credit,
+        insufficient=insufficient,
+        reader_access_denied=reader_access_denied,
+        transcript_mismatch=transcript_mismatch,
+    )
 
     from apps.ai import task_case
 
-    await task_case.note_failure(
-        payload.uid,
-        _task_failure_reason(
-            upstream_credit=upstream_credit,
-            insufficient=insufficient,
-            reader_access_denied=reader_access_denied,
-        ),
-        raw_error,
-    )
+    await task_case.note_failure(payload.uid, failure_reason, raw_error)
+
+    from apps.ai import delivery_ledger as _ledger
+
+    try:
+        await _ledger.note_failed(
+            payload.uid,
+            failure_reason
+            + (
+                f":{_refusal_code(raw_error)}"
+                if _refusal_code(raw_error) in _PLAIN_FAILURE_CODES
+                else ""
+            ),
+        )
+    except Exception:
+        logger.warning("could not record failed outcome for %s", payload.uid)
 
     if user_id:
         from apps.ai.insights import emit_job_event, prompt_title
@@ -1225,6 +1400,7 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
                     upstream_credit=upstream_credit,
                     insufficient=insufficient,
                     reader_access_denied=reader_access_denied,
+                    transcript_mismatch=transcript_mismatch,
                 ),
                 "provider_report_present": bool(raw_error),
                 "prompt_title": prompt_title(
@@ -1235,9 +1411,11 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
         )
 
     renderer = get_renderer(str(bot_name)) if bot_name else None
+    # A file the local speech model refused on purpose (ai-toolkit 0.1.115):
+    # nothing was billed and a retry gives the same answer.
     if await _handle_auxiliary_task_error(
         payload, meta, renderer, raw_error=raw_error, insufficient=insufficient
-    ):
+    ) or await _show_local_stt_refusal(renderer, payload, meta, raw_error):
         await pending_tasks.remove(payload.uid)
         return
 
@@ -1265,7 +1443,7 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
     # Neither provider funding nor Reader access denial is fixed by charging
     # the user or submitting the same request again. A Reader 403 also does
     # not imply that the entire site is unsupported.
-    if upstream_credit or reader_access_denied:
+    if upstream_credit or reader_access_denied or transcript_mismatch:
         await _show_task_error(
             renderer,
             payload=payload,
@@ -1273,6 +1451,8 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
             error_text=text(
                 "messages.openrouter_unavailable"
                 if upstream_credit
+                else "messages.youtube_transcript_language"
+                if transcript_mismatch
                 else "messages.link_access_denied",
                 locale=str(meta.get("locale") or "fa"),
             ),
@@ -1484,6 +1664,7 @@ async def _notify_task_progress(payload: TaskWebhookPayload) -> None:
         "queued": "messages.transcribe_queued",
         "video_audio_extraction": "messages.transcribe_extracting_audio",
         "soniox_transcription": "messages.transcribe_running",
+        "economy_transcription": "messages.transcribe_running",
         "structuring": "messages.transcribe_structuring",
         "delivery": "messages.transcribe_delivering",
     }
@@ -1506,16 +1687,23 @@ async def _notify_task_progress(payload: TaskWebhookPayload) -> None:
         match = _PAGE_PROGRESS_RE.match(payload.task_report or "")
         if phase in phase_keys:
             progress_text = text(phase_keys[phase], locale=locale)
+        elif match:
+            # Same line the 30-second heartbeat shows: pages, elapsed, left.
+            from apps.bots.common.progress_text import page_status_text
+
+            done, total = int(match.group(1)), int(match.group(2))
+            pending = await pending_tasks.get(payload.uid) or {}
+            submitted = float(pending.get("submitted_at") or time.time())
+            progress_text = page_status_text(
+                done, total, time.time() - submitted, locale
+            )
+            try:
+                await pending_tasks.set_page_progress(payload.uid, done, total)
+            except Exception:
+                logger.warning("could not store page progress for %s", payload.uid)
         else:
             progress_text = (
                 text(
-                    "messages.processing_progress",
-                    locale=locale,
-                    completed=match.group(1),
-                    total=match.group(2),
-                )
-                if match
-                else text(
                     "messages.processing_progress_percent",
                     locale=locale,
                     progress=payload.task_progress,

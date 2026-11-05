@@ -79,21 +79,6 @@ async def handle_menu_action(
         )
         return True
 
-    if action == "models":
-        messenger_id = event_user_id(event)
-        current = (
-            await settings.get_user_model(messenger_id)
-            if messenger_id
-            else settings.DEFAULT_MODEL
-        )
-        await ctx.renderer.send_inline_text(
-            event.chat_id,
-            text("messages.model_prompt", locale=locale),
-            kb.settings_model_keyboard(current_model=current),
-            reply_to=event.message_id,
-        )
-        return True
-
     if action in {"account", "balance"}:
         workspace_id = getattr(bot_user, "telegram_workspace_id", None)
         balance_msg = await billing.fetch_balance(
@@ -107,7 +92,8 @@ async def handle_menu_action(
         )
         return True
 
-    if action == "settings":
+    # "/models" used to open the model picker; it now opens settings.
+    if action in {"settings", "models"}:
         await ctx.renderer.send_inline_text(
             event.chat_id,
             text("messages.settings_prompt", locale=locale),

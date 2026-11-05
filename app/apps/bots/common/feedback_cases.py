@@ -17,6 +17,7 @@ from pymongo.errors import DuplicateKeyError
 from apps.bots.common.events import CallbackEvent
 from apps.bots.common.handler_context import BotRuntimeContext, EventRenderer
 from apps.bots.common.models import FeedbackCase
+from utils.tracing import get_trace_id, sanitize_trace_id
 
 logger = logging.getLogger(__name__)
 LABELS = {
@@ -49,6 +50,7 @@ async def register(
     platform_user_id: str,
     task_uid: str | None = None,
     kind: str = "unclassified",
+    trace_id: str | None = None,
 ) -> dict:
     """Persist one case per source message; never copy private content."""
     key = hashlib.sha256(
@@ -65,6 +67,7 @@ async def register(
             user_id=user_id,
             platform_user_id=platform_user_id,
             task_uid=task_uid,
+            trace_id=sanitize_trace_id(trace_id) or get_trace_id(),
             kind=kind,
         ).insert()
     return await collection().find_one({"source_key": key})
@@ -94,12 +97,14 @@ async def for_task(row: dict, *, kind: str = "technical") -> dict:
         platform_user_id=str(meta.get("platform_user_id") or ""),
         task_uid=row["task_uid"],
         kind=kind,
+        trace_id=meta.get("trace_id"),
     )
     await collection().update_one(
         {"case_id": case["case_id"], "status": "registered"},
         {"$set": {"status": "escalated"}},
     )
     if not case.get("admin_notified"):
+        from apps.ai.recovery import failure_ref
         from apps.ai.routes import _admin_chat_id_for_platform
         from apps.bots.common.admin_notify import notify_admin_with_user_message
         from apps.bots.common.renderer_registry import get_renderer
@@ -116,6 +121,7 @@ async def for_task(row: dict, *, kind: str = "technical") -> dict:
                 context_text=(
                     f"گزارش نیازمند پیگیری\nreport: {case['case_id']}"
                     f"\ntask: {row['task_uid']}\nkind: {kind}"
+                    f"\nپرونده: /trace {failure_ref({**meta, 'task_uid': row['task_uid']})}"
                 ),
             )
             await collection().update_one(
@@ -233,6 +239,35 @@ AUTO_KINDS = ("technical", "delivery_uncertain")
 _TASK_IN_RECOVERY = ("pending", "sending", "retry", "uncertain")
 
 
+async def unresolved_failure_count() -> int:
+    """
+    Bot-opened failure cases still waiting for a real result.
+
+    Unlike a "new escalation" rate, this stays above zero until the user got
+    the result (or an admin closed the case), so a failure that was never
+    fixed cannot disappear from monitoring on its own.
+    """
+    return await collection().count_documents({
+        "kind": {"$in": list(AUTO_KINDS)},
+        "status": {"$ne": "resolved"},
+    })
+
+
+def _result_reached_user(task: dict) -> bool:
+    """
+    True only when the user received the actual result.
+
+    An error notice that reached the user is also ``delivered``, but it is not
+    a result. Two independent marks tell them apart (``outcome == "failed"``
+    and ``processing_state == "error"``); either one rules the task out.
+    """
+    return (
+        task.get("delivery_state") == "delivered"
+        and task.get("outcome") != "failed"
+        and task.get("processing_state") != "error"
+    )
+
+
 async def _recovery_evidence(case: dict) -> tuple[str, str] | None:
     """Return (reason, task_uid) when the user has since received a result."""
     from apps.bots.common.models import TaskDelivery
@@ -240,7 +275,7 @@ async def _recovery_evidence(case: dict) -> tuple[str, str] | None:
     tasks = TaskDelivery.get_pymongo_collection()
     task_uid = case.get("task_uid") or ""
     task = await tasks.find_one({"task_uid": task_uid}) if task_uid else None
-    if task and task.get("delivery_state") == "delivered":
+    if task and _result_reached_user(task):
         return "task_delivered", task_uid
     if task and task.get("delivery_state") in _TASK_IN_RECOVERY:
         return None
@@ -268,6 +303,8 @@ async def _recovery_evidence(case: dict) -> tuple[str, str] | None:
             **owner,
             "task_uid": {"$ne": task_uid},
             "delivery_state": "delivered",
+            "outcome": {"$ne": "failed"},
+            "processing_state": {"$ne": "error"},
             "submitted_at": {"$gt": since},
         },
         sort=[("submitted_at", 1)],

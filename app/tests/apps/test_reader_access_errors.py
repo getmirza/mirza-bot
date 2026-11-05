@@ -59,3 +59,31 @@ def test_reader_denial_is_not_a_successful_answer():
         assert not is_satisfying_reply(
             content=text("messages.link_access_denied", locale=locale), content_type="text"
         )
+
+
+@pytest.mark.parametrize("locale", ["fa", "en"])
+async def test_wrong_language_youtube_transcript_gets_clear_message(locale):
+    renderer = AsyncMock()
+    meta = {"chat_id": 12, "message_id": 34, "bot_name": "yt-test",
+            "user_id": "owner", "locale": locale, "source_type": "youtube"}
+    payload = TaskWebhookPayload(
+        uid="yt-task", task_status="error", task_report="transcript_language_mismatch"
+    )
+    with (
+        patch("apps.ai.routes._resolve_delivery_meta", AsyncMock(return_value=meta)),
+        patch("apps.ai.routes.get_renderer", return_value=renderer),
+        patch("apps.ai.insights.emit_job_event", AsyncMock()) as event,
+        patch("apps.ai.pending_tasks.remove", AsyncMock()),
+        patch("apps.ai.delivery_ledger.note_failed", AsyncMock()),
+        patch("apps.ai.delivery_ledger.note_receipt", AsyncMock()),
+        patch("apps.ai.delivery_ledger.get", AsyncMock(return_value=None)),
+        patch("apps.ai.routes._notify_admin_task_error", AsyncMock()) as admin,
+        patch("apps.ai.recovery.recover_failed_task", AsyncMock(return_value="generic")) as retry,
+    ):
+        await _notify_task_error(payload)
+    retry.assert_not_awaited()
+    admin.assert_not_awaited()
+    message = renderer.edit_message.await_args.args[2]
+    assert message == text("messages.youtube_transcript_language", locale=locale)
+    assert "transcript_language_mismatch" not in message
+    assert event.await_args.kwargs["attributes"]["reason"] == "transcript_language_mismatch"

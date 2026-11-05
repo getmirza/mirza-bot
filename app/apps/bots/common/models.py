@@ -27,7 +27,10 @@ class BotUser(UserOwnedEntity):
     # than every member who was later added to it.
     owned_workspace_ids: list[str] = Field(default_factory=list)
     preferred_language: str = "fa"
+    # No longer read: the bot always uses settings.DEFAULT_MODEL.
     preferred_model: str = "openai/gpt-5.6-luna"
+    # Speech-to-text engine: "standard" (Soniox) or "economy" (Shenava, 1/10 price).
+    preferred_stt_engine: str = "standard"
     phone_verified: bool = False
     phone_number: str | None = None
     platform: str = "telegram"
@@ -162,6 +165,10 @@ class TaskDelivery(BaseEntity):
     retry_at: float = 0
     message_ids: list[str] = Field(default_factory=list)
     failure_type: str | None = None
+    # "failed" when the task itself failed (the user got an error notice, so
+    # delivery_state can still be "delivered"); unset for a delivered result.
+    outcome: str | None = None
+    failure_reason: str | None = None
     recovery_started_at: float = 0
     # Per-part receipts for a result sent as several messages: part index
     # (as a string) -> message id, and how many parts the result has.
@@ -204,6 +211,7 @@ class FeedbackCase(BaseEntity):
     user_id: str
     platform_user_id: str
     task_uid: str | None = None
+    trace_id: str | None = None
     kind: str = "unclassified"
     status: str = "registered"
     admin_notified: bool = False
@@ -249,6 +257,9 @@ class SupportPending(BaseEntity):
     bot_name: str
     chat_id: str
     expires_at: datetime
+    # Admin chat only: the case the owner's next message answers (the chat id
+    # is then prefixed ``admin-reply:``, so it never clashes with a user row).
+    case_id: str | None = None
 
     class Settings:
         """Unique identity and lookup indexes."""
@@ -291,6 +302,7 @@ class SupportMessage(BaseEntity):
     admin_message_ids: list[str] = Field(default_factory=list)
     user_message_ids: list[str] = Field(default_factory=list)
     error: str | None = None
+    trace_id: str | None = None
 
     class Settings:
         """Unique identity and lookup indexes."""

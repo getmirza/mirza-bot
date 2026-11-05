@@ -89,6 +89,14 @@ def _renderer() -> AsyncMock:
 
 
 class TestDeliveryNaming:
+    @pytest.fixture(autouse=True)
+    def _file_path(self):
+        """Check the file path; rich Telegram messages would skip it."""
+        from apps.bots.common import delivery
+
+        with patch.object(delivery.Settings, "telegram_rich_enabled", False):
+            yield
+
     async def test_long_result_file_gets_topical_name(self) -> None:
         renderer = _renderer()
         long_story = _STORY + ("\n\nادامهٔ ماجرا." * 600)

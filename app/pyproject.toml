@@ -1,6 +1,6 @@
 [project]
 name = "mirza-bot"
-version = "0.2.56"
+version = "0.2.61"
 description = "Mirza Bot — multi-messenger AI bot gateway (Telegram/Bale) with OCR, transcription, chat, webpage extraction, and credit-based billing"
 readme = "README.md"
 requires-python = ">=3.13"
@@ -88,6 +88,7 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = [
+    "ambiguous-unicode-character-string",  # Persian letters and digits are test data.
     "undocumented-public-module",  # Test modules are named by behavior, not public API docs.
     "undocumented-public-class",
     "undocumented-public-method",

@@ -19,8 +19,10 @@ Admin side (``ADMIN_CHAT_ID`` on Telegram; ``BALE_ADMIN_CHAT_ID`` only when
 * A reply to a forwarded message or its header is relayed to the user on
   their platform, prefixed with the case number, and the case becomes
   ``answered``. The admin chat gets a delivery receipt.
-* ``/cases`` lists open cases; ``/close <number>`` (or ``/close`` as a reply)
-  resolves a case and tells the user.
+* ``/cases``, bare ``/close`` and bare ``/trace`` show the open cases with
+  inline buttons (reply, close, trace; see ``support_panel``);
+  ``/close <number>`` (or ``/close`` as a reply) resolves a case and tells
+  the user.
 
 Every relayed message has a ``SupportMessage`` row keyed by its source
 message, so a replayed update never forwards or answers twice. Sends go
@@ -57,6 +59,7 @@ from apps.bots.common.models import (
 from server.config import Settings
 from utils.i18n import button, text
 from utils.prom import REGISTRY, Counter, Gauge
+from utils.tracing import get_trace_id
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +72,8 @@ MAX_RELAY_BYTES = 20 * 1024 * 1024
 SEND_SECONDS = 20.0
 DOWNLOAD_SECONDS = 90.0
 CANCEL_CALLBACK = "support:cancel"
+# Words after "/close N" that mean "close it without answering, on purpose".
+UNANSWERED_CLOSE_FLAGS = frozenset({"بیجواب", "بدونجواب", "!", "noanswer"})
 
 SUPPORT_LABELS = frozenset({
     button("support", "fa"),
@@ -270,7 +275,9 @@ async def _claim(key: str, **fields: object) -> bool:
     """
     now = time.time()
     try:
-        await SupportMessage(source_key=key, started_at=now, **fields).insert()
+        await SupportMessage(
+            source_key=key, started_at=now, trace_id=get_trace_id(), **fields
+        ).insert()
     except DuplicateKeyError:
         taken = await _messages().find_one_and_update(
             {"source_key": key, "state": "sending"},
@@ -414,12 +421,14 @@ def _header(
         lines.append(f"متن کاربر:\n{esc(body)}")
     if note:
         lines.append(note)
+    from apps.bots.common.trace_view import handle_from_text
+
+    # A forwarded failure notice carries the request's code.
+    if code := handle_from_text(text_value or ""):
+        lines.append(f"🧾 پرونده‌ی درخواست: /trace {esc(code)}")
     if recent:
         lines.append("سابقه‌ی اخیر:\n" + "\n".join(esc(r) for r in recent))
-    lines.append(
-        f"↩️ برای پاسخ روی همین پیام «Reply» بزنید · "
-        f"بستن: /close {_number(case)} · فهرست: /cases"
-    )
+    lines.append("👇 با دکمه‌های زیر جواب بده یا پرونده را ببند.")
     return "\n".join(lines)
 
 
@@ -497,16 +506,40 @@ async def _forward_to_admin(
         recent=await _recent_activity(event),
     )
     try:
-        sent = await _timed(
-            target.renderer.send_text(target.chat_id, header, reply_to=content_id)
-        )
-        if header_id := _message_id(sent):
+        if header_id := await _send_header(target, case, header, content_id):
             ids.append(header_id)
     except Exception:
         logger.warning(
             "support: header to admin failed case=%s", case["case_id"], exc_info=True
         )
     return ids
+
+
+async def _send_header(
+    target: AdminTarget, case: dict, header: str, reply_to: str | None
+) -> str | None:
+    """Send the case header with its buttons (plain text if buttons fail)."""
+    from apps.bots.common import support_panel
+
+    # The user has just written, so the case is waiting even before it is saved.
+    waiting = {**case, "status": "registered"}
+    waiting["waiting_since"] = case.get("waiting_since") or time.time()
+    with suppress(Exception):
+        sent = await _timed(
+            target.renderer.send_inline_text(
+                target.chat_id,
+                header,
+                support_panel.case_keyboard(
+                    waiting, with_list=False, with_message=False
+                ),
+                reply_to=reply_to,
+            )
+        )
+        if _message_id(sent):
+            return _message_id(sent)
+    return _message_id(
+        await _timed(target.renderer.send_text(target.chat_id, header, reply_to=reply_to))
+    )
 
 
 async def _locale_of(case: dict) -> str:
@@ -623,10 +656,20 @@ async def _submit(
                 "closed_at": None,
                 "admin_notified": bool(ids),
                 "waiting_since": case.get("waiting_since") or now,
+                "last_user_text": (text_value or "")[:500],
+                "last_user_type": str(event.content_type),
+                "last_user_at": now,
             }
         },
     )
     await clear_pending(event, ctx.bot_name)
+    _case_event(
+        case,
+        "support.message",
+        "ok" if ids else "fail",
+        f"{'new' if created else 'follow-up'} case #{_number(case)}"
+        + ("" if ids else " (not delivered to admin)"),
+    )
     if target is None or not ids:
         await _finish(
             key,
@@ -766,7 +809,11 @@ async def _handle_user(
 async def handle_callback(
     event: CallbackEvent, ctx: BotRuntimeContext, locale: str
 ) -> bool:
-    """Handle the «انصراف» button under the support prompt."""
+    """Handle the «انصراف» button under the support prompt and the owner's case buttons."""
+    from apps.bots.common import support_panel
+
+    if await support_panel.handle_callback(event, ctx):
+        return True
     if (event.data or "") != CANCEL_CALLBACK:
         return False
     await _guarded(_cancel(event, ctx, locale), "cancel")
@@ -783,15 +830,60 @@ async def _guarded(awaitable: Awaitable[object], what: str) -> None:
 # --- admin side ----------------------------------------------------------
 
 
+async def _answer_chosen_case(
+    event: MessageEvent, ctx: BotRuntimeContext, command: str | None, text_value: str
+) -> bool:
+    """
+    Relay the owner's message to the case chosen with «پاسخ به کاربر».
+
+    True when the message was that answer. A command or a Reply means the
+    owner changed their mind: the choice is forgotten and routing goes on.
+    """
+    from apps.bots.common import support_panel
+
+    chosen = await support_panel.pending_reply_case(event, ctx)
+    if chosen is None:
+        return False
+    await support_panel.clear_reply_pending(event.platform, ctx.bot_name, event.chat_id)
+    if command is not None or event.reply_to is not None:
+        return False
+    if chosen.get("status") == "resolved":
+        await _admin_reply(
+            event, ctx, f"پرونده #{_number(chosen)} بسته شده است؛ پاسخی ارسال نشد."
+        )
+    else:
+        await _guarded(_answer(event, ctx, chosen, text_value), "answer")
+    return True
+
+
 async def _handle_admin(
     event: MessageEvent, ctx: BotRuntimeContext, text_value: str
 ) -> bool:
+    from apps.bots.common import support_panel
+
     command = _command(text_value)
+    if await _answer_chosen_case(event, ctx, command, text_value):
+        return True
+    has_args = len(text_value.split()) > 1
     if command == "/cases":
-        await _guarded(_list_cases(event, ctx), "cases")
+        await _guarded(support_panel.handle_bare_command(event, ctx), "cases")
         return True
     if command == "/close":
-        await _guarded(_close(event, ctx, text_value), "close")
+        if has_args or event.reply_to is not None:
+            await _guarded(_close(event, ctx, text_value), "close")
+        else:
+            await _guarded(support_panel.handle_bare_command(event, ctx), "close")
+        return True
+    if command == "/report":
+        await _guarded(_report(event, ctx, text_value), "report")
+        return True
+    if command == "/trace":
+        from apps.bots.common import trace_view
+
+        if has_args or event.reply_to is not None:
+            await _guarded(trace_view.handle_command(event, ctx, text_value), "trace")
+        else:
+            await _guarded(support_panel.handle_bare_command(event, ctx), "trace")
         return True
     if event.reply_to is None:
         return False
@@ -817,8 +909,35 @@ async def _admin_reply(event: MessageEvent, ctx: BotRuntimeContext, body: str) -
     await _safe_send(ctx.renderer, event.chat_id, body, reply_to=event.message_id)
 
 
+async def _report(event: MessageEvent, ctx: BotRuntimeContext, text_value: str) -> None:
+    """``/report`` (or ``/report 6`` for the last 6 hours): the daily report, now."""
+    from apps.ai.user_needs_assurance import REPORT_MAX_HOURS, report_now
+
+    parts = text_value.split()
+    hours = None
+    if len(parts) > 1:
+        raw = parts[1].translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789"))
+        if not raw.isdecimal():
+            await _admin_reply(
+                event, ctx, f"استفاده: /report یا /report تعداد ساعت (۱ تا {REPORT_MAX_HOURS})"
+            )
+            return
+        hours = int(raw)
+    try:
+        body = await asyncio.wait_for(report_now(hours), timeout=60)
+    except Exception as exc:
+        logger.warning("admin /report failed", exc_info=True)
+        await _admin_reply(
+            event, ctx, f"گزارش آماده نشد ({type(exc).__name__}). چند لحظه بعد دوباره /report بزن."
+        )
+        return
+    from apps.bots.common import support_panel
+
+    await support_panel.send_report(event, ctx, body)
+
+
 def _user_renderer(
-    event: MessageEvent, ctx: BotRuntimeContext, case: dict
+    event: MessageEvent | CallbackEvent, ctx: BotRuntimeContext, case: dict
 ) -> tuple[EventRenderer | None, bool]:
     """Return the renderer of the case's bot and whether it is this bot."""
     if case["platform"] == event.platform and case["bot_name"] == ctx.bot_name:
@@ -909,6 +1028,7 @@ async def _answer(
             {"$set": {"status": "answered", "answered_at": now, "waiting_since": None}},
         )
         ANSWERS.inc(platform=case["platform"], outcome="delivered")
+        _case_event(case, "support.answered", "ok", f"case #{number}")
         receipt = f"✅ به کاربر رسید — پرونده #{number}"
         if error:
             receipt = (
@@ -937,31 +1057,6 @@ def _age(seconds: float) -> str:
     return f"{hours // 24} روز"
 
 
-async def _list_cases(event: MessageEvent, ctx: BotRuntimeContext) -> None:
-    rows = (
-        await _cases()
-        .find({"kind": SUPPORT_KIND, "status": {"$ne": "resolved"}})
-        .sort("opened_at", 1)
-        .to_list(length=50)
-    )
-    if not rows:
-        await _admin_reply(event, ctx, "هیچ پرونده‌ی باز پشتیبانی‌ای نیست ✅")
-        return
-    now = time.time()
-    lines = [f"📋 پرونده‌های باز پشتیبانی ({len(rows)}):"]
-    for row in rows:
-        if row.get("waiting_since"):
-            state = f"⏳ منتظر پاسخ، {_age(now - float(row['waiting_since']))}"
-        else:
-            answered = float(row.get("answered_at") or now)
-            state = f"✅ پاسخ داده شد، {_age(now - answered)} پیش"
-        platform = _PLATFORM_FA.get(row.get("platform", ""), row.get("platform"))
-        who = html.escape(str(row.get("user_label") or row.get("chat_id")))
-        lines.append(f"#{_number(row)} · {platform} · {who} · {state}")
-    lines.append("بستن: /close شماره")
-    await _admin_reply(event, ctx, "\n".join(lines))
-
-
 async def _case_to_close(
     event: MessageEvent, ctx: BotRuntimeContext, text_value: str
 ) -> dict | None:
@@ -987,11 +1082,60 @@ async def _case_to_close(
     return case
 
 
+def _case_event(case: dict, step: str, status: str, detail: str) -> None:
+    """Record a support step on the case's request trace (never raises)."""
+    from apps.ai import request_events
+
+    request_events.emit(
+        step,
+        status=status,
+        refs=[
+            f"case:{_number(case)}",
+            f"chat:{case.get('platform')}:{case.get('chat_id')}",
+            *([f"task:{case['task_uid']}"] if case.get("task_uid") else []),
+        ],
+        trace_id=case.get("trace_id"),
+        detail=detail,
+    )
+
+
+def _unanswered_flag(text_value: str) -> bool:
+    """``/close 2 بی‌جواب`` (or ``!``): close on purpose without an answer."""
+    words = {w.replace("‌", "").lower() for w in text_value.split()[1:]}
+    return bool(words & UNANSWERED_CLOSE_FLAGS)
+
+
 async def _close(event: MessageEvent, ctx: BotRuntimeContext, text_value: str) -> None:
     case = await _case_to_close(event, ctx, text_value)
     if case is None:
         return
     number = _number(case)
+    unanswered = bool(case.get("waiting_since"))
+    if unanswered and not _unanswered_flag(text_value):
+        # Closing would tell a waiting user "thanks" with no answer at all.
+        await _admin_reply(
+            event,
+            ctx,
+            f"⏳ پرونده #{number} هنوز جواب نگرفته و کاربر منتظر است، پس بسته نشد.\n"
+            "اول روی پیام پرونده ریپلای کن و جواب بده؛ بعد /close.\n"
+            f"اگر عمداً بی‌جواب می‌بندی: /close {number} بی‌جواب "
+            "(به کاربر پیامی نمی‌رود).",
+        )
+        return
+    await _admin_reply(event, ctx, await close_case(event, ctx, case))
+
+
+async def close_case(
+    event: MessageEvent | CallbackEvent, ctx: BotRuntimeContext, case: dict
+) -> str:
+    """
+    Resolve *case* (the caller already decided an unanswered close is wanted).
+
+    Returns the owner-facing result line; the user is told unless the case
+    was still waiting for an answer.
+    """
+    number = _number(case)
+    unanswered = bool(case.get("waiting_since"))
     closed = await _cases().find_one_and_update(
         {"case_id": case["case_id"], "status": {"$ne": "resolved"}},
         {
@@ -999,12 +1143,20 @@ async def _close(event: MessageEvent, ctx: BotRuntimeContext, text_value: str) -
                 "status": "resolved",
                 "closed_at": time.time(),
                 "waiting_since": None,
+                "closed_unanswered": unanswered,
             }
         },
     )
     if closed is None:
-        await _admin_reply(event, ctx, f"پرونده #{number} قبلاً بسته شده است.")
-        return
+        return f"پرونده #{number} قبلاً بسته شده است."
+    _case_event(
+        case,
+        "support.closed",
+        "skip" if unanswered else "ok",
+        f"case #{number}" + (" without an answer" if unanswered else ""),
+    )
+    if unanswered:
+        return f"🔒 پرونده #{number} بی‌جواب بسته شد؛ به کاربر پیامی نرفت."
     renderer, _same = _user_renderer(event, ctx, case)
     told = False
     if renderer is not None:
@@ -1017,23 +1169,35 @@ async def _close(event: MessageEvent, ctx: BotRuntimeContext, text_value: str) -
                 )
             )
             told = True
-    await _admin_reply(
-        event,
-        ctx,
+    return (
         f"🔒 پرونده #{number} بسته شد و به کاربر اطلاع داده شد."
         if told
-        else f"🔒 پرونده #{number} بسته شد، ولی پیام بستن به کاربر نرسید.",
+        else f"🔒 پرونده #{number} بسته شد، ولی پیام بستن به کاربر نرسید."
     )
 
 
 # --- metrics -------------------------------------------------------------
 
 
+def waiting_cases() -> dict:
+    """
+    Filter for open cases still waiting for an answer.
+
+    The owner's own test cases count too (he tests the real path on purpose);
+    the reminder only labels them as tests.
+    """
+    return {
+        "kind": SUPPORT_KIND,
+        "status": {"$ne": "resolved"},
+        "waiting_since": {"$ne": None},
+    }
+
+
 async def refresh_metrics(now: float | None = None) -> None:
     """Export open support cases and the oldest unanswered message's age."""
     now = time.time() if now is None else now
     base = {"kind": SUPPORT_KIND, "status": {"$ne": "resolved"}}
-    waiting = {**base, "waiting_since": {"$ne": None}}
+    waiting = waiting_cases()
     OPEN_CASES.set(await _cases().count_documents(waiting), state="waiting")
     OPEN_CASES.set(
         await _cases().count_documents({**base, "waiting_since": None}),
@@ -1043,3 +1207,120 @@ async def refresh_metrics(now: float | None = None) -> None:
     OLDEST_UNANSWERED.set(
         max(now - float(oldest["waiting_since"]), 0.0) if oldest else 0.0
     )
+
+
+# --- reminders -----------------------------------------------------------
+
+REMIND_AFTER_SECONDS = 12 * 3600
+REMIND_EVERY_SECONDS = 24 * 3600
+
+
+def reminder_text(case: dict, now: float) -> str:
+    """Say which case, who, how long, and the three ways to act on it."""
+    number = _number(case)
+    platform = _PLATFORM_FA.get(str(case.get("platform")), str(case.get("platform")))
+    who = html.escape(str(case.get("user_label") or case.get("chat_id")))
+    waited = _age(now - float(case["waiting_since"]))
+    test = is_admin_chat(str(case.get("platform")), str(case.get("chat_id")))
+    return "\n".join([
+        f"⏳ یادآوری پشتیبانی — پرونده #{number}"
+        + (" (تست از حساب ادمین)" if test else ""),
+        f"{who} ({platform}) {waited} است منتظر جواب توست.",
+        "پیامش همان پیامی است که این یادآوری زیرش آمده.",
+        "",
+        "👇 با دکمه‌های زیر جواب بده، یا اگر جواب لازم ندارد ببند.",
+    ])
+
+
+async def _last_forward(case: dict) -> dict | None:
+    return await _messages().find_one(
+        {"case_id": case["case_id"], "direction": "user", "state": "sent"},
+        sort=[("started_at", -1)],
+    )
+
+
+async def _remind_with_buttons(
+    renderer: EventRenderer,
+    chat_id: int | str,
+    body: str,
+    case: dict,
+    reply_to: int | str | None,
+) -> bool:
+    """Send a reminder with the case buttons; plain text if buttons fail."""
+    from apps.bots.common import support_panel
+
+    with suppress(Exception):
+        sent = await renderer.send_inline_text(
+            chat_id,
+            body,
+            support_panel.case_keyboard(case, with_list=False, with_message=True),
+            reply_to=reply_to,
+        )
+        if sent:
+            return True
+    return bool(await renderer.send_text(chat_id, body, reply_to=reply_to))
+
+
+async def _send_reminder(case: dict, now: float) -> bool:
+    body = reminder_text(case, now)
+    forward = await _last_forward(case)
+    if forward and forward.get("admin_chat_id"):
+        from apps.bots.common.renderer_registry import find_platform_renderer
+
+        found = find_platform_renderer(str(forward.get("admin_platform")))
+        if found is not None:
+            renderer = found[1]
+            chat = _chat_id(forward["admin_chat_id"])
+            ids = forward.get("admin_message_ids") or []
+            # Under the case header (itself a reply to the user's message).
+            with suppress(Exception):
+                if ids and await _remind_with_buttons(
+                    renderer, chat, body, case, ids[-1]
+                ):
+                    return True
+            with suppress(Exception):
+                return await _remind_with_buttons(renderer, chat, body, case, None)
+    target = admin_target(str(case.get("platform")), None)  # type: ignore[arg-type]
+    if target is None:
+        return False
+    with suppress(Exception):
+        return await _remind_with_buttons(
+            target.renderer, target.chat_id, body, case, None
+        )
+    return False
+
+
+async def remind_waiting(now: float | None = None) -> int:
+    """
+    Remind the owner of each user case unanswered for 12 hours, once a day.
+
+    The claim on ``reminded_at`` keeps restarts and parallel loops from
+    sending twice; a failed send gives the claim back for the next round.
+    """
+    now = time.time() if now is None else now
+    query = waiting_cases()
+    query["waiting_since"] = {"$ne": None, "$lte": now - REMIND_AFTER_SECONDS}
+    sent = 0
+    for case in await _cases().find(query).to_list(length=50):
+        previous = case.get("reminded_at")
+        if previous and now - float(previous) < REMIND_EVERY_SECONDS:
+            continue
+        claim = await _cases().update_one(
+            {"case_id": case["case_id"], "reminded_at": previous},
+            {"$set": {"reminded_at": now}},
+        )
+        if not claim.modified_count:
+            continue
+        if await _send_reminder(case, now):
+            sent += 1
+            _case_event(case, "support.reminder", "ok", f"case #{_number(case)}")
+        else:
+            await _cases().update_one(
+                {"case_id": case["case_id"], "reminded_at": now},
+                {"$set": {"reminded_at": previous}},
+            )
+            logger.warning(
+                "Support reminder not delivered",
+                extra={"support_case": case["case_id"]},
+            )
+    return sent

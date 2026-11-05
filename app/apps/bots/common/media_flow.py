@@ -366,6 +366,8 @@ async def submit_ocr_url(
     user_id: str,
     meta_data: dict,
     workspace_id: str | None = None,
+    *,
+    refresh: bool = False,
 ) -> str | None:
     """Submit OCR for a remote file URL."""
     result = await OCRClient.submit(
@@ -374,8 +376,33 @@ async def submit_ocr_url(
         webhook_url=webhook_url_for("ocr_webhook"),
         meta_data=meta_data,
         workspace_id=workspace_id,
+        refresh=refresh,
     )
     return str(result.get("uid") or result.get("id") or "") or None
+
+
+async def _transcribe_provider(meta_data: dict) -> str:
+    """
+    Return the AI Toolkit provider for this task and record it in the meta.
+
+    A replayed task keeps the provider stored in its meta; a new one uses the
+    sender's speech-to-text setting. A failed lookup means the standard model.
+    """
+    from apps.bots.common import settings
+
+    stored = meta_data.get("transcribe_provider")
+    if stored in settings.STT_ENGINES.values():
+        return str(stored)
+    engine = settings.DEFAULT_STT_ENGINE
+    platform_user_id = meta_data.get("platform_user_id")
+    if platform_user_id:
+        try:
+            engine = await settings.get_stt_engine(str(platform_user_id))
+        except Exception:
+            logger.warning("STT engine preference unavailable", exc_info=True)
+    provider = settings.STT_ENGINES[engine]
+    meta_data["transcribe_provider"] = provider
+    return provider
 
 
 async def submit_transcribe_url(
@@ -383,14 +410,19 @@ async def submit_transcribe_url(
     user_id: str,
     meta_data: dict,
     workspace_id: str | None = None,
+    *,
+    refresh: bool = False,
 ) -> str | None:
     """Submit transcribe for a remote file URL."""
+    provider = await _transcribe_provider(meta_data)
     result = await TranscribeClient.submit(
         file_url=file_url,
         user_id=user_id,
         webhook_url=webhook_url_for("transcribe_webhook"),
         meta_data=meta_data,
         workspace_id=workspace_id,
+        provider=provider,
+        refresh=refresh,
     )
     return str(result.get("uid") or result.get("id") or "") or None
 

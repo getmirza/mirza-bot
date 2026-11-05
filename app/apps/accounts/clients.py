@@ -187,22 +187,28 @@ class UssoAccountsClient:
             f"Identifier conflict for {identifier_type}={identifier} on user {user_uid}"
         )
 
-    async def create_team_workspace(self, name: str) -> dict:
+    async def create_team_workspace(self, name: str, *, owner_id: str) -> dict:
         """
-        Create an org-style shared workspace (admin-scoped, no KYC).
+        Create an org-style shared workspace owned by ``owner_id`` (no KYC).
 
-        Requires the configured API key to hold ``admin:sso/workspace``;
-        USSO's create_workspace() routes admin-scoped callers straight to
-        create_workspace_by_admin(), skipping company-registry verification.
-        Sends ``join_as_creator=false`` so the service account is not added
-        as a member — follow up with add_workspace_member for the owner.
+        The key needs unscoped ``admin:sso/workspace``, so USSO takes the
+        admin provision path: it checks the owner exists, records
+        ``owner_id`` and adds that user as CEO in the same call, removing the
+        workspace if that fails. The service account itself never joins.
+        A USSO without owner support ignores the field; the answer then has
+        no matching ``owner_id`` and the caller must attach the owner.
         """
         resp = await self._client.post(
             "/api/sso/v1/workspaces",
-            json={"name": name, "join_as_creator": False},
+            json={"name": name, "owner_id": owner_id},
         )
         resp.raise_for_status()
         return resp.json()
+
+    async def delete_workspace(self, workspace_id: str) -> None:
+        """Delete a workspace (used to undo a half-made team workspace)."""
+        resp = await self._client.delete(f"/api/sso/v1/workspaces/{workspace_id}")
+        resp.raise_for_status()
 
     async def get_personal_workspace(
         self, *, user_id: str, tenant_id: str | None = None

@@ -56,6 +56,13 @@ BACKLOG = REGISTRY.register(
 OPEN_CASES = REGISTRY.register(
     Gauge("mirza_bot_feedback_open_cases", "Support cases awaiting resolution.", {})
 )
+UNRESOLVED_FAILURES = REGISTRY.register(
+    Gauge(
+        "mirza_bot_unresolved_failures",
+        "Failed requests whose user has not received a result yet.",
+        {},
+    )
+)
 OVERDUE = REGISTRY.register(
     Gauge("mirza_bot_delivery_overdue", "Tasks beyond their absolute deadline.", {})
 )
@@ -64,6 +71,7 @@ _PROGRESS_PHASE_RANK = {
     "queued": 10,
     "video_audio_extraction": 20,
     "soniox_transcription": 30,
+    "economy_transcription": 30,
     "structuring": 40,
     "delivery": 50,
 }
@@ -178,6 +186,51 @@ async def note_receipt(message_id: object) -> None:
         await receipt(*active, message_id)
 
 
+async def mark_replaced(task_uid: str, new_uid: str) -> None:
+    """Hand delivery to the task that replaced a lost one (never resent)."""
+    await collection().update_one(
+        {"task_uid": task_uid},
+        {
+            "$set": {
+                "delivery_state": "chained",
+                "processing_state": "replaced",
+                "replaced_by": new_uid,
+            }
+        },
+    )
+
+
+async def note_failed(task_uid: str, reason: str) -> None:
+    """
+    Record that the task failed, whatever happens to the error notice.
+
+    ``delivery_state`` says whether the user got a final message; ``outcome``
+    says whether that message was the result. Without it, an error notice
+    that reached the user counts as a successful delivery in every report.
+    """
+    await collection().update_one(
+        {"task_uid": task_uid},
+        {"$set": {"outcome": "failed", "failure_reason": reason[:120]}},
+    )
+    _event(await get(task_uid), "task.failed", "fail", reason)
+
+
+def _event(row: dict | None, step: str, status: str, detail: object = None) -> None:
+    """Add a delivery step to the request's event log (never raises)."""
+    from apps.ai import request_events
+
+    if not row:
+        return
+    meta = row.get("meta_data") or {}
+    request_events.emit(
+        step,
+        status=status,
+        refs=[f"task:{row.get('task_uid')}"],
+        trace_id=meta.get("trace_id"),
+        detail=detail,
+    )
+
+
 async def note_part(index: int, total: int, message_id: object) -> None:
     """
     Record that part ``index`` of a ``total``-part result was accepted.
@@ -278,6 +331,14 @@ async def finish(task_uid: str, token: str) -> None:
         raise ValueError("A delivery receipt is required")
     row = await get(task_uid)
     await _mark_action_done(row, task_uid)
+    failed_task = (row or {}).get("outcome") == "failed"
+    _event(
+        row,
+        "delivery.done",
+        "fail" if failed_task else "ok",
+        f"parts={len((row or {}).get('message_ids') or [])}"
+        + (" (failure notice)" if failed_task else ""),
+    )
 
 
 def definitely_unsent(exc: BaseException) -> bool:
@@ -331,6 +392,12 @@ async def failed(
                 "failure_type": type(exc).__name__,
             }
         },
+    )
+    _event(
+        row,
+        f"delivery.{state}",
+        "info" if state == "retry" else "fail",
+        f"{type(exc).__name__} attempt={attempts}",
     )
 
 
@@ -555,6 +622,7 @@ async def recover_once() -> None:
         BACKLOG.set(
             await collection().count_documents({"delivery_state": state}), state=state
         )
+    UNRESOLVED_FAILURES.set(await feedback_cases.unresolved_failure_count())
     OPEN_CASES.set(
         await feedback_cases.collection().count_documents({
             "status": {"$ne": "resolved"}
@@ -565,8 +633,9 @@ async def recover_once() -> None:
         from apps.bots.common import support
 
         await support.refresh_metrics()
+        await support.remind_waiting()
     except Exception:
-        logger.warning("support metrics refresh failed", exc_info=True)
+        logger.warning("support metrics or reminder failed", exc_info=True)
 
 
 async def _run() -> None:

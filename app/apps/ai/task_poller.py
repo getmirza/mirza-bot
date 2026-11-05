@@ -138,6 +138,7 @@ async def _notify_progress(task: dict, now: float) -> None:
             "queued": "messages.transcribe_queued",
             "video_audio_extraction": "messages.transcribe_extracting_audio",
             "soniox_transcription": "messages.transcribe_running",
+            "economy_transcription": "messages.transcribe_running",
             "structuring": "messages.transcribe_structuring",
             "delivery": "messages.transcribe_delivering",
         }
@@ -166,13 +167,22 @@ async def _notify_progress(task: dict, now: float) -> None:
                     status_text = text(phase_keys[phase], locale=locale)
                 else:
                     from apps.bots.common.actions import processing_status_text
+                    from apps.bots.common.progress_text import page_status_text
 
-                    elapsed_minutes = max(
-                        1, round((now - task["submitted_at"]) / 60)
-                    )
-                    status_text = processing_status_text(
-                        meta.get("action_name"), locale=locale, minutes=elapsed_minutes
-                    )
+                    elapsed = now - task["submitted_at"]
+                    if task.get("pages_total"):
+                        status_text = page_status_text(
+                            int(task.get("pages_done") or 0),
+                            int(task["pages_total"]),
+                            elapsed,
+                            locale,
+                        )
+                    else:
+                        status_text = processing_status_text(
+                            meta.get("action_name"),
+                            locale=locale,
+                            elapsed_seconds=elapsed,
+                        )
 
                 await renderer.edit_message(
                     chat_id,
@@ -194,6 +204,7 @@ async def _notify_progress(task: dict, now: float) -> None:
 
 async def _notify_timeout(task: dict) -> None:
     from apps.ai import delivery_ledger
+    from apps.ai.recovery import failed_apology_text
     from apps.bots.common import feedback_cases
     from apps.bots.common.renderer_registry import get_renderer
 
@@ -213,7 +224,7 @@ async def _notify_timeout(task: dict) -> None:
                 await renderer.edit_message(
                     chat_id,
                     message_id,
-                    text("messages.task_failed_apology", locale=locale),
+                    failed_apology_text({**meta, "task_uid": task_uid}),
                 )
             except Exception:
                 logger.exception("Poller: failed to send timeout for task %s", task_uid)
@@ -248,6 +259,22 @@ _FETCH_MAP: dict[str, tuple[str, str]] = {
 }
 
 
+# ai-toolkit codes for files the local speech model refused (see routes).
+LOCAL_STT_REFUSAL_CODES = frozenset({"unsupported_language", "no_clear_speech"})
+# Toolkit task meta the result notes read; the rest of the stored routing
+# meta stays the bot's own.
+_TOOLKIT_NOTE_KEYS = ("economy_language", "served_by", "hedged")
+
+
+def _with_toolkit_notes(task_meta: dict, data: dict) -> dict:
+    """Return the bot's meta plus the toolkit's result-note markers."""
+    toolkit_meta = data.get("meta_data") or {}
+    notes = {
+        key: toolkit_meta[key] for key in _TOOLKIT_NOTE_KEYS if key in toolkit_meta
+    }
+    return {**task_meta, **notes} if notes else task_meta
+
+
 async def _handle_poll_completed(task: dict, data: dict, label: str, ct: str) -> None:
     from apps.ai.routes import _deliver_result
 
@@ -273,7 +300,7 @@ async def _handle_poll_completed(task: dict, data: dict, label: str, ct: str) ->
     payload = TaskWebhookPayload(
         uid=task_uid,
         task_status="completed",
-        meta_data=task_meta,
+        meta_data=_with_toolkit_notes(task_meta, data),
         result=result,
         task_end_at=data.get("task_end_at"),
         provider_meta=data.get("provider_meta"),
@@ -290,6 +317,9 @@ async def _handle_poll_error(task: dict, data: dict, label: str, ct: str) -> Non
     task_uid = task["task_uid"]
     task_meta = task.get("meta_data") or {}
     error_result = data.get("result") or data.get("error") or "Unknown error"
+    if str(data.get("task_report") or "").strip() in LOCAL_STT_REFUSAL_CODES:
+        # A deliberate refusal (ai-toolkit 0.1.115) keeps its own message.
+        error_result = str(data["task_report"]).strip()
     logger.warning("Poller: %s task %s error: %s", label, task_uid, error_result[:200])
 
     payload = TaskWebhookPayload(
@@ -329,6 +359,73 @@ async def _notify_transcription_phase(task: dict, data: dict, now: float) -> boo
     return True
 
 
+# In-process Toolkit work dies with a Toolkit restart (deploy, crash); the row
+# then never changes again. Provider jobs (transcribe) recover on their own.
+RESUBMIT_TASK_TYPES = frozenset({"ocr", "webpage", "youtube", "promptic"})
+# A backstop: ai-toolkit resumes or fails interrupted work itself at startup.
+# Far above any normal run (3x the expected time, at least 30 minutes).
+STALL_MIN_SECONDS = 30 * 60
+STALL_FACTOR = 3
+
+
+def _toolkit_updated_at(data: dict) -> float | None:
+    from datetime import UTC, datetime
+
+    raw = data.get("updated_at") or data.get("created_at")
+    if not isinstance(raw, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).timestamp()
+
+
+async def _resubmit_if_lost(task: dict, data: dict, now: float) -> bool:
+    """
+    Resubmit once a Toolkit task whose row has been frozen far too long.
+
+    A running OCR or prompt task updates its row (progress) far more often;
+    a row frozen this long was lost by a Toolkit restart (2026-10-29: a PDF
+    OCR killed by a deploy kept the user waiting 45 minutes). Only once per
+    request (``retry_of``); a second stall times out normally.
+    """
+    meta = task.get("meta_data") or {}
+    if task.get("task_type") not in RESUBMIT_TASK_TYPES or meta.get("retry_of"):
+        return False
+    from apps.ai.recovery import expected_seconds
+
+    updated = _toolkit_updated_at(data)
+    stall = max(STALL_MIN_SECONDS, STALL_FACTOR * expected_seconds(task))
+    if updated is None or now - updated < stall:
+        return False
+    from apps.ai import request_events
+    from apps.ai.replay import ReplayError, replay_task
+
+    old_uid = task["task_uid"]
+    try:
+        outcome = await replay_task(old_uid, task["task_type"], force=True)
+    except ReplayError as exc:
+        logger.warning("Poller: lost task %s not resubmitted: %s", old_uid, exc)
+        return False
+    from apps.ai import delivery_ledger
+
+    await delivery_ledger.mark_replaced(old_uid, outcome.new_uid)
+    await pending_tasks.remove(old_uid)
+    logger.warning(
+        "Poller: %s task %s frozen %.0fs; resubmitted as %s",
+        task["task_type"], old_uid, now - updated, outcome.new_uid,
+    )  # fmt: skip
+    request_events.emit(
+        "task.resubmitted",
+        status="info",
+        refs=[f"task:{old_uid}", f"task:{outcome.new_uid}"],
+        trace_id=meta.get("trace_id"),
+        detail=f"frozen {round((now - updated) / 60)} min in toolkit",
+    )
+    return True
+
+
 async def _poll_task(task: dict, now: float) -> None:
     """Check one pending task under the trace ID it was submitted with."""
     from utils.clients.toolkit import toolkit_client
@@ -354,6 +451,10 @@ async def _poll_task(task: dict, now: float) -> None:
             return
 
         status = data.get("task_status")
+        if status not in ("completed", "error") and await _resubmit_if_lost(
+            task, data, now
+        ):
+            return
         if status not in ("completed", "error"):
             from apps.ai import delivery_ledger
 
@@ -403,6 +504,9 @@ async def _poll_once() -> None:
     now = time.time()
     # Refresh even when nothing is pending, or gauges retain stale non-zero data.
     task_lifecycle.observe_pending(tasks, now)
+    from apps.bots.common.typing_keepalive import release_stale_tasks
+
+    await release_stale_tasks({str(t.get("task_uid")) for t in tasks})
     if not tasks:
         return
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 
+from apps.ai import request_events
 from apps.bots.common import billing
 from apps.bots.common import keyboards as kb
 from apps.bots.common.events import CallbackEvent
@@ -46,16 +47,31 @@ async def handle_billing_callback(
         product_uid = data.split(":", 1)[1]
         return_url = bot_return_url(ctx)
         await ctx.renderer.answer_callback(event.callback_id, "⏳")
+        timer = request_events.Timer()
         try:
             pay_url = await billing.purchase_product(product_uid, usso_uid, return_url)
+            request_events.emit(
+                "purchase.link",
+                status="ok",
+                refs=[f"product:{product_uid}", f"user:{usso_uid}"],
+                duration_ms=timer.ms(),
+            )
             await ctx.renderer.send_inline_text(
                 event.chat_id,
                 text("messages.purchase_prompt", locale=locale),
                 kb.InlineKeyboard(rows=[[kb.InlineButton("💳 پرداخت", url=pay_url)]]),
                 reply_to=event.message_id,
             )
-        except Exception:
+        except Exception as exc:
             logger.exception("Purchase failed for product %s", product_uid)
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            request_events.emit(
+                "purchase.link",
+                status="fail",
+                refs=[f"product:{product_uid}", f"user:{usso_uid}"],
+                duration_ms=timer.ms(),
+                detail=f"{type(exc).__name__}" + (f" http={status}" if status else ""),
+            )
             await ctx.renderer.send_text(
                 event.chat_id,
                 text("messages.purchase_error", locale=locale),

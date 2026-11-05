@@ -213,3 +213,96 @@ def test_admin_alert_has_replay_button() -> None:
 
     keyboard = kb.replay_task_keyboard("old-1")
     assert keyboard.rows[0][0].callback_data == "replay:old-1"
+
+
+# The toolkit reuses work for the same file (finished result, saved pages).
+# Only an admin's explicit forced re-run asks it to start over (refresh).
+
+
+async def test_admin_force_command_asks_for_a_fresh_run() -> None:
+    event = SimpleNamespace(platform="telegram", chat_id=1, message_id=9)
+    ctx = SimpleNamespace(renderer=AsyncMock())
+    outcome = replay.ReplayOutcome("old-1", "ocr", "new-1", {})
+    run = AsyncMock(return_value=outcome)
+    with (
+        patch.object(replay, "_is_admin_chat", return_value=True),
+        patch.object(replay, "replay_task", run),
+    ):
+        await replay.handle_replay_command(event, ctx, "/replay old-1 force")
+        await replay.handle_replay_command(event, ctx, "/replay old-1")
+
+    assert run.await_args_list[0].kwargs == {"force": True, "fresh": True}
+    assert run.await_args_list[1].kwargs == {"force": False, "fresh": False}
+
+
+async def test_alert_button_replay_reuses_saved_work() -> None:
+    event = SimpleNamespace(
+        data="replay:old-1", platform="telegram", chat_id=1, message_id=9
+    )
+    ctx = SimpleNamespace(renderer=AsyncMock())
+    outcome = replay.ReplayOutcome("old-1", "ocr", "new-1", {})
+    run = AsyncMock(return_value=outcome)
+    with (
+        patch.object(replay, "_is_admin_chat", return_value=True),
+        patch.object(replay, "replay_task", run),
+    ):
+        await replay.handle_replay_callback(event, ctx)
+
+    assert run.await_args.kwargs == {"force": False, "fresh": False}
+
+
+async def test_only_a_fresh_replay_sends_refresh(env) -> None:
+    fetch = AsyncMock(return_value=("transcribe", _task(task_status="completed")))
+    with patch.object(replay, "fetch_task", fetch):
+        await replay_task("old-1", force=True)  # lost-task resubmit: reuse
+        await replay_task("old-2", force=True, fresh=True)  # admin re-run
+
+    assert env.submit.await_args_list[0].kwargs["refresh"] is False
+    assert env.submit.await_args_list[1].kwargs["refresh"] is True
+
+
+async def test_ocr_replay_passes_refresh_to_the_toolkit() -> None:
+    task = _task(file_url="https://media/f.pdf")
+    submit = AsyncMock(return_value="new-o")
+    with (
+        patch.object(replay, "get_redis", return_value=None),
+        patch.object(replay, "fetch_task", AsyncMock(return_value=("ocr", task))),
+        patch("apps.bots.common.media_flow.submit_ocr_url", submit),
+        patch("apps.ai.pending_tasks.add", AsyncMock()),
+        patch("apps.bots.common.renderer_registry.get_renderer", return_value=None),
+    ):
+        await replay_task("old-1", fresh=True)
+
+    assert submit.await_args.kwargs["refresh"] is True
+
+
+@pytest.mark.parametrize(
+    ("submit", "args"),
+    [
+        ("OCRClient", ("https://f/a.pdf", "u1", "https://h/")),
+        ("TranscribeClient", ("https://f/a.ogg", "u1", "https://h/")),
+        ("WebpageClient", ("https://x.example", "u1", "https://h/")),
+        ("YoutubeClient", ("vid", "u1", "https://h/")),
+    ],
+)
+async def test_clients_send_refresh_only_when_asked(submit: str, args: tuple) -> None:
+    import contextlib
+
+    from apps.ai import clients
+
+    client = MagicMock()
+    resp = MagicMock()
+    resp.json.return_value = {"uid": "t1"}
+    client.post = AsyncMock(return_value=resp)
+
+    @contextlib.asynccontextmanager
+    async def fake_client():
+        yield client
+
+    with patch.object(clients, "toolkit_client", fake_client):
+        await getattr(clients, submit).submit(*args)
+        await getattr(clients, submit).submit(*args, refresh=True)
+
+    first, second = client.post.await_args_list
+    assert "params" not in first.kwargs
+    assert second.kwargs["params"] == {"refresh": "true"}

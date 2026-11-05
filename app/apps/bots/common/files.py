@@ -13,11 +13,59 @@ from apps.bots.common.document_parsers import (
 )
 from apps.bots.common.events import MessageEvent
 from apps.bots.common.handler_context import BotRuntimeContext
-from apps.bots.common.pricing import processing_estimate_line, with_estimate
+from apps.bots.common.pricing import (
+    document_estimate_line,
+    processing_estimate_line,
+    with_estimate,
+)
 from apps.bots.common.progress_heartbeat import await_with_status_heartbeat
 from utils.i18n import text
 
 logger = logging.getLogger(__name__)
+
+# Programs, archives and disk images: nothing in them can be read as text or
+# speech, so they are refused up front instead of failing as an empty result
+# (2026-11-01: an .apk was sent to page reading and came back empty).
+UNREADABLE_EXTENSIONS = frozenset({
+    "apk",
+    "aab",
+    "xapk",
+    "ipa",
+    "exe",
+    "msi",
+    "dll",
+    "so",
+    "bin",
+    "dmg",
+    "iso",
+    "img",
+    "deb",
+    "rpm",
+    "jar",
+    "zip",
+    "rar",
+    "7z",
+    "tar",
+    "gz",
+    "tgz",
+    "bz2",
+    "xz",
+})
+
+
+async def _refuse_unreadable(
+    *,
+    event: MessageEvent,
+    ctx: BotRuntimeContext,
+    locale: str,
+    response_message_id: int | str,
+) -> None:
+    """Tell the user this kind of file has nothing to read; nothing is charged."""
+    message = text("messages.file_type_unreadable", locale=locale)
+    if response_message_id != event.message_id:
+        await ctx.renderer.edit_message(event.chat_id, response_message_id, message)
+    else:
+        await ctx.renderer.send_text(event.chat_id, message, reply_to=event.message_id)
 
 
 async def _download_attached(
@@ -61,6 +109,14 @@ async def handle_file_event(  # ruff: ignore[complex-structure]
 
     file_name = event.file.file_name or "file.bin"
     ext = file_name.rsplit(".", 1)[-1].lower() if "." in file_name else ""
+    if ext in UNREADABLE_EXTENSIONS:
+        await _refuse_unreadable(
+            event=event,
+            ctx=ctx,
+            locale=locale,
+            response_message_id=response_message_id,
+        )
+        return
     if ext in SUPPORTED_EXTENSIONS:
         downloaded = await _download_attached(
             event=event,
@@ -173,6 +229,9 @@ async def handle_file_event(  # ruff: ignore[complex-structure]
         raise RuntimeError("Could not download attached file")
 
     file_bytes, resolved_name = downloaded
+    if eta_line is None:
+        # A PDF's page count is known once it is here: say how long to wait.
+        eta_line = document_estimate_line(file_bytes, locale)
     try:
         await ctx.renderer.edit_message(
             event.chat_id,

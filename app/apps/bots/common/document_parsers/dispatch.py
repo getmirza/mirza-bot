@@ -14,14 +14,21 @@ from apps.bots.common.document_parsers import (
 )
 from apps.bots.common.document_parsers.errors import DocumentParseError
 
-SUPPORTED_EXTENSIONS: frozenset[str] = frozenset(
-    {"txt", "md", "markdown", "json", "csv", "docx", "pptx", "xlsx"}
+# Plain-text formats are read as they are. Before subtitles were listed here,
+# an .srt went to OCR, came back empty and the user saw an error.
+TEXT_EXTENSIONS: frozenset[str] = frozenset(
+    {"txt", "md", "markdown", "srt", "vtt", "ass", "ssa", "log", "tsv"}
 )
+SUPPORTED_EXTENSIONS: frozenset[str] = TEXT_EXTENSIONS | {
+    "json",
+    "csv",
+    "docx",
+    "pptx",
+    "xlsx",
+}
 
 _PARSERS: dict[str, Callable[[bytes], str]] = {
-    "txt": text.parse,
-    "md": text.parse,
-    "markdown": text.parse,
+    **dict.fromkeys(TEXT_EXTENSIONS, text.parse),
     "json": json_parser.parse,
     "csv": csv_parser.parse,
     "docx": docx_parser.parse,

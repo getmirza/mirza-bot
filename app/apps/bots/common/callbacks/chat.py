@@ -13,9 +13,43 @@ from apps.bots.common.handler_context import (
     require_verified_callback,
     sent_message_id,
 )
+from apps.bots.common.meaningful_name import is_meaningful_name
 from utils.i18n import text
+from utils.tracing import get_trace_id, sanitize_trace_id
 
 logger = logging.getLogger(__name__)
+
+
+async def _parent_trace(artifact: object | None) -> dict:
+    """
+    Link a button's task to the request that produced the result it acts on.
+
+    The button starts its own trace; this records the source result's trace
+    and task so one case file can show both. Never raises.
+    """
+    meta = (getattr(artifact, "meta_data", None) or {}) if artifact else {}
+    parent_task = meta.get("task_uid")
+    parent_trace = sanitize_trace_id(meta.get("trace_id"))
+    if parent_task and not parent_trace:
+        try:
+            from apps.ai import delivery_ledger
+
+            row = await delivery_ledger.get(str(parent_task)) or {}
+            row_meta = row.get("meta_data") or {}
+            parent_trace = sanitize_trace_id(row_meta.get("trace_id"))
+        except Exception:
+            logger.debug(
+                "parent trace lookup failed task=%s", parent_task, exc_info=True
+            )
+    if not parent_trace and not parent_task:
+        return {}
+    logger.info(
+        "trace linked: parent=%s child=%s parent_task=%s",
+        parent_trace,
+        get_trace_id(),
+        parent_task,
+    )
+    return {"parent_trace_id": parent_trace, "parent_task_uid": parent_task}
 
 
 async def handle_chat_callback(
@@ -163,7 +197,7 @@ async def _submit_promptic_action(
     if not await action_requests.claim(action_key):
         await ctx.renderer.send_text(
             event.chat_id,
-            "این اقدام قبلاً ثبت شده و هنوز در حال پیگیری است.",
+            "این رو قبلاً زدی و دارم انجامش می‌دم؛ لازم نیست دوباره بزنی.",
             reply_to=event.message_id,
         )
         return
@@ -182,7 +216,15 @@ async def _submit_promptic_action(
     )
     source_name = None
     if artifact:
-        source_name = artifact.base_name or artifact.original_name
+        # The delivered title first; a machine-made name ("voice") is skipped.
+        source_name = next(
+            (
+                name
+                for name in (artifact.base_name, artifact.original_name)
+                if is_meaningful_name(name)
+            ),
+            None,
+        )
         caption_metadata = (getattr(artifact, "meta_data", None) or {}).get(
             "caption_metadata"
         )
@@ -211,6 +253,7 @@ async def _submit_promptic_action(
             action_name, source_name, name_locale
         ),
         "target_language": target_lang,
+        **await _parent_trace(artifact),
     }
     await _run_promptic_action(
         event=event,
@@ -296,8 +339,9 @@ async def _report_unconfirmed_action(
     await ctx.renderer.edit_message(
         event.chat_id,
         processing_msg_id,
-        f"ثبت درخواست تأیید نشد؛ برای جلوگیری از هزینهٔ تکراری در حال پیگیری است. "
-        f"گزارش: {case['case_id']}",
+        "مطمئن نیستم درخواستت ثبت شده یا نه؛ برای اینکه دوبار ازت هزینه کم نشه، "
+        "دوباره نفرستادمش و دارم پیگیریش می‌کنم. لازم نیست دوباره بزنی.\n"
+        f"کد پیگیری: {case['case_id']}",
     )
 
 

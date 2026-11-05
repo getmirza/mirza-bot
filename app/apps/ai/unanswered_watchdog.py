@@ -257,7 +257,12 @@ async def _notify_orphaned_processing(
             # apologise and let the admin alert below drive the fix.
             await renderer.send_text(
                 row.chat_id,
-                text("messages.task_failed_apology", locale=locale),
+                text(
+                    "messages.task_failed_apology",
+                    locale=locale,
+                    # No task record is left; the message id finds the request.
+                    ref=f"{row.chat_id}:{row.message_id}",
+                ),
                 reply_to=str(row.message_id),
             )
         except Exception:
