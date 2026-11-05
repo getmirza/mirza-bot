@@ -845,9 +845,20 @@ async def _deliver_result(
                         processing_phase="delivery",
                     )
                 )
+                from apps.ai import task_case
+
                 await delivery_ledger.collection().update_one(
                     {"task_uid": payload.uid},
-                    {"$set": {"processing_state": payload.task_status}},
+                    {
+                        "$set": {
+                            "processing_state": payload.task_status,
+                            **task_case.completion_fields(
+                                record.get("task_type", content_type),
+                                meta,
+                                payload.provider_meta,
+                            ),
+                        }
+                    },
                 )
                 await _deliver_result_inner(payload, content_type)
                 current = await delivery_ledger.get(payload.uid)
@@ -1339,17 +1350,23 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
     transcript_mismatch = raw_error.strip() == _TRANSCRIPT_MISMATCH_CODE
     should_notify_admin = not insufficient and not upstream_credit
 
+    failure_reason = _task_failure_reason(
+        upstream_credit=upstream_credit,
+        insufficient=insufficient,
+        reader_access_denied=reader_access_denied,
+        transcript_mismatch=transcript_mismatch,
+    )
+
+    from apps.ai import task_case
+
+    await task_case.note_failure(payload.uid, failure_reason, raw_error)
+
     from apps.ai import delivery_ledger as _ledger
 
     try:
         await _ledger.note_failed(
             payload.uid,
-            _task_failure_reason(
-                upstream_credit=upstream_credit,
-                insufficient=insufficient,
-                reader_access_denied=reader_access_denied,
-                transcript_mismatch=transcript_mismatch,
-            )
+            failure_reason
             + (
                 f":{_refusal_code(raw_error)}"
                 if _refusal_code(raw_error) in _PLAIN_FAILURE_CODES

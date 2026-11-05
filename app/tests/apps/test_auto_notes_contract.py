@@ -53,11 +53,25 @@ async def test_submission_failure_keeps_raw_content_and_original_name(reject):
     renderer.send_text.assert_awaited_once()
 
 
-@pytest.mark.parametrize("kind", ["voice", "audio", "video", "youtube"])
+@pytest.mark.parametrize("kind", ["voice", "audio", "video"])
+@pytest.mark.parametrize(
+    "seconds,expected", [(299, False), (300, False), (300.1, True)]
+)
+def test_only_voice_over_five_minutes_is_structured(kind, seconds, expected):
+    with patch.object(Settings, "auto_structure_enabled", True):
+        assert (
+            should_auto_structure_voice(
+                content_type=kind, duration_seconds=seconds, user_prompt=""
+            )
+            is expected
+        )
+
+
 @pytest.mark.parametrize(
     "seconds,expected", [(599, False), (600, False), (600.1, True)]
 )
-def test_only_over_ten_minutes_is_structured(kind, seconds, expected):
+def test_only_youtube_over_ten_minutes_is_structured(seconds, expected):
+    kind = "youtube"
     with patch.object(Settings, "auto_structure_enabled", True):
         assert (
             should_auto_structure_voice(
