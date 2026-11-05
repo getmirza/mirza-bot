@@ -2,15 +2,31 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from types import SimpleNamespace
 
-import httpx
+import asyncio
 
+import httpx
+import pytest
+
+from utils import sentry_filters
 from utils.sentry_filters import (
     drop_http_402_event,
+    drop_lifespan_shutdown_event,
     event_is_http_402,
-    install_http_402_filter,
+    event_is_lifespan_shutdown_cancel,
+    mark_lifespan_started,
 )
+
+
+@pytest.fixture
+def lifespan_started() -> Iterator[None]:
+    mark_lifespan_started()
+    try:
+        yield
+    finally:
+        mark_lifespan_started(started=False)
 
 
 def _http_status_error(status: int) -> httpx.HTTPStatusError:
@@ -68,16 +84,13 @@ def test_drop_processor_keeps_other_events() -> None:
     assert drop_http_402_event(event, {}) is event
 
 
-def test_install_is_noop_without_active_sentry(monkeypatch: object) -> None:
-    import utils.sentry_filters as sentry_filters
-
-    class _Inactive:
-        def is_active(self) -> bool:
-            return False
-
-    sentry_filters._INSTALLED = False
-    monkeypatch.setattr("sentry_sdk.get_client", lambda: _Inactive())
-    assert install_http_402_filter() is False
+def test_before_send_runs_the_402_filter() -> None:
+    exc = _http_status_error(402)
+    hint = {"exc_info": (type(exc), exc, None)}
+    assert sentry_filters.before_send({"message": "metering"}, hint) is None
+    kept = sentry_filters.before_send({"message": "real"}, {})
+    assert kept is not None
+    assert kept["message"] == "real"
 
 
 def test_status_code_reads_exception_attribute() -> None:
@@ -108,54 +121,60 @@ def test_detects_non_dict_exception_values_and_httpstatus_text() -> None:
     assert event_is_http_402(event, None) is True
 
 
-def test_install_returns_true_when_already_installed() -> None:
-    import utils.sentry_filters as sentry_filters
-
-    sentry_filters._INSTALLED = True
-    try:
-        assert install_http_402_filter() is True
-    finally:
-        sentry_filters._INSTALLED = False
+_LIFESPAN_TRACEBACK = (
+    "Traceback (most recent call last):\n"
+    '  File "/usr/local/lib/python3.13/site-packages/starlette/routing.py", line 655, in lifespan\n'
+    "    await receive()\n"
+    "asyncio.exceptions.CancelledError\n"
+)
 
 
-def test_install_returns_false_when_sentry_missing(monkeypatch: object) -> None:
-    import builtins
-
-    import utils.sentry_filters as sentry_filters
-
-    sentry_filters._INSTALLED = False
-    real_import = builtins.__import__
-
-    def _fake_import(name, *args, **kwargs):
-        if name == "sentry_sdk":
-            raise ImportError
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", _fake_import)
-    assert install_http_402_filter() is False
+def test_drops_lifespan_cancelled_error_logged_on_shutdown(
+    lifespan_started: None,
+) -> None:
+    event = {"message": _LIFESPAN_TRACEBACK}
+    assert event_is_lifespan_shutdown_cancel(event, {}) is True
+    assert drop_lifespan_shutdown_event(event, {}) is None
 
 
-def test_install_attaches_processor_when_sentry_active(monkeypatch: object) -> None:
-    import utils.sentry_filters as sentry_filters
+def test_keeps_lifespan_cancel_during_startup() -> None:
+    """A deploy stopping a container stuck in startup is a real failure."""
+    mark_lifespan_started(started=False)
+    event = {"message": _LIFESPAN_TRACEBACK}
+    assert event_is_lifespan_shutdown_cancel(event, {}) is False
+    assert drop_lifespan_shutdown_event(event, {}) is event
+    assert sentry_filters.before_send(event, {}) is event
 
-    class _Active:
-        def is_active(self) -> bool:
-            return True
 
-    added: list[object] = []
+def test_drops_lifespan_cancel_from_logentry_and_exception_frames(
+    lifespan_started: None,
+) -> None:
+    logentry_event = {"logentry": {"formatted": _LIFESPAN_TRACEBACK}}
+    assert event_is_lifespan_shutdown_cancel(logentry_event, {}) is True
+    frames_event = {
+        "exception": {
+            "values": [
+                {
+                    "type": "CancelledError",
+                    "value": "",
+                    "stacktrace": {"frames": [{"function": "lifespan"}]},
+                }
+            ]
+        }
+    }
+    assert event_is_lifespan_shutdown_cancel(frames_event, {}) is True
 
-    class _Scope:
-        def add_event_processor(self, processor: object) -> None:
-            added.append(processor)
 
-    sentry_filters._INSTALLED = False
-    monkeypatch.setattr("sentry_sdk.get_client", lambda: _Active())
-    monkeypatch.setattr("sentry_sdk.get_global_scope", lambda: _Scope())
-    try:
-        assert install_http_402_filter() is True
-        assert added == [
-            sentry_filters.scrub_sensitive_request_data,
-            sentry_filters.drop_http_402_event,
-        ]
-    finally:
-        sentry_filters._INSTALLED = False
+def test_keeps_cancelled_error_outside_lifespan(lifespan_started: None) -> None:
+    """A request cancelled mid-flight is not shutdown noise."""
+    exc = asyncio.CancelledError()
+    event = {"message": "Traceback ...\n  in handle_message\nCancelledError"}
+    hint = {"exc_info": (type(exc), exc, None)}
+    assert event_is_lifespan_shutdown_cancel(event, hint) is False
+    assert drop_lifespan_shutdown_event(event, hint) is event
+
+
+def test_keeps_real_errors_that_mention_lifespan(lifespan_started: None) -> None:
+    event = {"message": "RuntimeError: lifespan startup failed: no database"}
+    assert event_is_lifespan_shutdown_cancel(event, {}) is False
+    assert drop_lifespan_shutdown_event(event, {}) is event

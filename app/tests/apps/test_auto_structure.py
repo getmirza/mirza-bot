@@ -7,9 +7,6 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from apps.bots.common.auto_structure import (
-    AUTO_STRUCTURE_MIN_SECONDS,
-    AUTO_STRUCTURE_VOICE_MIN_SECONDS,
-    AUTO_STRUCTURE_YOUTUBE_MIN_SECONDS,
     audio_duration_seconds,
     should_auto_structure_voice,
     structured_notes_text,
@@ -21,7 +18,7 @@ from server.config import Settings
 
 @pytest.fixture(autouse=True)
 def _auto_structure_on():
-    """The feature is off by default; these tests cover it when enabled."""
+    """Enable the feature for these tests independently of deployment settings."""
     with patch.object(Settings, "auto_structure_enabled", True):
         yield
 
@@ -58,11 +55,11 @@ class TestAutoStructureHelpers:
         assert structured_notes_text({"structured_notes": "## جزوه"}) == "## جزوه"
 
     def test_should_auto_structure_long_voice(self) -> None:
-        assert AUTO_STRUCTURE_MIN_SECONDS == AUTO_STRUCTURE_VOICE_MIN_SECONDS == 600
+        assert Settings.voice_long_min_seconds == 300
         assert (
             should_auto_structure_voice(
                 content_type="voice",
-                duration_seconds=AUTO_STRUCTURE_VOICE_MIN_SECONDS,
+                duration_seconds=Settings.voice_long_min_seconds + 1,
                 user_prompt="",
             )
             is True
@@ -72,7 +69,7 @@ class TestAutoStructureHelpers:
         assert (
             should_auto_structure_voice(
                 content_type="voice",
-                duration_seconds=AUTO_STRUCTURE_VOICE_MIN_SECONDS - 1,
+                duration_seconds=Settings.voice_long_min_seconds - 1,
                 user_prompt="",
             )
             is False
@@ -95,11 +92,11 @@ class TestAutoStructureHelpers:
         )
 
     def test_should_auto_structure_long_youtube(self) -> None:
-        assert AUTO_STRUCTURE_YOUTUBE_MIN_SECONDS == 300
+        assert Settings.youtube_long_min_seconds == 600
         assert (
             should_auto_structure_voice(
                 content_type="youtube",
-                duration_seconds=AUTO_STRUCTURE_YOUTUBE_MIN_SECONDS,
+                duration_seconds=Settings.youtube_long_min_seconds + 1,
                 user_prompt="",
             )
             is True
@@ -107,7 +104,7 @@ class TestAutoStructureHelpers:
         assert (
             should_auto_structure_voice(
                 content_type="youtube",
-                duration_seconds=AUTO_STRUCTURE_YOUTUBE_MIN_SECONDS - 1,
+                duration_seconds=Settings.youtube_long_min_seconds - 1,
                 user_prompt="",
             )
             is False
@@ -121,7 +118,7 @@ class TestAutoStructureHelpers:
             is False
         )
 
-    def test_notes_force_auto_structure_even_without_duration(self) -> None:
+    def test_unknown_duration_does_not_trigger_auto_structure(self) -> None:
         assert (
             should_auto_structure_voice(
                 content_type="voice",
@@ -129,13 +126,13 @@ class TestAutoStructureHelpers:
                 user_prompt="",
                 structured_notes="## جزوه",
             )
-            is True
+            is False
         )
 
 
 @pytest.mark.asyncio
 async def test_deliver_long_voice_uses_toolkit_structured_notes() -> None:
-    from apps.ai.routes import TaskWebhookPayload, _deliver_result
+    from apps.ai.routes import TaskWebhookPayload, _deliver_result_inner
     from apps.bots.common.actions import action_file_name_hint
     from apps.bots.common.renderer_registry import register_renderer
 
@@ -175,7 +172,7 @@ async def test_deliver_long_voice_uses_toolkit_structured_notes() -> None:
             AsyncMock(),
         ) as promptic,
     ):
-        await _deliver_result(payload, "voice")
+        await _deliver_result_inner(payload, "voice")
 
     promptic.assert_not_awaited()
     md_result.assert_awaited_once()
@@ -188,7 +185,7 @@ async def test_deliver_long_voice_uses_toolkit_structured_notes() -> None:
 
 @pytest.mark.asyncio
 async def test_deliver_long_voice_chains_structure_when_notes_missing() -> None:
-    from apps.ai.routes import TaskWebhookPayload, _deliver_result
+    from apps.ai.routes import TaskWebhookPayload, _deliver_result_inner
     from apps.bots.common.renderer_registry import register_renderer
 
     renderer = AsyncMock()
@@ -226,18 +223,21 @@ async def test_deliver_long_voice_chains_structure_when_notes_missing() -> None:
             AsyncMock(return_value={"uid": "pr-9"}),
         ) as promptic,
     ):
-        await _deliver_result(payload, "voice")
+        await _deliver_result_inner(payload, "voice")
 
     promptic.assert_awaited_once()
     assert promptic.await_args.kwargs["prompt_name"] == "structure"
     assert promptic.await_args.kwargs["content"] == "raw transcript text"
+    assert promptic.await_args.kwargs["meta_data"]["chat_id"] == 1
+    assert promptic.await_args.kwargs["meta_data"]["message_id"] == 2
+    assert promptic.await_args.kwargs["meta_data"]["action_name"] == "structure"
     md_result.assert_not_awaited()
     remove.assert_awaited_once_with("voice-long-2")
 
 
 @pytest.mark.asyncio
 async def test_deliver_short_voice_sends_transcript() -> None:
-    from apps.ai.routes import TaskWebhookPayload, _deliver_result
+    from apps.ai.routes import TaskWebhookPayload, _deliver_result_inner
     from apps.bots.common.renderer_registry import register_renderer
 
     renderer = AsyncMock()
@@ -273,7 +273,7 @@ async def test_deliver_short_voice_sends_transcript() -> None:
             AsyncMock(),
         ) as promptic,
     ):
-        await _deliver_result(payload, "voice")
+        await _deliver_result_inner(payload, "voice")
 
     promptic.assert_not_awaited()
     assert md_result.await_args.kwargs["result"] == "short transcript"
@@ -281,7 +281,7 @@ async def test_deliver_short_voice_sends_transcript() -> None:
 
 @pytest.mark.asyncio
 async def test_deliver_long_voice_caption_prompt_skips_auto_structure() -> None:
-    from apps.ai.routes import TaskWebhookPayload, _deliver_result
+    from apps.ai.routes import TaskWebhookPayload, _deliver_result_inner
     from apps.bots.common.renderer_registry import register_renderer
 
     renderer = AsyncMock()
@@ -322,7 +322,7 @@ async def test_deliver_long_voice_caption_prompt_skips_auto_structure() -> None:
             AsyncMock(),
         ) as promptic,
     ):
-        await _deliver_result(payload, "voice")
+        await _deliver_result_inner(payload, "voice")
 
     apply_prompt.assert_awaited_once()
     promptic.assert_not_awaited()

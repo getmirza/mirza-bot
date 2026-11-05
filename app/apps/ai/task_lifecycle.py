@@ -109,6 +109,16 @@ OLDEST_PENDING = REGISTRY.register(
         {"task_type": TASK_TYPES},
     )
 )
+# A long document is old but still moving; a stuck task stops reporting
+# progress. Alerts use this, so a 117-page OCR (25 min, a page report every
+# few seconds) is not called stuck.
+LONGEST_IDLE = REGISTRY.register(
+    Gauge(
+        "mirza_bot_longest_idle_pending_task_seconds",
+        "Longest time a pending task has gone without a progress report.",
+        {"task_type": TASK_TYPES},
+    )
+)
 
 
 def utc_iso(epoch: float) -> str:
@@ -218,6 +228,23 @@ async def _write(task_uid: str, fields: dict[str, str]) -> None:
         logger.warning("task timeline write failed for %s", task_uid, exc_info=True)
 
 
+async def read_timeline(task_uid: str) -> dict[str, str]:
+    """Return a task's timeline fields (empty without Redis or on error)."""
+    redis = _redis()
+    if redis is None:
+        return {}
+    try:
+        raw = await redis.hgetall(f"{TIMELINE_PREFIX}{task_uid}")
+    except Exception:
+        logger.warning("task timeline read failed for %s", task_uid, exc_info=True)
+        return {}
+
+    def _text(value: object) -> str:
+        return value.decode() if isinstance(value, bytes) else str(value)
+
+    return {_text(key): _text(value) for key, value in (raw or {}).items()}
+
+
 async def claim_outcome(task_uid: str, outcome: str, source: str) -> bool:
     """
     Record the terminal outcome once; True only for the first caller.
@@ -249,7 +276,16 @@ async def claim_outcome(task_uid: str, outcome: str, source: str) -> bool:
 
 @contextlib.asynccontextmanager
 async def timed_submit(task_type: str) -> AsyncIterator[None]:
-    """Time one bot -> toolkit task submission (monotonic)."""
+    """
+    Time one bot -> toolkit task submission (monotonic).
+
+    Every billable toolkit submission passes here, so it also marks the Bale or
+    Telegram update being handled (if any) as having a side effect: a cut update
+    is then never re-run, which would submit and charge a second time.
+    """
+    from apps.bots.runtime.inbox import note_side_effect
+
+    await note_side_effect("submit")
     start = time.monotonic()
     outcome = "ok"
     try:
@@ -427,10 +463,15 @@ async def record_timeout(task: dict) -> None:
 def observe_pending(tasks: list[dict], now: float) -> None:
     """Refresh the pending gauges from one poller snapshot."""
     for task_type in TASK_TYPES:
-        ages = [
-            now - t.get("submitted_at", now)
-            for t in tasks
-            if t.get("task_type") == task_type
-        ]
+        of_type = [t for t in tasks if t.get("task_type") == task_type]
+        ages = [now - t.get("submitted_at", now) for t in of_type]
+        idle = [now - _last_activity(t, now) for t in of_type]
         PENDING.set(len(ages), task_type=task_type)
         OLDEST_PENDING.set(max(ages, default=0), task_type=task_type)
+        LONGEST_IDLE.set(max(idle, default=0), task_type=task_type)
+
+
+def _last_activity(task: dict, now: float) -> float:
+    """When a task last moved: its latest progress report, else its submission."""
+    submitted = float(task.get("submitted_at") or now)
+    return max(submitted, float(task.get("last_real_progress_at") or 0))

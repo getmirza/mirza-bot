@@ -5,8 +5,11 @@ from __future__ import annotations
 import logging
 from urllib.parse import urlencode
 
+import httpx
+
 from apps.bots.common import context
 from apps.bots.common import keyboards as kb
+from apps.bots.common.audio_export import wants_audio_button
 from apps.bots.common.callbacks.content import (
     get_content,
     looks_like_decoded_binary,
@@ -19,11 +22,25 @@ from apps.bots.common.markdown_images import (
     prepare_user_markdown,
     publish_media_images,
 )
+from apps.bots.common.subtitle_export import wants_subtitle_button
 from server.config import Settings
 from utils.clients.media import MediaClient
+from utils.clients.toolkit import MediaContentUnavailableError, ToolkitRequestError
 from utils.i18n import text
+from utils.tracing import trace_ref
 
 logger = logging.getLogger(__name__)
+
+_FORMAT_LABELS = {"docx": "Word", "pdf": "PDF"}
+
+
+def _convert_failure_stage(exc: BaseException) -> str:
+    """Name the step that failed, as shown to the user and in the log."""
+    if isinstance(exc, MediaContentUnavailableError):
+        return "download"
+    if isinstance(exc, ToolkitRequestError | httpx.TransportError):
+        return "service"
+    return "unknown"
 
 
 async def _notify_convert_failure(
@@ -32,14 +49,34 @@ async def _notify_convert_failure(
     locale: str,
     *,
     label: str,
+    stage: str,
+    exc: BaseException,
 ) -> None:
-    """Tell the user convert failed (callback was already answered with ⏳)."""
+    """
+    Record why convert failed and tell the user (callback was answered with ⏳).
+
+    The message names the failed step and carries a short reference (the end
+    of the trace ID) instead of blaming the user's file.
+    """
+    ref = trace_ref()
+    logger.error(
+        "task.convert.manual_verify convert_failed label=%s stage=%s ref=%s cause=%s",
+        label,
+        stage,
+        ref or "-",
+        f"{type(exc).__name__}: {exc}"[:300],
+        exc_info=exc,
+    )
     await ctx.renderer.send_text(
         event.chat_id,
-        text("messages.file_processing_error", locale=locale),
+        text(
+            f"messages.convert_failed_{stage}",
+            locale=locale,
+            format=_FORMAT_LABELS.get(label, label),
+            ref=ref or "-",
+        ),
         reply_to=event.message_id,
     )
-    logger.info("task.convert.manual_verify convert_failed label=%s", label)
 
 
 async def _result_metadata(
@@ -267,6 +304,10 @@ async def handle_convert_callback(  # ruff: ignore[complex-structure]
                 content_type=content_type or metadata.get("content_type") or "document",
                 media_url=media_url,
                 current_format=current_format,
+                subtitle_button=wants_subtitle_button(
+                    metadata.get("content_type") or content_type,
+                    metadata.get("source_kind"),
+                ),
             ),
         )
         return True
@@ -277,6 +318,7 @@ async def handle_convert_callback(  # ruff: ignore[complex-structure]
         content_type = metadata.get("content_type") or content_type
         media_url = metadata.get("media_url")
         docx_url = metadata.get("docx_url")
+        source_kind = metadata.get("source_kind")
         try:
             artifact = await context.get_artifact_by_platform_message(
                 event.platform,
@@ -287,16 +329,25 @@ async def handle_convert_callback(  # ruff: ignore[complex-structure]
             )
             if artifact:
                 content_type = artifact.source_type or content_type
+                source_kind = source_kind or (artifact.meta_data or {}).get(
+                    "source_kind"
+                )
                 media_url = media_url or artifact.media_url
                 docx_url = docx_url or (artifact.meta_data or {}).get("docx_url")
         except Exception:
             logger.debug("Could not restore result metadata for %s", event.message_id)
+        # Same buttons as the delivered result: Back must not drop the audio
+        # or subtitle button of a video.
         await ctx.renderer.edit_message(
             event.chat_id,
             event.message_id,
             text=None,
             inline_keyboard=kb.md_result_keyboard(
-                content_type, media_url=media_url, docx_url=docx_url
+                content_type,
+                media_url=media_url,
+                docx_url=docx_url,
+                audio_button=wants_audio_button(content_type, source_kind),
+                subtitle_button=wants_subtitle_button(content_type, source_kind),
             ),
         )
         return True
@@ -395,7 +446,17 @@ async def _handle_convert_docx(
             artifact_id=convert_id,
             user_id=user_id,
         )
-
+    except Exception as exc:
+        await _notify_convert_failure(
+            event,
+            ctx,
+            locale,
+            label="docx",
+            stage=_convert_failure_stage(exc),
+            exc=exc,
+        )
+        return
+    try:
         await ctx.renderer.send_document(
             event.chat_id,
             file_data=docx_bytes,
@@ -403,9 +464,10 @@ async def _handle_convert_docx(
             caption="📄 فایل Word",
             reply_to=event.message_id,
         )
-    except Exception:
-        logger.exception("DOCX generation failed")
-        await _notify_convert_failure(event, ctx, locale, label="docx")
+    except Exception as exc:
+        await _notify_convert_failure(
+            event, ctx, locale, label="docx", stage="send", exc=exc
+        )
 
 
 async def _handle_convert_pdf(
@@ -445,7 +507,17 @@ async def _handle_convert_pdf(
             artifact_id=artifact_id,
             user_id=user_id,
         )
-
+    except Exception as exc:
+        await _notify_convert_failure(
+            event,
+            ctx,
+            locale,
+            label="pdf",
+            stage=_convert_failure_stage(exc),
+            exc=exc,
+        )
+        return
+    try:
         await ctx.renderer.send_document(
             event.chat_id,
             file_data=pdf_bytes,
@@ -453,9 +525,10 @@ async def _handle_convert_pdf(
             caption="📄 فایل PDF",
             reply_to=event.message_id,
         )
-    except Exception:
-        logger.exception("PDF generation failed")
-        await _notify_convert_failure(event, ctx, locale, label="pdf")
+    except Exception as exc:
+        await _notify_convert_failure(
+            event, ctx, locale, label="pdf", stage="send", exc=exc
+        )
 
 
 async def _handle_convert_markdown(

@@ -278,6 +278,8 @@ def normalize_kurigram_message(message: Message, bot_name: str) -> MessageEvent:
             "telegram_message_id": message.id,
             "message_thread_id": getattr(message, "message_thread_id", None),
             "bot_name": bot_name,
+            # A forwarded post's caption is its author's text, not a request.
+            "forwarded": getattr(message, "forward_origin", None) is not None,
         },
         raw=message,
     )

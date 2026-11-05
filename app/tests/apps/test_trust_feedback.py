@@ -17,8 +17,14 @@ async def clean_cases(db):
 
 async def report():
     return await cases.register(
-        platform="telegram", bot_name="test", chat_id="12", message_id="7",
-        user_id="owner", platform_user_id="42", task_uid="task", kind="technical",
+        platform="telegram",
+        bot_name="test",
+        chat_id="12",
+        message_id="7",
+        user_id="owner",
+        platform_user_id="42",
+        task_uid="task",
+        kind="technical",
     )
 
 
@@ -34,10 +40,19 @@ async def test_status_cannot_be_read_by_another_user():
     assert await cases.owned(case["case_id"], "telegram", "42", "12")
 
 
-@pytest.mark.parametrize("evidence", [
-    {}, {"before_failed": True, "after_passed": True},
-    {"before_failed": True, "after_passed": True, "release": "0.2.48", "deployed": False},
-])
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        {},
+        {"before_failed": True, "after_passed": True},
+        {
+            "before_failed": True,
+            "after_passed": True,
+            "release": "0.2.49",
+            "deployed": False,
+        },
+    ],
+)
 async def test_incomplete_evidence_never_closes(evidence):
     case = await report()
     notify = AsyncMock(return_value=77)
@@ -48,11 +63,18 @@ async def test_incomplete_evidence_never_closes(evidence):
 async def test_resolution_requires_matching_scenario_and_delivered_notice():
     case = await report()
     evidence = {
-        "before_failed": True, "after_passed": True, "release": "0.2.48",
-        "deployed": True, "before_scenario": "case-7", "after_scenario": "case-7",
-        "before_ref": "artifact:before", "after_ref": "artifact:after",
+        "before_failed": True,
+        "after_passed": True,
+        "release": "0.2.49",
+        "deployed": True,
+        "before_scenario": "case-7",
+        "after_scenario": "case-7",
+        "before_ref": "artifact:before",
+        "after_ref": "artifact:after",
     }
-    assert not await cases.resolve(case["case_id"], evidence, AsyncMock(return_value=None))
+    assert not await cases.resolve(
+        case["case_id"], evidence, AsyncMock(return_value=None)
+    )
     assert (await cases.get(case["case_id"]))["status"] != "resolved"
     assert await cases.resolve(case["case_id"], evidence, AsyncMock(return_value=77))
     assert (await cases.get(case["case_id"]))["status"] == "resolved"
@@ -60,8 +82,12 @@ async def test_resolution_requires_matching_scenario_and_delivered_notice():
 
 async def test_quality_and_uncertain_delivery_are_never_auto_closed():
     case = await cases.register(
-        platform="telegram", bot_name="test", chat_id="12", message_id="8",
-        user_id="owner", platform_user_id="42", kind="quality",
+        platform="telegram",
+        bot_name="test",
+        chat_id="12",
+        message_id="8",
+        user_id="owner",
+        platform_user_id="42",
+        kind="quality",
     )
     assert not await cases.resolve(case["case_id"], {}, AsyncMock())
-

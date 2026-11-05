@@ -16,13 +16,14 @@ async def claim(action_key: str) -> bool:
     """Admit one submission; unresolved submission timeouts stay blocked."""
     try:
         await ActionRequest(action_key=action_key).insert()
-        return True
     except DuplicateKeyError:
         result = await ActionRequest.get_pymongo_collection().update_one(
             {"action_key": action_key, "state": "done"},
             {"$set": {"state": "submitting", "task_uid": None}},
         )
         return result.modified_count == 1
+    else:
+        return True
 
 
 async def submitted(action_key: str, task_uid: str) -> None:

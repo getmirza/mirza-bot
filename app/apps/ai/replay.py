@@ -12,6 +12,7 @@ admin ``/replay <uid>`` command, and ``scripts/replay_tasks.py``.
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
 
 from apps.ai import task_lifecycle
@@ -118,7 +119,9 @@ async def fetch_task(task_uid: str, task_type: str | None = None) -> tuple[str, 
     raise ReplayError(f"task not found: {task_uid}")
 
 
-async def _submit(kind: str, task: dict, meta: dict) -> str | None:
+async def _submit(
+    kind: str, task: dict, meta: dict, *, fresh: bool = False
+) -> str | None:
     """Submit the same source again and return the new Toolkit task uid."""
     from apps.ai.clients import PrompticClient, WebpageClient, YoutubeClient
     from apps.bots.common import media_flow
@@ -129,11 +132,11 @@ async def _submit(kind: str, task: dict, meta: dict) -> str | None:
     workspace_id = task.get("workspace_id") or meta.get("workspace_id") or None
     if kind == "transcribe":
         return await media_flow.submit_transcribe_url(
-            task["file_url"], user_id, meta, workspace_id
+            task["file_url"], user_id, meta, workspace_id, refresh=fresh
         )
     if kind == "ocr":
         return await media_flow.submit_ocr_url(
-            task["file_url"], user_id, meta, workspace_id
+            task["file_url"], user_id, meta, workspace_id, refresh=fresh
         )
     if kind == "webpage":
         result = await WebpageClient.submit(
@@ -142,6 +145,7 @@ async def _submit(kind: str, task: dict, meta: dict) -> str | None:
             webhook_url=media_flow.webhook_url_for("webpage_webhook"),
             meta_data=meta,
             workspace_id=workspace_id,
+            refresh=fresh,
         )
     elif kind == "youtube":
         result = await YoutubeClient.submit(
@@ -150,6 +154,7 @@ async def _submit(kind: str, task: dict, meta: dict) -> str | None:
             webhook_url=media_flow.webhook_url_for("youtube_webhook"),
             meta_data=meta,
             workspace_id=workspace_id,
+            refresh=fresh,
         )
     else:
         result = await PrompticClient.execute(
@@ -184,7 +189,11 @@ async def _show_processing(meta: dict) -> None:
 
 
 async def replay_task(
-    task_uid: str, task_type: str | None = None, *, force: bool = False
+    task_uid: str,
+    task_type: str | None = None,
+    *,
+    force: bool = False,
+    fresh: bool = False,
 ) -> ReplayOutcome:
     """
     Resubmit a failed task with its original delivery routing.
@@ -193,6 +202,11 @@ async def replay_task(
     ``force`` is set (e.g. to re-run a completed task after a prompt fix).
     The user is charged for the new run like any normal request; failed
     runs are not charged.
+
+    The Toolkit reuses earlier work on the same file: a finished result, or
+    the pages a failed OCR attempt already paid for. ``fresh`` asks it to
+    start over instead; only an admin's explicit forced re-run sets it, never
+    an automatic resend.
     """
     kind, task = await fetch_task(task_uid, task_type)
     status = task.get("task_status")
@@ -217,7 +231,7 @@ async def replay_task(
     if not claimed:
         raise ReplayError(f"already replayed as {await redis.get(key)}")
     try:
-        new_uid = await _submit(kind, task, meta)
+        new_uid = await _submit(kind, task, meta, fresh=fresh)
     except Exception:
         new_uid = None
         raise
@@ -238,7 +252,7 @@ async def replay_task(
     if redis is not None:
         await redis.set(key, new_uid, ex=_REPLAY_KEY_TTL)
     await _show_processing(meta)
-    logger.info("replay: %s task %s -> %s", kind, task_uid, new_uid)
+    logger.info("replay: %s task %s -> %s fresh=%s", kind, task_uid, new_uid, fresh)
     return ReplayOutcome(
         original_uid=task_uid, task_type=kind, new_uid=new_uid, meta=meta
     )
@@ -252,9 +266,14 @@ def _is_admin_chat(platform: str | None, chat_id: int | str) -> bool:
 
 
 async def _replay_and_report(task_uid: str, *, force: bool) -> str:
-    """Run a replay and return the admin-facing result line."""
+    """
+    Run a replay and return the admin-facing result line.
+
+    ``force`` is the admin explicitly asking for a re-run, so it also runs
+    fresh: the Toolkit must not hand back the earlier result or pages.
+    """
     try:
-        outcome = await replay_task(task_uid, force=force)
+        outcome = await replay_task(task_uid, force=force, fresh=force)
     except ReplayError as exc:
         return f"⛔️ پردازش دوباره انجام نشد: {exc}"
     except Exception as exc:
@@ -263,7 +282,8 @@ async def _replay_and_report(task_uid: str, *, force: bool) -> str:
     return (
         f"🔁 دوباره ارسال شد ({outcome.task_type})\n"
         f"قبلی: {outcome.original_uid}\nجدید: {outcome.new_uid}\n"
-        "نتیجه به همان پیام کاربر جواب داده می‌شود."
+        + ("از اول اجرا می‌شود، بدون استفاده از نتیجهٔ قبلی.\n" if force else "")
+        + "نتیجه به همان پیام کاربر جواب داده می‌شود."
     )
 
 

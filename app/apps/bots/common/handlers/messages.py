@@ -1,26 +1,27 @@
 """Inbound text / file / URL message orchestration."""
 
-
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 
 from apps.ai.clients import (
     InsufficientCreditsError,
     OpenRouterCreditsExhaustedError,
 )
-from apps.bots.common import context, referrals, settings, team_invites
+from apps.bots.common import context, referrals, support, team_invites
 from apps.bots.common import keyboards as kb
 from apps.bots.common.auth_gate import VerifiedUserStatus, resolve_verified_user
 from apps.bots.common.caption_classify import (
+    CaptionClassification,
     classify_attachment_caption,
     is_transcription_request,
 )
 from apps.bots.common.delivery import deliver_md_result
 from apps.bots.common.document_parsers import SUPPORTED_EXTENSIONS
 from apps.bots.common.events import FileRef, MessageEvent, media_source_message_id
-from apps.bots.common.feedback import is_feedback_text, notify_admin_of_feedback
+from apps.bots.common.feedback import is_feedback_text
 from apps.bots.common.files import handle_file_event
 from apps.bots.common.handler_context import (
     BotRuntimeContext,
@@ -45,7 +46,7 @@ from apps.bots.common.onboarding import (
     is_typed_phone_rejection,
     typed_phone_rejection_message,
 )
-from apps.bots.common.pricing import processing_eta_line, processing_estimate_line
+from apps.bots.common.pricing import processing_estimate_line, processing_eta_line
 from apps.bots.common.typing_keepalive import keep_typing
 from apps.bots.common.urls import handle_urls_message
 from server.config import Settings
@@ -164,9 +165,7 @@ async def _handle_start_command(
                 event.platform, messenger_id, referral_code
             )
         if gift_code and messenger_id:
-            await referrals.stash_pending_gift(
-                event.platform, messenger_id, gift_code
-            )
+            await referrals.stash_pending_gift(event.platform, messenger_id, gift_code)
         await prompt_contact(ctx, event, locale)
         return
     if status == VerifiedUserStatus.no_platform_user:
@@ -260,87 +259,137 @@ async def _handle_slash_commands(
     locale: str,
 ) -> bool:
     """Handle built-in slash commands. Return True if consumed."""
-    if is_command(text_value, "/replay"):
-        from apps.ai.replay import handle_replay_command
-
-        if await handle_replay_command(event, ctx, text_value):
-            return True
-
+    if admin_command := _admin_task_command(text_value):
+        return await admin_command(event, ctx, text_value)
     if is_command(text_value, "/start"):
         await _handle_start_command(event, ctx, text_value, locale)
         return True
-
     if is_command(text_value, "/gift"):
         await _handle_gift_command(event, ctx, text_value, locale)
         return True
-
     if is_command(text_value, "/help"):
-        await ctx.renderer.send_text(
-            event.chat_id,
-            text("messages.help", locale=locale),
-            reply_to=event.message_id,
-            reply_keyboard=kb.main_menu_keyboard(),
-        )
+        await _send_help(event, ctx, locale)
         return True
-
     if is_command(text_value, "/pricing"):
         await send_pricing(event, ctx, locale)
         return True
-
     if is_command(text_value, "/settings"):
-        await ctx.renderer.send_inline_text(
-            event.chat_id,
-            text("messages.settings_prompt", locale=locale),
-            kb.settings_language_keyboard(current_lang=locale),
-            reply_to=event.message_id,
-        )
+        await _send_settings(event, ctx, locale)
         return True
-
     if is_command(text_value, "/info"):
-        await ctx.renderer.send_text(
-            event.chat_id,
-            text("messages.info", locale=locale, version=app_version()),
-            reply_to=event.message_id,
-            reply_keyboard=kb.main_menu_keyboard(),
-        )
+        await _send_info(event, ctx, locale)
         return True
-
     if is_command(text_value, "/version"):
-        await ctx.renderer.send_text(
-            event.chat_id,
-            text("messages.version", locale=locale, version=app_version()),
-            reply_to=event.message_id,
-        )
+        await _send_version(event, ctx, locale)
         return True
-
     if is_command(text_value, "/models"):
-        messenger_id = event_user_id(event)
-        current_model = (
-            await settings.get_user_model(messenger_id)
-            if messenger_id
-            else settings.DEFAULT_MODEL
-        )
-        await ctx.renderer.send_inline_text(
-            event.chat_id,
-            text("messages.model_prompt", locale=locale),
-            kb.settings_model_keyboard(current_model=current_model),
-            reply_to=event.message_id,
-        )
+        # The model picker is gone; old habits land on settings.
+        await _send_settings(event, ctx, locale)
         return True
-
     return False
 
 
-async def _processing_text(event: MessageEvent, locale: str) -> str:
+def _admin_task_command(
+    text_value: str,
+) -> Callable[[MessageEvent, BotRuntimeContext, str], Awaitable[bool]] | None:
+    """Return the handler of an admin task command (/replay, /track), if any."""
+    if is_command(text_value, "/replay"):
+        return _handle_replay_command
+    if is_command(text_value, "/track"):
+        return _handle_track_command
+    return None
+
+
+async def _handle_replay_command(
+    event: MessageEvent, ctx: BotRuntimeContext, text_value: str
+) -> bool:
+    """Dispatch a replay command when the task UID is valid."""
+    from apps.ai.replay import handle_replay_command
+
+    return await handle_replay_command(event, ctx, text_value)
+
+
+async def _handle_track_command(
+    event: MessageEvent, ctx: BotRuntimeContext, text_value: str
+) -> bool:
+    """Open a task file for the admin (``/track <code>``)."""
+    from apps.ai.task_case import handle_track_command
+
+    return await handle_track_command(event, ctx, text_value)
+
+
+async def _send_help(event: MessageEvent, ctx: BotRuntimeContext, locale: str) -> None:
+    """Send the localized help text and main menu."""
+    await ctx.renderer.send_text(
+        event.chat_id,
+        text("messages.help", locale=locale),
+        reply_to=event.message_id,
+        reply_keyboard=kb.main_menu_keyboard(),
+    )
+
+
+async def _send_settings(
+    event: MessageEvent, ctx: BotRuntimeContext, locale: str
+) -> None:
+    """Send the language settings prompt."""
+    await ctx.renderer.send_inline_text(
+        event.chat_id,
+        text("messages.settings_prompt", locale=locale),
+        kb.settings_language_keyboard(current_lang=locale),
+        reply_to=event.message_id,
+    )
+
+
+async def _send_info(event: MessageEvent, ctx: BotRuntimeContext, locale: str) -> None:
+    """Send product info and the main menu keyboard."""
+    await ctx.renderer.send_text(
+        event.chat_id,
+        text("messages.info", locale=locale, version=app_version()),
+        reply_to=event.message_id,
+        reply_keyboard=kb.main_menu_keyboard(),
+    )
+
+
+async def _send_version(
+    event: MessageEvent, ctx: BotRuntimeContext, locale: str
+) -> None:
+    """Send the currently installed bot version."""
+    await ctx.renderer.send_text(
+        event.chat_id,
+        text("messages.version", locale=locale, version=app_version()),
+        reply_to=event.message_id,
+    )
+
+
+async def _processing_text(event: MessageEvent, locale: str) -> tuple[str, str | None]:
     """Acknowledge text, with duration, coin estimate and time estimate when known."""
-    lines = [text("messages.processing", locale=locale)]
+    lines = [
+        "دارم فایلت رو دریافت می‌کنم."
+        if locale == "fa"
+        else "Request received; receiving the file."
+    ]
     estimate = processing_estimate_line(event.file, locale)
     if estimate:
         lines.append(estimate)
     eta = await processing_eta_line(event.file, locale)
     if eta:
         lines.append(eta)
-    return "\n".join(lines)
+    return "\n".join(lines), eta
+
+
+async def _acknowledge_file(
+    event: MessageEvent, ctx: BotRuntimeContext, locale: str, extension: str
+) -> tuple[int | str, str | None]:
+    """Send the initial async-media message and return its fixed ETA line."""
+    if extension in SUPPORTED_EXTENSIONS:
+        return event.message_id, None
+    if hasattr(ctx.renderer, "send_upload_action"):
+        await ctx.renderer.send_upload_action(event.chat_id)
+    body, eta_line = await _processing_text(event, locale)
+    sent = await ctx.renderer.send_text(
+        event.chat_id, body, reply_to=event.message_id
+    )
+    return sent_message_id(sent, event.message_id), eta_line
 
 
 async def _handle_inbound_file(
@@ -366,22 +415,11 @@ async def _handle_inbound_file(
 
     # Acknowledge immediately for async media so a stuck Telegram download
     # never looks like a silent hang (poller progress only starts after submit).
-    response_id: int | str = event.message_id
-    if ext not in SUPPORTED_EXTENSIONS:
-        if hasattr(ctx.renderer, "send_upload_action"):
-            await ctx.renderer.send_upload_action(event.chat_id)
-        processing_msg = await ctx.renderer.send_text(
-            event.chat_id,
-            await _processing_text(event, locale),
-            reply_to=event.message_id,
-        )
-        response_id = sent_message_id(processing_msg, event.message_id)
+    response_id, eta_line = await _acknowledge_file(event, ctx, locale, ext)
 
     try:
-        classification = await classify_attachment_caption(
-            _attachment_caption(text_value, ctx),
-            user_id=usso_uid,
-            workspace_id=workspace_id,
+        classification = await _classify_caption(
+            event, text_value, ctx, user_id=usso_uid, workspace_id=workspace_id
         )
         user_prompt = _with_chain_context(
             classification.caption if classification.kind == "instruction" else None,
@@ -425,6 +463,7 @@ async def _handle_inbound_file(
             user_prompt=user_prompt,
             caption_metadata=caption_metadata,
             workspace_id=workspace_id,
+            eta_line=eta_line,
         )
     except TimeoutError:
         logger.warning(
@@ -446,6 +485,7 @@ async def _handle_inbound_file(
     except Exception as exc:
         logger.exception("File processing failed")
         from apps.ai.insights import emit_job_event
+
         if usso_uid:
             await emit_job_event(
                 "job_failed",
@@ -483,6 +523,30 @@ def _attachment_caption(text_value: str, ctx: BotRuntimeContext) -> str:
     return "" if is_transcription_request(caption) else caption
 
 
+async def _classify_caption(
+    event: MessageEvent,
+    text_value: str,
+    ctx: BotRuntimeContext,
+    *,
+    user_id: str | None,
+    workspace_id: str | None,
+) -> CaptionClassification:
+    """
+    Decide whether a file's caption is a request or just describes the file.
+
+    A forwarded post keeps its author's caption (a channel title, a handle),
+    so it is never the user's request (incident 2026-11-04).
+    """
+    caption = _attachment_caption(text_value, ctx)
+    if event.metadata.get("forwarded") and caption.strip():
+        return CaptionClassification(
+            kind="metadata", caption=caption.strip(), source="forwarded"
+        )
+    return await classify_attachment_caption(
+        caption, user_id=user_id, workspace_id=workspace_id
+    )
+
+
 async def _answer_from_cached_transcript(
     event: MessageEvent,
     ctx: BotRuntimeContext,
@@ -516,9 +580,8 @@ async def _answer_from_cached_transcript(
     if not transcript:
         return False
 
-    caption = _attachment_caption(text_value, ctx)
-    classification = await classify_attachment_caption(
-        caption, user_id=usso_uid, workspace_id=workspace_id
+    classification = await _classify_caption(
+        event, text_value, ctx, user_id=usso_uid, workspace_id=workspace_id
     )
     prompt = classification.caption if classification.kind == "instruction" else None
     result = transcript
@@ -547,7 +610,7 @@ async def _answer_from_cached_transcript(
         user_id=usso_uid,
         workspace_id=workspace_id,
         locale=locale,
-        include_actions=not prompt,
+        include_actions=True,
     )
     if delivery and delivery.message_id:
         await context.store_artifact_message(
@@ -671,6 +734,7 @@ async def _handle_chat_text(
 
     if is_feedback_text(cleaned):
         await _acknowledge_feedback(event, ctx, cleaned, locale, user_id=usso_uid)
+        return
 
     if _is_long_paste_for_actions(cleaned):
         delivery = await deliver_md_result(
@@ -704,7 +768,9 @@ async def _handle_chat_text(
                 )
             except Exception:
                 logger.debug(
-                    "long-text actions hint failed chat=%s", event.chat_id, exc_info=True
+                    "long-text actions hint failed chat=%s",
+                    event.chat_id,
+                    exc_info=True,
                 )
         return
 
@@ -756,7 +822,9 @@ async def _handle_chat_text(
             "Empty chat response from model for chat_id=%s, fallback to fallback text",
             event.chat_id,
         )
-        response = text("messages.ai_error", locale=locale)
+        response = context.failure_reply(
+            text("messages.ai_error", locale=locale), "empty_reply"
+        )
 
     delivery = await deliver_md_result(
         ctx.renderer,
@@ -788,38 +856,39 @@ async def _handle_chat_text(
 
 
 async def _acknowledge_feedback(
-    event: MessageEvent, ctx: BotRuntimeContext, cleaned: str, locale: str,
-    *, user_id: str = "",
+    event: MessageEvent,
+    ctx: BotRuntimeContext,
+    cleaned: str,
+    locale: str,
+    *,
+    user_id: str = "",
 ) -> None:
-    """Acknowledge durable registration, separately track admin delivery."""
-    from apps.bots.common import feedback_cases
-    from apps.bots.common.keyboards import InlineButton, InlineKeyboard
+    """
+    Route a feedback-keyword message into the user's support case.
 
+    Same path as the «💬 پشتیبانی» button: case number, forward to the admin
+    chat, confirmation, and the owner's reply comes back here.
+    """
     linked = None
     if event.reply_to:
-        linked = await context.get_artifact_by_platform_message(
-            event.platform, str(event.chat_id), str(event.reply_to.message_id),
-            user_id=user_id, workspace_id=None,
-        )
-    case = await feedback_cases.register(
-        platform=event.platform, bot_name=ctx.bot_name, chat_id=str(event.chat_id),
-        message_id=str(event.message_id), user_id=user_id,
-        platform_user_id=str(event.sender.id) if event.sender else "",
+        try:
+            linked = await context.get_artifact_by_platform_message(
+                event.platform,
+                str(event.chat_id),
+                str(event.reply_to.message_id),
+                user_id=user_id,
+                workspace_id=None,
+            )
+        except Exception:
+            logger.debug("feedback: artifact lookup failed", exc_info=True)
+    await support.submit(
+        event,
+        ctx,
+        locale,
+        text_value=cleaned,
+        user_id=user_id,
         task_uid=(linked.meta_data or {}).get("task_uid") if linked else None,
-        kind="quality" if any(word in cleaned for word in ("کیفیت", "خلاصه", "لب مطلب")) else "unclassified",
     )
-    notified = await notify_admin_of_feedback(ctx.renderer, event, cleaned)
-    await feedback_cases.collection().update_one({"case_id": case["case_id"]},
-        {"$set": {"admin_notified": bool(notified)}})
-    try:
-        await ctx.renderer.send_inline_text(
-            event.chat_id,
-            f"گزارشت ثبت شد. شناسهٔ پیگیری: {case['case_id']}",
-            InlineKeyboard(rows=[[InlineButton("وضعیت گزارش", callback_data=f"feedback:{case['case_id']}")]]),
-            reply_to=event.message_id,
-        )
-    except Exception:
-        logger.warning("feedback ack failed chat=%s", event.chat_id, exc_info=True)
 
 
 def _is_long_paste_for_actions(cleaned: str) -> bool:
@@ -848,86 +917,122 @@ async def _handle_message_event(
 
     if await _reject_bot_sender(event, ctx, await resolve_locale(event)):
         return
-
     await log_inbound(event, bot_name=ctx.bot_name)
-
     text_value = (event.text or event.caption or "").strip()
     locale = await resolve_locale(event)
-
-    from apps.bots.blog_automation import handle_message as handle_blog_message
-
-    if await handle_blog_message(event, ctx):
+    # Support channel first: the owner's replies in the admin chat, the
+    # «💬 پشتیبانی» button and a pending support message (any user, even one
+    # who has not shared a phone number yet).
+    if await support.handle_message(event, ctx, text_value, locale):
         return
-
-    if is_typed_phone_rejection(text_value):
-        rejection_message = typed_phone_rejection_message(locale)
-        if event.chat_type == "private":
-            await ctx.renderer.send_contact_request(
-                event.chat_id, rejection_message, reply_to=event.message_id
-            )
-        else:
-            await ctx.renderer.send_text(
-                event.chat_id,
-                rejection_message,
-                reply_to=event.message_id,
-            )
+    if await _handle_early_message(event, ctx, text_value, locale):
         return
-
     if not context.should_respond_in_group(
         event, ctx.bot_username or "", ctx.bot_user_id
     ):
         return
-
     if not text_value and not event.file:
         return
+    async with keep_typing(ctx.renderer, event.chat_id, bot_name=ctx.bot_name):
+        await _handle_verified_message(event, ctx, text_value, locale)
 
-    async with keep_typing(
-        ctx.renderer, event.chat_id, bot_name=ctx.bot_name
+
+async def _handle_early_message(
+    event: MessageEvent,
+    ctx: BotRuntimeContext,
+    text_value: str,
+    locale: str,
+) -> bool:
+    """Handle automation and phone-rejection paths before normal routing."""
+    from apps.bots.blog_automation import handle_message as handle_blog_message
+
+    if await handle_blog_message(event, ctx):
+        return True
+    if not is_typed_phone_rejection(text_value):
+        return False
+    rejection = typed_phone_rejection_message(locale)
+    if event.chat_type == "private":
+        await ctx.renderer.send_contact_request(
+            event.chat_id, rejection, reply_to=event.message_id
+        )
+    else:
+        await ctx.renderer.send_text(
+            event.chat_id, rejection, reply_to=event.message_id
+        )
+    return True
+
+
+async def _handle_verified_message(
+    event: MessageEvent,
+    ctx: BotRuntimeContext,
+    text_value: str,
+    locale: str,
+) -> None:
+    """Apply commands and dispatch a verified user's message intent."""
+    if await _handle_slash_commands(event, ctx, text_value, locale):
+        return
+    verified = await require_verified_user(event, ctx, locale)
+    if not verified:
+        return
+    usso_uid, bot_user = verified
+    workspace_id = getattr(bot_user, "telegram_workspace_id", None)
+    _attach_insight_identity(
+        event,
+        bot_user=bot_user,
+        usso_uid=usso_uid,
+        workspace_id=workspace_id,
+    )
+    if await _route_verified_message(
+        event,
+        ctx,
+        text_value,
+        locale=locale,
+        usso_uid=usso_uid,
+        bot_user=bot_user,
+        workspace_id=workspace_id,
     ):
-        if await _handle_slash_commands(event, ctx, text_value, locale):
-            return
+        return
 
-        verified = await require_verified_user(event, ctx, locale)
-        if not verified:
-            return
-        usso_uid, bot_user = verified
-        workspace_id = getattr(bot_user, "telegram_workspace_id", None)
-        _attach_insight_identity(
+
+async def _route_verified_message(
+    event: MessageEvent,
+    ctx: BotRuntimeContext,
+    text_value: str,
+    *,
+    locale: str,
+    usso_uid: str,
+    bot_user: BotUser,
+    workspace_id: str | None,
+) -> bool:
+    """Dispatch menu, file, URL, or chat requests in their original priority."""
+    menu_action = resolve_menu_action(text_value)
+    if menu_action and await handle_menu_action(
+        menu_action, event, ctx, locale, usso_uid, bot_user
+    ):
+        return True
+    if event.file:
+        await _handle_attachment(
             event,
-            bot_user=bot_user,
+            ctx,
             usso_uid=usso_uid,
+            locale=locale,
+            text_value=text_value,
             workspace_id=workspace_id,
         )
-
-        menu_action = resolve_menu_action(text_value)
-        if menu_action and await handle_menu_action(
-            menu_action, event, ctx, locale, usso_uid, bot_user
-        ):
-            return
-
-        if event.file:
-            await _handle_attachment(
-                event,
-                ctx,
-                usso_uid=usso_uid,
-                locale=locale,
-                text_value=text_value,
-                workspace_id=workspace_id,
-            )
-            return
-
-        if contains_valid_urls(text_value):
-            await handle_urls_message(
-                event, ctx, text_value, usso_uid, locale, workspace_id=workspace_id
-            )
-            return
-
-        if text_value:
-            await _handle_chat_text(
-                event,
-                ctx,
-                usso_uid=usso_uid,
-                locale=locale,
-                text_value=text_value,
-                workspace_id=workspace_id,
-            )
+        return True
+    if contains_valid_urls(text_value):
+        await handle_urls_message(
+            event, ctx, text_value, usso_uid, locale, workspace_id=workspace_id
+        )
+        return True
+    if text_value:
+        await _handle_chat_text(
+            event,
+            ctx,
+            usso_uid=usso_uid,
+            locale=locale,
+            text_value=text_value,
+            workspace_id=workspace_id,
+        )
+        return True
+    return False

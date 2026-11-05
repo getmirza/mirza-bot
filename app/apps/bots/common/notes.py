@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass
 from enum import StrEnum
 
+from apps.bots.common.meaningful_name import is_meaningful_name
 from apps.bots.common.models import SavedNote
 
 MAX_NOTES_PER_USER = 200
@@ -38,15 +39,43 @@ class SaveResult:
 
 
 def derive_title(content: str, base_name: str | None = None) -> str:
-    """Title without an LLM call: artifact name, else first meaningful line."""
+    """Title without an LLM call: a real artifact name, else a content line."""
     name = (base_name or "").strip()
-    if name:
+    if is_meaningful_name(name):
         return name[:TITLE_MAX_CHARS]
-    for line in content.splitlines():
-        cleaned = _MD_PREFIX.sub("", line).strip()
-        if cleaned:
-            return cleaned[:TITLE_MAX_CHARS]
-    return ""
+    lines = [_MD_PREFIX.sub("", line).strip() for line in content.splitlines()]
+    lines = [line for line in lines if line]
+    # Skip opening lines that are only a number or a date.
+    for line in lines:
+        if is_meaningful_name(line):
+            return line[:TITLE_MAX_CHARS]
+    return lines[0][:TITLE_MAX_CHARS] if lines else ""
+
+
+async def note_title(
+    content: str,
+    base_name: str | None,
+    *,
+    user_id: str,
+    workspace_id: str,
+) -> str:
+    """
+    Title of a saved note, by the same rule as delivered files.
+
+    A real artifact name is kept; otherwise a light model names the topic
+    and, if that fails, the first meaningful line is used.
+    """
+    if is_meaningful_name(base_name):
+        return derive_title(content, base_name)
+    from apps.bots.common import titles
+
+    title = await titles.result_title(
+        content,
+        fallback=derive_title(content),
+        user_id=user_id,
+        workspace_id=workspace_id,
+    )
+    return title[:TITLE_MAX_CHARS]
 
 
 def content_hash(content: str) -> str:
@@ -90,7 +119,9 @@ async def save_note(
     note = SavedNote(
         user_id=user_id,
         workspace_id=workspace_id,
-        title=derive_title(text_value, base_name),
+        title=await note_title(
+            text_value, base_name, user_id=user_id, workspace_id=workspace_id
+        ),
         content=text_value,
         content_hash=digest,
         source_type=source_type,

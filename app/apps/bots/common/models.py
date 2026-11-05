@@ -27,7 +27,10 @@ class BotUser(UserOwnedEntity):
     # than every member who was later added to it.
     owned_workspace_ids: list[str] = Field(default_factory=list)
     preferred_language: str = "fa"
+    # No longer read: the bot always uses settings.DEFAULT_MODEL.
     preferred_model: str = "openai/gpt-5.6-luna"
+    # Speech-to-text engine: "standard" (Soniox) or "economy" (Shenava, 1/10 price).
+    preferred_stt_engine: str = "standard"
     phone_verified: bool = False
     phone_number: str | None = None
     platform: str = "telegram"
@@ -168,12 +171,36 @@ class TaskDelivery(BaseEntity):
     retry_at: float = 0
     message_ids: list[str] = Field(default_factory=list)
     failure_type: str | None = None
+    # "failed" when the task itself failed (the user got an error notice, so
+    # delivery_state can still be "delivered"); unset for a delivered result.
+    outcome: str | None = None
+    failure_reason: str | None = None
     recovery_started_at: float = 0
+    # Per-part receipts for a result sent as several messages: part index
+    # (as a string) -> message id, and how many parts the result has.
+    parts: dict[str, str] = Field(default_factory=dict)
+    parts_total: int = 0
+    # Bounded resend of an uncertain delivery (see delivery_ledger).
+    uncertain_resends: int = 0
+    uncertain_failure_type: str | None = None
+    retry_deadline: float | None = None
+    # Sends that may have arrived without an answer (kind, error, at), and
+    # the one extra resend given to rows escalated before the rich fallback.
+    ambiguous_sends: list[dict] = Field(default_factory=list)
+    fallback_resends: int = 0
+    # Task file (see apps.ai.task_case): what kind of work this was, how big,
+    # and why it failed, in fixed vocabularies the admin view translates.
+    category: str | None = None
+    size: dict = Field(default_factory=dict)
+    failure_reason: str | None = None
+    provider_error: str | None = None
+    result_empty: bool = False
 
     class Settings:
         indexes: ClassVar[list[IndexModel]] = [
             *BaseEntity.Settings.indexes,
             IndexModel([("task_uid", ASCENDING)], unique=True),
+            IndexModel([("meta_data.trace_id", ASCENDING)]),
             IndexModel([("delivery_state", ASCENDING), ("retry_at", ASCENDING)]),
         ]
 
@@ -190,12 +217,23 @@ class FeedbackCase(BaseEntity):
     user_id: str
     platform_user_id: str
     task_uid: str | None = None
+    trace_id: str | None = None
     kind: str = "unclassified"
     status: str = "registered"
     admin_notified: bool = False
     notice_message_id: str | None = None
     evidence: dict = Field(default_factory=dict)
     resolution_claimed: bool = False
+    # Two-way support channel (kind "user_support"); see support.py.
+    number: int | None = None
+    user_label: str | None = None
+    opened_at: float = 0
+    waiting_since: float | None = None  # set while a user message is unanswered
+    answered_at: float | None = None
+    closed_at: float | None = None
+    # Automatic closing of bot-opened cases (feedback_cases.resolve_recovered_once).
+    resolved_reason: str | None = None
+    resolved_by_task_uid: str | None = None
 
     class Settings:
         indexes: ClassVar[list[IndexModel]] = [
@@ -203,6 +241,107 @@ class FeedbackCase(BaseEntity):
             IndexModel([("source_key", ASCENDING)], unique=True),
             IndexModel([("case_id", ASCENDING)], unique=True),
             IndexModel([("status", ASCENDING)]),
+            IndexModel([("kind", ASCENDING), ("number", ASCENDING)]),
+            IndexModel([
+                ("kind", ASCENDING),
+                ("platform", ASCENDING),
+                ("bot_name", ASCENDING),
+                ("chat_id", ASCENDING),
+            ]),
+        ]
+
+
+class SupportPending(BaseEntity):
+    """
+    A user tapped «پشتیبانی»: their next message is the support message.
+
+    Durable (survives restarts) and short-lived: ``expires_at`` is checked on
+    read, and the TTL index removes stale rows.
+    """
+
+    platform: str
+    bot_name: str
+    chat_id: str
+    expires_at: datetime
+    # Admin chat only: the case the owner's next message answers (the chat id
+    # is then prefixed ``admin-reply:``, so it never clashes with a user row).
+    case_id: str | None = None
+
+    class Settings:
+        """Unique identity and lookup indexes."""
+
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel(
+                [
+                    ("platform", ASCENDING),
+                    ("bot_name", ASCENDING),
+                    ("chat_id", ASCENDING),
+                ],
+                unique=True,
+            ),
+            IndexModel([("expires_at", ASCENDING)], expireAfterSeconds=0),
+        ]
+
+
+class SupportMessage(BaseEntity):
+    """
+    One message relayed by the support channel, in either direction.
+
+    ``source_key`` (platform:bot:chat:message of the original message) is
+    unique, so a replayed update never forwards or answers twice. The ids of
+    what the bot sent on the other side are kept, so a reply to any of them
+    finds the case again after a restart.
+    """
+
+    source_key: str
+    case_id: str
+    direction: str  # user (user -> admin) | admin (admin -> user)
+    state: str = "sending"  # sending | sent | failed
+    started_at: float = 0
+    sent_at: float | None = None
+    platform: str = ""  # the user's platform
+    chat_id: str = ""  # the user's chat
+    admin_platform: str = ""
+    admin_bot_name: str = ""
+    admin_chat_id: str = ""
+    admin_message_ids: list[str] = Field(default_factory=list)
+    user_message_ids: list[str] = Field(default_factory=list)
+    error: str | None = None
+    trace_id: str | None = None
+
+    class Settings:
+        """Unique identity and lookup indexes."""
+
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel([("source_key", ASCENDING)], unique=True),
+            IndexModel([
+                ("admin_platform", ASCENDING),
+                ("admin_chat_id", ASCENDING),
+                ("admin_message_ids", ASCENDING),
+            ]),
+            IndexModel([
+                ("platform", ASCENDING),
+                ("chat_id", ASCENDING),
+                ("user_message_ids", ASCENDING),
+            ]),
+            IndexModel([("chat_id", ASCENDING), ("started_at", ASCENDING)]),
+        ]
+
+
+class SupportCounter(BaseEntity):
+    """Monotonic counter behind the short, readable support case number."""
+
+    name: str
+    value: int = 0
+
+    class Settings:
+        """Unique identity and lookup indexes."""
+
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel([("name", ASCENDING)], unique=True),
         ]
 
 
@@ -217,4 +356,87 @@ class ActionRequest(BaseEntity):
         indexes: ClassVar[list[IndexModel]] = [
             *BaseEntity.Settings.indexes,
             IndexModel([("action_key", ASCENDING)], unique=True),
+        ]
+
+
+class BaleInboxUpdate(BaseEntity):
+    """
+    One fetched Bale update, stored before its offset is confirmed to Bale.
+
+    The poller only advances ``getUpdates``' offset (which tells Bale to drop
+    the update) after this row exists, so a restart never loses a message.
+    ``(bot_name, update_id)`` is unique: a re-fetched update is handled once.
+    ``side_effect`` is written before the first reply or task submission, so
+    an interrupted update is only re-run when the user has seen nothing yet.
+    """
+
+    bot_name: str
+    update_id: int
+    payload: dict = Field(default_factory=dict)
+    state: str = "received"  # received | processing | done | failed
+    attempts: int = 0
+    lease: str | None = None
+    lease_until: float = 0
+    next_attempt_at: float = 0
+    received_at: float = 0
+    finished_at: float = 0
+    side_effect: str | None = None
+    failure_reason: str | None = None
+    # Set only on done/failed rows; unfinished rows never expire.
+    expire_at: datetime | None = None
+
+    class Settings:
+        """Dedupe key, claim scan, and expiry of finished rows."""
+
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel(
+                [("bot_name", ASCENDING), ("update_id", ASCENDING)], unique=True
+            ),
+            IndexModel([("state", ASCENDING), ("next_attempt_at", ASCENDING)]),
+            IndexModel([("expire_at", ASCENDING)], expireAfterSeconds=0),
+        ]
+
+
+class TelegramInboxUpdate(BaseEntity):
+    """
+    One Telegram update (message or callback query) admitted for handling.
+
+    The start-up catch-up replays updates missed while the bot was down, and
+    may replay ones already handled; ``(bot_name, kind, key)`` is
+    unique, so each is handled once. ``key`` is ``"<chat_id>:<message_id>"``
+    for messages and the callback query id for callbacks. Callbacks are not
+    ``replayable``: their query id expires, so a cut one is never re-run.
+    """
+
+    bot_name: str
+    kind: str  # message | callback
+    key: str
+    chat_id: int | None = None
+    message_id: int | None = None
+    event_date: float = 0
+    payload: dict = Field(default_factory=dict)
+    replayable: bool = True
+    state: str = "received"  # received | processing | done | failed
+    attempts: int = 0
+    lease: str | None = None
+    lease_until: float = 0
+    next_attempt_at: float = 0
+    received_at: float = 0
+    finished_at: float = 0
+    side_effect: str | None = None
+    failure_reason: str | None = None
+    expire_at: datetime | None = None
+
+    class Settings:
+        """Dedupe key, resume scan, and expiry of finished rows."""
+
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel(
+                [("bot_name", ASCENDING), ("kind", ASCENDING), ("key", ASCENDING)],
+                unique=True,
+            ),
+            IndexModel([("state", ASCENDING), ("next_attempt_at", ASCENDING)]),
+            IndexModel([("expire_at", ASCENDING)], expireAfterSeconds=0),
         ]

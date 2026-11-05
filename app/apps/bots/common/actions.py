@@ -6,6 +6,7 @@ import logging
 import re
 
 from apps.ai.clients import PrompticClient
+from apps.bots.common.meaningful_name import is_meaningful_name
 from apps.bots.common.media_flow import webhook_url_for
 
 logger = logging.getLogger(__name__)
@@ -72,7 +73,8 @@ def action_file_name_hint(
     action_name: str, source_name: str | None, locale: str
 ) -> str | None:
     """Prefix an action result with its localized, meaningful operation name."""
-    if not source_name:
+    if not source_name or not is_meaningful_name(source_name):
+        # "جزوه-1_29557804516" is no title: let delivery name it from content.
         return None
     language = "fa" if locale.lower().startswith("fa") else "en"
     prefixes = _ACTION_FILE_PREFIXES[language]
@@ -143,28 +145,34 @@ def processing_status_text(
     *,
     locale: str = "fa",
     minutes: int | None = None,
+    elapsed_seconds: float | None = None,
 ) -> str:
     """
     User-facing status while an order runs.
 
     Named when we know the order (خلاصه/جزوه/…); generic otherwise.
-    When ``minutes`` is set, use the still-processing heartbeat form.
+    With ``elapsed_seconds`` (or ``minutes``), the still-processing form,
+    showing the time to the half minute.
     """
+    from apps.bots.common.progress_text import elapsed_text
     from utils.i18n import text
 
     label = progress_action_label(action_key, locale)
-    if minutes is not None:
+    if elapsed_seconds is None and minutes is not None:
+        elapsed_seconds = minutes * 60
+    if elapsed_seconds is not None:
+        elapsed = elapsed_text(elapsed_seconds, locale)
         if label:
             return text(
                 "messages.task_still_processing_named",
                 locale=locale,
                 action=label,
-                minutes=minutes,
+                elapsed=elapsed,
             )
         return text(
             "messages.task_still_processing",
             locale=locale,
-            minutes=minutes,
+            elapsed=elapsed,
         )
     if label:
         return text("messages.processing_named", locale=locale, action=label)
@@ -190,4 +198,6 @@ def processing_text_for_callback(data: str | None, locale: str = "fa") -> str:
         return processing_status_text("chat_voice", locale=locale)
     if raw == "chat:transcript":
         return processing_status_text("chat_transcript", locale=locale)
+    if raw.startswith("support:"):
+        return ""  # instant; the bot answers with a message
     return processing_status_text(None, locale=locale)

@@ -58,9 +58,11 @@ async def test_upload_returns_media_url_not_s3_location() -> None:
     assert result == media_url
     assert "rfs." not in result
     assert "AWSAccessKeyId" not in result
+    # Media reads ``blocking`` from the query string only; a form field of
+    # that name is dropped, which left bot uploads racing their readers.
+    assert mock_client.post.await_args.kwargs["params"] == {"blocking": "true"}
     assert mock_client.post.await_args.kwargs["data"] == {
         "filename": "test.pdf",
-        "blocking": "true",
         "user_id": "user-1",
     }
     assert mock_client.head.await_count == 1

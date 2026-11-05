@@ -19,6 +19,7 @@ from redis.asyncio import Redis
 
 from apps.ai import task_lifecycle
 from server.db import RedisNotConfiguredError, get_redis
+from utils.tracing import stamp_meta
 
 _KEY_PREFIX = "pending_task:"
 _INDEX_KEY = "pending_tasks:index"
@@ -60,10 +61,30 @@ async def add(
     meta_data: dict | None = None,
 ) -> None:
     """Register a new pending task."""
+    # Every task keeps the trace it was submitted under (buttons, blog,
+    # chains), so polling, delivery and recovery stay on that trace.
+    if meta_data is None:
+        meta_data = stamp_meta() or None
+    else:
+        meta_data.update(stamp_meta(meta_data))
     task_lifecycle.stamp_submission(meta_data)
     from apps.ai import delivery_ledger
 
     await delivery_ledger.register(task_uid, task_type, user_id, meta_data or {})
+    from apps.ai import request_events
+
+    meta = meta_data or {}
+    request_events.emit(
+        f"task.submitted.{task_type}",
+        status="start",
+        refs=[
+            f"task:{task_uid}",
+            *([f"task:{meta['parent_task_uid']}"] if meta.get("parent_task_uid") else []),
+        ],
+        trace_id=meta.get("trace_id"),
+        parent_trace_id=meta.get("parent_trace_id"),
+        detail=meta.get("action_name") or meta.get("source_type"),
+    )
     redis = get_redis()
     if redis is None:
         return
@@ -105,6 +126,9 @@ def _parse_task(data: dict) -> dict:
         data["last_progress_notified_at"] = float(data["last_progress_notified_at"])
     if "last_real_progress_at" in data:
         data["last_real_progress_at"] = float(data["last_real_progress_at"])
+    for key in ("pages_done", "pages_total"):
+        if key in data:
+            data[key] = int(data[key])
     return data
 
 
@@ -141,14 +165,37 @@ async def touch(task_uid: str) -> None:
 
 async def mark_progress_notified(task_uid: str, at: float) -> None:
     """Record when the last "still processing" update was sent for a task."""
-    redis = require_redis()
-    await redis.hset(
-        _key(task_uid), key="last_progress_notified_at", value=str(at)
+    from apps.ai import delivery_ledger
+
+    await delivery_ledger.collection().update_one(
+        {"task_uid": task_uid}, {"$set": {"last_progress_notified_at": at}}
     )
+    redis = get_redis()
+    if redis is not None:
+        await redis.hset(_key(task_uid), key="last_progress_notified_at", value=str(at))
+
+
+async def set_page_progress(task_uid: str, done: int, total: int) -> None:
+    """Remember "page done of total", so every status line can show it."""
+    from apps.ai import delivery_ledger
+
+    await delivery_ledger.collection().update_one(
+        {"task_uid": task_uid}, {"$set": {"pages_done": done, "pages_total": total}}
+    )
+    redis = get_redis()
+    if redis is not None:
+        await redis.hset(
+            _key(task_uid), mapping={"pages_done": str(done), "pages_total": str(total)}
+        )
 
 
 async def mark_real_progress(task_uid: str, at: float) -> None:
     """Record a provider progress report, so a moving task never counts as late."""
+    from apps.ai import delivery_ledger
+
+    await delivery_ledger.collection().update_one(
+        {"task_uid": task_uid}, {"$set": {"last_real_progress_at": at}}
+    )
     redis: Redis | None = get_redis()
     if redis is None:
         # Best effort: without it a task is judged from submission time.

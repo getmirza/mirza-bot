@@ -16,6 +16,7 @@ class TaskWebhookPayload(BaseModel):
     usage_amount: float | None = None
     task_report: str | None = None
     task_progress: int | None = None
+    processing_phase: str | None = None
     error: str | None = None
     # Toolkit task end time (ISO 8601); used to time poll recovery.
     task_end_at: str | None = None
@@ -27,8 +28,19 @@ class TaskWebhookPayload(BaseModel):
     fallback_notice: str | None = None
 
     @property
+    def ran_on_hedge(self) -> bool:
+        """
+        True when Soniox was slow and the Shenava engine delivered instead.
+
+        Set by ai-toolkit's transcription hedge (0.1.103): the task's
+        ``meta_data`` gets ``served_by=shenava`` and ``hedged=true``.
+        """
+        meta = self.meta_data or {}
+        return bool(meta.get("hedged")) and meta.get("served_by") == "shenava"
+
+    @property
     def ran_on_free_fallback(self) -> bool:
-        """Return True when the result came from the free/grace tier."""
+        """True when the result came from the free/grace tier."""
         return bool(
             self.is_free_fallback
             or self.fallback_notice

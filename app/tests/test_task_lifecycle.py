@@ -352,9 +352,16 @@ async def test_exposition_is_bounded_and_free_of_ids_and_content(
         await _deliver_result(payload, "document")
     L.TERMINAL_TOTAL.inc(task_type="user-4242", outcome="http://evil.example", source="chat-1")
     body = REGISTRY.render()
+    # Delivery is its own unit of work, so the stored task trace is adopted over
+    # an ingress ID and that link is logged on purpose (as for every production
+    # webhook). Every other line must stay free of IDs and content.
+    adopted = ("utils.tracing", "trace adopted: ingress=%s task=%s")
+    logged = "\n".join(
+        r.getMessage() for r in caplog.records if (r.name, r.msg) != adopted
+    )
     for forbidden in ("secret-task-uid", SECRET_TEXT, "0192f3a4", "user-4242", "evil.example", "chat-1"):
         assert forbidden not in body
-        assert forbidden not in caplog.text
+        assert forbidden not in logged
     assert 'task_type="other",outcome="other",source="other"' in body
 
 
@@ -390,6 +397,27 @@ async def test_metrics_endpoint_serves_exposition() -> None:
     assert resp.headers["content-type"] == CONTENT_TYPE
     assert 'mirza_bot_task_terminal_total{task_type="ocr",outcome="delivered",source="webhook"} 1' in resp.text
     assert "x-trace-id" in resp.headers
+
+
+def test_idle_gauge_counts_from_last_progress_not_submission() -> None:
+    """A long document that keeps reporting pages is old but not idle."""
+    now = time.time()
+    tasks = [
+        # 25 minutes old, last page reported 30 s ago: moving.
+        {
+            "task_type": "ocr",
+            "submitted_at": now - 1500,
+            "last_real_progress_at": now - 30,
+        },
+        # 5 minutes old, never reported: idle since submission.
+        {"task_type": "ocr", "submitted_at": now - 300},
+    ]
+    L.observe_pending(tasks, now)
+    assert 1499 < L.OLDEST_PENDING.value(task_type="ocr") < 1501
+    assert 299 < L.LONGEST_IDLE.value(task_type="ocr") < 301
+
+    L.observe_pending([], now)
+    assert L.LONGEST_IDLE.value(task_type="ocr") == 0
 
 
 @pytest.mark.asyncio

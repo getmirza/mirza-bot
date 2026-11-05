@@ -18,8 +18,10 @@ from typing import TYPE_CHECKING, Any
 
 from apps.ai import pending_tasks, recovery
 from server.config import Settings
+from utils import background
 from utils.i18n import text
 from utils.texttools import is_phone
+from utils.work_scope import work_scope
 
 if TYPE_CHECKING:
     from apps.bots.common.models import MessageLog
@@ -255,7 +257,12 @@ async def _notify_orphaned_processing(
             # apologise and let the admin alert below drive the fix.
             await renderer.send_text(
                 row.chat_id,
-                text("messages.task_failed_apology", locale=locale),
+                text(
+                    "messages.task_failed_apology",
+                    locale=locale,
+                    # No task record is left; the message id finds the request.
+                    ref=f"{row.chat_id}:{row.message_id}",
+                ),
                 reply_to=str(row.message_id),
             )
         except Exception:
@@ -446,22 +453,23 @@ async def run_unanswered_watchdog() -> None:
     except Exception:
         logger.exception("Watchdog startup recovery failed")
     while True:
-        try:
-            now = time.time()
-            threshold = float(_threshold_seconds())
-            await _scan_pending(now, threshold)
-            await _scan_message_log_silence(now, threshold)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("Watchdog tick failed")
+        with work_scope("job.unanswered_watchdog"):
+            try:
+                now = time.time()
+                threshold = float(_threshold_seconds())
+                await _scan_pending(now, threshold)
+                await _scan_message_log_silence(now, threshold)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Watchdog tick failed")
         await asyncio.sleep(WATCHDOG_INTERVAL_SECONDS)
 
 
 async def start_unanswered_watchdog() -> None:
     """Register with FastAPI init_functions (same pattern as task_poller)."""
     global _watchdog_task
-    _watchdog_task = asyncio.create_task(
-        run_unanswered_watchdog(), name="unanswered-watchdog"
+    _watchdog_task = background.track(
+        asyncio.create_task(run_unanswered_watchdog(), name="unanswered-watchdog")
     )
     await asyncio.sleep(0)

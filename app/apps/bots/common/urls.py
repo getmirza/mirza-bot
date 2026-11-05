@@ -191,6 +191,21 @@ async def handle_urls_message(
     Mixed messages process async URLs first, then webpage chat if any.
     """
     classified = classify_urls_in_text(text_value)
+    unsupported = [url for url, kind in classified if kind == "unsupported"]
+    if unsupported:
+        await ctx.renderer.send_text(
+            event.chat_id,
+            "این نوع پیوند پشتیبانی نمی‌شود. پیوند عمومیِ یک پست یا خود فایل را بفرست."
+            if locale == "fa"
+            else (
+                "This link type is not supported. "
+                "Send a public post URL or the file itself."
+            ),
+            reply_to=event.message_id,
+        )
+        classified = [(url, kind) for url, kind in classified if kind != "unsupported"]
+        if not classified:
+            return
     async_urls = [url for url, _kind in classified]
 
     user_text = text_value

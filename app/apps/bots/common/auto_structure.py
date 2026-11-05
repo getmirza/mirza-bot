@@ -2,16 +2,10 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from server.config import Settings
-
-# Messenger voice/audio/video attachments.
-AUTO_STRUCTURE_VOICE_MIN_SECONDS = 600
-# YouTube links (separate, shorter threshold).
-AUTO_STRUCTURE_YOUTUBE_MIN_SECONDS = 300
-# Backward-compatible alias (voice threshold).
-AUTO_STRUCTURE_MIN_SECONDS = AUTO_STRUCTURE_VOICE_MIN_SECONDS
 
 STRUCTURE_PROMPT_NAME = "structure"
 MANUAL_VERIFY_MARKER = "task.3_4.manual_verify"
@@ -23,7 +17,8 @@ def numeric_seconds(value: object) -> float:
     """Return a real duration in seconds; reject bools and non-numbers."""
     if isinstance(value, bool) or not isinstance(value, int | float):
         return 0.0
-    return float(value)
+    seconds = float(value)
+    return seconds if math.isfinite(seconds) and seconds > 0 else 0.0
 
 
 def audio_duration_seconds(
@@ -53,12 +48,29 @@ def structured_notes_text(provider_meta: dict[str, Any] | None) -> str:
     return ""
 
 
-def _min_seconds_for_content_type(content_type: str) -> float | None:
+def long_min_seconds(content_type: str) -> float | None:
+    """
+    Return the "long" boundary for a content type, from settings.
+
+    Voice/audio/video share ``VOICE_LONG_MIN_SECONDS``; YouTube links have
+    ``YOUTUBE_LONG_MIN_SECONDS``. Other content types have no boundary.
+    """
     if content_type in _VOICE_CONTENT_TYPES:
-        return float(AUTO_STRUCTURE_VOICE_MIN_SECONDS)
+        return float(Settings.voice_long_min_seconds)
     if content_type in _YOUTUBE_CONTENT_TYPES:
-        return float(AUTO_STRUCTURE_YOUTUBE_MIN_SECONDS)
+        return float(Settings.youtube_long_min_seconds)
     return None
+
+
+def is_long(content_type: str, duration_seconds: float) -> bool:
+    """Tell whether a known duration is over the content type's boundary."""
+    threshold = long_min_seconds(content_type)
+    return (
+        threshold is not None
+        and not isinstance(duration_seconds, bool)
+        and math.isfinite(duration_seconds)
+        and duration_seconds > threshold
+    )
 
 
 def should_auto_structure_voice(
@@ -71,11 +83,6 @@ def should_auto_structure_voice(
     """Return whether the first delivery should be structured notes (جزوه)."""
     if not Settings.auto_structure_enabled:
         return False
-    threshold = _min_seconds_for_content_type(content_type)
-    if threshold is None:
-        return False
     if user_prompt.strip():
         return False
-    if structured_notes.strip():
-        return True
-    return duration_seconds >= threshold
+    return is_long(content_type, duration_seconds)

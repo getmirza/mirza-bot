@@ -34,7 +34,7 @@ import re
 import secrets
 import time
 import uuid
-from collections.abc import Callable, Iterator, MutableMapping
+from collections.abc import Callable, Generator, Iterator, MutableMapping
 from contextvars import ContextVar, Token
 from typing import Any
 
@@ -95,6 +95,17 @@ def get_trace_id() -> str | None:
     return _current.get()
 
 
+def trace_ref(trace_id: str | None = None) -> str:
+    """
+    Return a short support reference: the last 8 hex digits of the trace ID.
+
+    Shown to users with an error, so support can find the request in the logs
+    by searching for it. Empty when no trace is active.
+    """
+    value = trace_id or get_trace_id() or ""
+    return value.replace("-", "")[-8:]
+
+
 def trace_headers() -> dict[str, str]:
     """Return the header that propagates the active trace ID (maybe empty)."""
     trace_id = get_trace_id()
@@ -123,6 +134,22 @@ def trace_scope(stored: object = None) -> Iterator[str]:
     token = _current.set(trace_id)
     try:
         yield trace_id
+    finally:
+        _current.reset(token)
+
+
+@contextlib.contextmanager
+def detached_trace() -> Generator[None]:
+    """
+    Run a block with no active trace ID.
+
+    For long-lived machinery that a request merely happens to start (client
+    sessions and their reconnect tasks): tasks it creates must not keep that
+    request's ID for the rest of the process lifetime.
+    """
+    token = _current.set(None)
+    try:
+        yield
     finally:
         _current.reset(token)
 

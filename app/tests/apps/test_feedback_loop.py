@@ -23,7 +23,7 @@ from apps.bots.common.feedback import (
         "پیشنهاد دارم",
         "با پشتیبانی صحبت کنم",
         "ادمین کجاست",
-        "نظرم اینه که خوبه",
+        "ربات مشکل داره",
         "this is a bug",
         "The bot is not working",
     ],
@@ -34,7 +34,20 @@ def test_feedback_detected(msg: str) -> None:
 
 @pytest.mark.parametrize(
     "msg",
-    ["hi", "خلاصه کن", "/start", "debugging tips please", "", None, "باگ " * 600],
+    [
+        "hi",
+        "خلاصه کن",
+        "/start",
+        "debugging tips please",
+        "",
+        None,
+        "باگ " * 600,
+        # 2026-10-26: these opened support cases instead of being answered.
+        "ترجمه انگلیسی :نه مشکلی نداره بنظرم",
+        "به نظرم خوبه",
+        "ترجمه کن: این اشتباه رایجه",
+        "translate: the app is broken",
+    ],
 )
 def test_non_feedback_ignored(msg: str | None) -> None:
     assert not is_feedback_text(msg)
@@ -68,7 +81,8 @@ async def test_admin_alert_never_raises() -> None:
         assert await notify_admin_of_feedback(MagicMock(), event, "باگ") is False
 
 
-async def test_handle_chat_text_alerts_acks_and_still_answers() -> None:
+async def test_handle_chat_text_routes_feedback_into_support_case() -> None:
+    """A feedback-keyword message joins the support channel, not the AI chat."""
     from apps.bots.common.handlers import messages as handler
 
     renderer = MagicMock()
@@ -80,21 +94,15 @@ async def test_handle_chat_text_alerts_acks_and_still_answers() -> None:
         patch.object(
             handler.context, "chat_completion", AsyncMock(return_value="answer")
         ) as completion,
-        patch.object(
-            handler, "notify_admin_of_feedback", AsyncMock()
-        ) as alert,
-        patch.object(
-            handler,
-            "deliver_md_result",
-            AsyncMock(return_value=SimpleNamespace(message_id=9)),
-        ),
+        patch.object(handler.support, "submit", AsyncMock()) as submit,
     ):
         await handler._handle_chat_text(
             event, ctx, usso_uid="u", locale="fa", text_value="باگ دارد"
         )
-    alert.assert_awaited_once()
-    assert "منتقل گردید" in renderer.send_text.call_args.args[1]
-    completion.assert_awaited_once()
+    submit.assert_awaited_once()
+    assert submit.call_args.kwargs["text_value"] == "باگ دارد"
+    assert submit.call_args.kwargs["user_id"] == "u"
+    completion.assert_not_awaited()
 
 
 async def test_non_feedback_does_not_alert() -> None:
@@ -107,7 +115,7 @@ async def test_non_feedback_does_not_alert() -> None:
     with (
         patch.object(handler.context, "store_message", AsyncMock()),
         patch.object(handler.context, "chat_completion", AsyncMock(return_value="a")),
-        patch.object(handler, "notify_admin_of_feedback", AsyncMock()) as alert,
+        patch.object(handler.support, "submit", AsyncMock()) as alert,
         patch.object(
             handler,
             "deliver_md_result",
@@ -140,7 +148,7 @@ async def test_digest_has_feedback_bucket() -> None:
         counts = await una.run_needs_digest_once()
     assert counts["feedback"] == 1
     body = renderer.send_text.call_args.args[1]
-    assert "💬 بازخوردها و پیام‌های کاربران: 1" in body
+    assert "🗣 حرف کاربرها (1):" in body
     assert "@ali" in body
 
 
@@ -174,9 +182,6 @@ async def test_digest_reports_spam_activity_and_cumulative() -> None:
     assert counts["active_users"] == 2
     assert counts["inbound_total"] == 3
     body = renderer.send_text.call_args.args[1]
-    assert "👥 کاربران فعال در این بازه: 2 نفر" in body
-    assert "📩 کل پیام‌های دریافتی: 3 پیام (شامل 1 اسپم)" in body
-    assert "🚫 هرزنامه / اسپم: 1" in body
-    assert "درخواست‌های محتوایی: 1" in body
-    assert "کل کاربران ثبت‌شده: 1,234 نفر" in body
-    assert "5,678" in body
+    assert "👥 2 کاربر فعال · 1 درخواست" in body
+    assert "اسپم" not in body  # zero-value and noise lines are left out
+    assert "👤 کل کاربران: 1,234" in body

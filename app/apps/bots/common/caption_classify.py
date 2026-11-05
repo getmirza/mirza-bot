@@ -22,7 +22,7 @@ class CaptionClassification:
 
     kind: CaptionKind
     caption: str
-    source: Literal["empty", "heuristic", "llm", "fallback"]
+    source: Literal["empty", "heuristic", "llm", "fallback", "forwarded"]
 
 
 _URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)

@@ -11,18 +11,56 @@ from typing import cast
 from urllib.parse import urlsplit
 
 from apps.ai.clients import (
+    AIRateLimitedError,
+    ChatReply,
     CompletionClient,
     ContextLimitExceededError,
     InsufficientCreditsError,
     OpenRouterCreditsExhaustedError,
+    failure_kind,
 )
 from apps.bots.common import models
 from apps.bots.common.events import MessageEvent, MessageRole
 from apps.bots.common.handler_context import EventRenderer
+from apps.bots.common.meaningful_name import is_meaningful_name
 from apps.bots.common.renderer_registry import BotRenderer
 from server.config import Settings
+from utils.tracing import get_trace_id, new_trace_id
 
 logger = logging.getLogger(__name__)
+
+# Marks a stored bot message that was a failure notice, not an answer.
+ERROR_KIND_META_KEY = "error_kind"
+
+
+def failure_reply(message: str, error_kind: str) -> ChatReply:
+    """Wrap a user-facing failure notice so it is never stored as context."""
+    return ChatReply(message, error_kind=error_kind)
+
+
+def reference_code(trace_id: str | None = None) -> str:
+    """Short support code: the random tail of the request's trace ID."""
+    trace_id = trace_id or get_trace_id() or new_trace_id()
+    return trace_id.rsplit("-", 1)[-1]
+
+
+def busy_reply(exc: AIRateLimitedError, *, locale: str, source: str) -> ChatReply:
+    """Log a classified router 429 and return the ``ai_busy`` notice."""
+    from utils.i18n import text as t
+
+    ref = reference_code(exc.trace_id)
+    # Chats run on the failover combo, so a 429 means every model and account
+    # in it is exhausted: a service outage that must alert.
+    logger.error(
+        "AI router busy source=%s ref=%s trace_id=%s model=%s retry_after=%s detail=%s",
+        source,
+        ref,
+        exc.trace_id,
+        exc.model or "toolkit-default",
+        exc.retry_after,
+        exc.detail,
+    )
+    return failure_reply(t("messages.ai_busy", locale=locale, ref=ref), "ai_busy")
 
 
 async def store_message(
@@ -39,7 +77,17 @@ async def store_message(
     workspace_id: str | None = None,
     meta_data: dict | None = None,
 ) -> models.Message:
-    """Persist a message for reply-chain reconstruction."""
+    """
+    Persist a message for reply-chain reconstruction.
+
+    A failure notice (busy, AI error, credits) keeps its row so a reply to it
+    still links back to the question, but its text is not stored: replaying
+    it would teach the model that the notice was an answer.
+    """
+    error_kind = failure_kind(content)
+    if error_kind:
+        content = ""
+        meta_data = {**(meta_data or {}), ERROR_KIND_META_KEY: error_kind}
     msg = models.Message(
         user_id=user_id,
         platform=platform,
@@ -178,11 +226,18 @@ def _delivery_meta_from_artifact(artifact: models.Artifact) -> dict[str, str | N
         "current_format": meta.get("current_format")
         if isinstance(meta.get("current_format"), str)
         else None,
-        # base_name carries the topical title generated for hint-less
-        # results, so Convert keeps the delivered name instead of
-        # re-deriving one from the first words of the content.
-        "file_name_hint": artifact.original_name or artifact.base_name,
+        # base_name carries the topical title generated for results without
+        # a real name, so Convert keeps the delivered name instead of
+        # re-deriving one, and never falls back to "1_29557804516.mp3".
+        "file_name_hint": artifact.original_name
+        if is_meaningful_name(artifact.original_name)
+        else artifact.base_name or artifact.original_name,
         "artifact_id": toolkit_id if isinstance(toolkit_id, str) else None,
+        # Where the result came from (youtube, mp4, ...); decides the audio and
+        # subtitle buttons when the result keyboard is rebuilt.
+        "source_kind": meta.get("source_kind")
+        if isinstance(meta.get("source_kind"), str)
+        else None,
     }
 
 
@@ -387,6 +442,8 @@ class _ChainNode:
     reply_to: str | None
     media: ChainMedia | None = None
     transcript: str | None = None
+    # A stored failure notice: contributes no text, but the walk goes on.
+    failed: bool = False
 
 
 async def get_cached_transcript(
@@ -593,7 +650,12 @@ async def _resolve_chain_node(
         content = await _message_content_with_artifact(
             stored, user_id=user_id, workspace_id=workspace_id
         )
-        return _ChainNode(role, content, stored.reply_to_platform_message_id)
+        return _ChainNode(
+            role,
+            content,
+            stored.reply_to_platform_message_id,
+            failed=bool(meta.get(ERROR_KIND_META_KEY)),
+        )
     if is_group:
         # Out-of-scope or unknown: in a group, members may still see what was
         # posted to the chat (MessageLog), never another workspace's artifact.
@@ -650,7 +712,7 @@ async def resolve_reply_chain(
         if content and content not in seen_contents:
             seen_contents.add(content)
             result.messages.append({"role": node.role, "content": content})
-        elif not content and not (node.media or node.transcript):
+        elif not (content or node.media or node.transcript or node.failed):
             break
         reply_id = str(node.reply_to) if node.reply_to else None
 
@@ -726,16 +788,12 @@ async def chat_completion(
         )
     if not messages:
         messages = [{"role": "user", "content": user_text}]
-    model = None
-    sender_id = str(event.sender.id) if event.sender else None
-    if sender_id:
-        from apps.bots.common.settings import get_user_model
+    from apps.bots.common.settings import DEFAULT_MODEL
 
-        model = await get_user_model(sender_id)
     try:
         return await CompletionClient.complete(
             messages,
-            model=model,
+            model=DEFAULT_MODEL,
             user_id=usso_uid,
             workspace_id=workspace_id,
             audit_source="reply_chat",
@@ -744,15 +802,19 @@ async def chat_completion(
         raise
     except OpenRouterCreditsExhaustedError:
         raise
+    except AIRateLimitedError as exc:
+        return busy_reply(exc, locale=locale, source="reply_chat")
     except ContextLimitExceededError:
         from utils.i18n import text as t
 
-        return t("messages.context_limit_exceeded", locale=locale)
+        return failure_reply(
+            t("messages.context_limit_exceeded", locale=locale), "context_limit"
+        )
     except Exception:
         logger.exception("Completion error")
         from utils.i18n import text as t
 
-        return t("messages.ai_error", locale=locale)
+        return failure_reply(t("messages.ai_error", locale=locale), "ai_error")
 
 
 async def extracted_content_completion(
@@ -766,16 +828,13 @@ async def extracted_content_completion(
     locale: str = "fa",
 ) -> str:
     """Answer a prompt after the referenced attachment has been extracted."""
-    model = None
-    if sender_id:
-        from apps.bots.common.settings import get_user_model
+    from apps.bots.common.settings import DEFAULT_MODEL
 
-        model = await get_user_model(str(sender_id))
     message = f"[محتوای استخراج‌شده]\n{content}\n\n[درخواست کاربر]\n{prompt}"
     try:
         return await CompletionClient.complete(
             [{"role": "user", "content": message}],
-            model=model,
+            model=DEFAULT_MODEL,
             user_id=user_id,
             workspace_id=workspace_id,
             audit_source=audit_source,
@@ -784,15 +843,19 @@ async def extracted_content_completion(
         raise
     except OpenRouterCreditsExhaustedError:
         raise
+    except AIRateLimitedError as exc:
+        return busy_reply(exc, locale=locale, source=audit_source)
     except ContextLimitExceededError:
         from utils.i18n import text as t
 
-        return t("messages.context_limit_exceeded", locale=locale)
+        return failure_reply(
+            t("messages.context_limit_exceeded", locale=locale), "context_limit"
+        )
     except Exception:
         logger.exception("Extracted-content completion error")
         from utils.i18n import text as t
 
-        return t("messages.ai_error", locale=locale)
+        return failure_reply(t("messages.ai_error", locale=locale), "ai_error")
 
 
 async def notify_admin_openrouter_credits_exhausted(
@@ -842,5 +905,10 @@ async def message_for_credit_failure(
 
     if isinstance(exc, OpenRouterCreditsExhaustedError):
         await notify_admin_openrouter_credits_exhausted(renderer, chat_id)
-        return t("messages.openrouter_unavailable", locale=locale)
-    return t("messages.insufficient_credits", locale=locale)
+        return failure_reply(
+            t("messages.openrouter_unavailable", locale=locale),
+            "openrouter_unavailable",
+        )
+    return failure_reply(
+        t("messages.insufficient_credits", locale=locale), "insufficient_credits"
+    )

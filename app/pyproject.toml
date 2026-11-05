@@ -1,6 +1,6 @@
 [project]
 name = "mirza-bot"
-version = "0.2.47"
+version = "0.2.61"
 description = "Mirza Bot — multi-messenger AI bot gateway (Telegram/Bale) with OCR, transcription, chat, webpage extraction, and credit-based billing"
 readme = "README.md"
 requires-python = ">=3.13"
@@ -17,7 +17,9 @@ dependencies = [
     "python-pptx>=1.0.2",
     "openpyxl>=3.1.5",
     "usso>=0.31.12",
-    "kurigram>=2.2.24",
+    # Pinned: the inbox relies on Kurigram internals (recover_gaps, storage);
+    # the Dockerfile installs from this file (uv.lock is not used there).
+    "kurigram==2.2.26",
     "tgcrypto>=1.2.5",
 ]
 
@@ -86,6 +88,7 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = [
+    "ambiguous-unicode-character-string",  # Persian letters and digits are test data.
     "undocumented-public-module",  # Test modules are named by behavior, not public API docs.
     "undocumented-public-class",
     "undocumented-public-method",

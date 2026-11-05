@@ -12,10 +12,16 @@ from collections.abc import Callable
 import httpx
 from telebot.asyncio_helper import ApiTelegramException
 
-from apps.bots.bale.bot import BaleBot
+from apps.bots.bale.bot import BaleBot, BaleMarkup
 from apps.bots.bale.markup import to_inline_markup, to_reply_markup
 from apps.bots.common.events import CallbackEvent, MessageEvent
 from apps.bots.common.keyboards import InlineKeyboard, ReplyKeyboard
+from apps.bots.common.text_limits import (
+    CAPTION_LIMIT,
+    TEXT_LIMIT,
+    split_for_limit,
+    utf16_len,
+)
 from utils.markdown_html import markdown_to_telegram_html
 
 logger = logging.getLogger(__name__)
@@ -126,12 +132,11 @@ class BaleEventRenderer:
         reply_keyboard: ReplyKeyboard | None = None,
     ) -> object | None:
         """Send a plain text message."""
-        reply_markup = to_reply_markup(reply_keyboard)
-        return await self.bot.send_message(
+        return await self._send_rendered(
             chat_id,
             _bale_safe_html(text_value),
-            reply_to_message_id=reply_to,
-            reply_markup=reply_markup,
+            reply_to=reply_to,
+            reply_markup=to_reply_markup(reply_keyboard),
         )
 
     async def send_inline_text(
@@ -142,13 +147,51 @@ class BaleEventRenderer:
         reply_to: int | str | None = None,
     ) -> object | None:
         """Send text with an inline keyboard."""
-        reply_markup = to_inline_markup(inline_keyboard)
-        return await self.bot.send_message(
+        return await self._send_rendered(
             chat_id,
             _bale_safe_html(text_value),
-            reply_to_message_id=reply_to,
-            reply_markup=reply_markup,
+            reply_to=reply_to,
+            reply_markup=to_inline_markup(inline_keyboard),
         )
+
+    async def _send_rendered(
+        self,
+        chat_id: int | str,
+        rendered: str,
+        *,
+        reply_to: int | str | None,
+        reply_markup: BaleMarkup | None,
+    ) -> object | None:
+        """
+        Send Bale-ready text, splitting it below the platform limit.
+
+        The limit is checked on the rendered text, in UTF-16 units. The
+        keyboard goes on the last part only, so it is not repeated.
+        """
+        if utf16_len(rendered) <= TEXT_LIMIT:
+            return await self.bot.send_message(
+                chat_id,
+                rendered,
+                reply_to_message_id=reply_to,
+                reply_markup=reply_markup,
+            )
+        chunks = split_for_limit(rendered, TEXT_LIMIT)
+        logger.warning(
+            "bale.message_split chat_id=%s length=%s limit=%s chunks=%s",
+            chat_id,
+            utf16_len(rendered),
+            TEXT_LIMIT,
+            len(chunks),
+        )
+        sent: object | None = None
+        for index, chunk in enumerate(chunks):
+            sent = await self.bot.send_message(
+                chat_id,
+                chunk,
+                reply_to_message_id=reply_to,
+                reply_markup=reply_markup if index == len(chunks) - 1 else None,
+            )
+        return sent
 
     async def edit_message(
         self,
@@ -178,25 +221,36 @@ class BaleEventRenderer:
                     message_id,
                 )
             return
+        safe_text = _bale_safe_html(text)
+        markup = to_inline_markup(inline_keyboard)
+        if utf16_len(safe_text) > TEXT_LIMIT:
+            # One message cannot hold it: send it in parts instead of letting
+            # the edit cut the text at 4096 characters.
+            logger.warning(
+                "bale.edit_over_limit chat=%s msg=%s length=%s limit=%s; "
+                "sending new messages",
+                chat_id,
+                message_id,
+                utf16_len(safe_text),
+                TEXT_LIMIT,
+            )
+            await self._send_rendered(
+                chat_id, safe_text, reply_to=None, reply_markup=markup
+            )
+            return
         try:
-            safe_text = _bale_safe_html(text)
             await self.bot.edit_message_text(
                 safe_text,
                 chat_id,
                 message_id,
-                reply_markup=to_inline_markup(inline_keyboard),
+                reply_markup=markup,
             )
         except Exception:
             logger.warning(
                 "edit_message failed, sending new message for chat=%s", chat_id
             )
-            from apps.bots.bale.markup import to_inline_markup as to_markup
-
-            markup = to_markup(inline_keyboard)
-            await self.bot.send_message(
-                chat_id,
-                text[:4096],
-                reply_markup=markup,
+            await self._send_rendered(
+                chat_id, safe_text, reply_to=None, reply_markup=markup
             )
 
     async def answer_callback(
@@ -340,7 +394,44 @@ class BaleEventRenderer:
         reply_to: int | str | None = None,
         inline_keyboard: InlineKeyboard | None = None,
     ) -> object | None:
-        """Send a document file to the chat."""
+        """
+        Send a document file to the chat.
+
+        A caption over Bale's 1024 limit is not cut: the file goes out without
+        it and the caption follows as a reply to the file.
+        """
+        caption_text = caption or ""
+        if utf16_len(caption_text) <= CAPTION_LIMIT:
+            return await self._send_document(
+                chat_id, file_data, file_name, caption_text, reply_to, inline_keyboard
+            )
+        logger.warning(
+            "bale.caption_split chat_id=%s file=%s length=%s limit=%s",
+            chat_id,
+            file_name,
+            utf16_len(caption_text),
+            CAPTION_LIMIT,
+        )
+        sent = await self._send_document(
+            chat_id, file_data, file_name, "", reply_to, inline_keyboard
+        )
+        await self._send_rendered(
+            chat_id,
+            _bale_safe_html(caption_text),
+            reply_to=getattr(sent, "message_id", None) or reply_to,
+            reply_markup=None,
+        )
+        return sent
+
+    async def _send_document(
+        self,
+        chat_id: int | str,
+        file_data: bytes,
+        file_name: str,
+        caption: str,
+        reply_to: int | str | None,
+        inline_keyboard: InlineKeyboard | None,
+    ) -> object | None:
         from io import BytesIO
 
         from apps.bots.bale.markup import to_inline_markup
@@ -352,8 +443,11 @@ class BaleEventRenderer:
             # request goes to api.telegram.org and returns 401 Unauthorized.
             from telebot import asyncio_helper, types
 
-            from apps.bots.bale.bot import BaleToken
+            from apps.bots.bale.bot import BaleToken, mark_visible_send
 
+            # The only raw Bale API send (bypasses BaleBot): mark it too, or a
+            # re-run after a cut would send the document twice.
+            await mark_visible_send()
             params: dict[str, object] = {
                 "chat_id": chat_id,
                 "caption": caption or "",

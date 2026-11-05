@@ -4,9 +4,11 @@ Platform-agnostic bot orchestration.
 Adapters normalize updates into events and call this module.
 Implementation lives in ``handlers/``; this module re-exports public entrypoints.
 
-Every entrypoint runs under a trace ID: the one already bound (Bale webhook
-request) or a new UUID7 minted here for Telegram and Bale polling. It is
-stored in task ``meta_data`` so queued work, polling and final delivery keep it.
+Every entrypoint runs as one unit of work (``utils.work_scope``): its own
+trace ID and Sentry scope. The platform adapters open it (Telegram gateway,
+Bale poller, Bale webhook); called on its own, an entrypoint keeps an active
+request ID or mints a UUID7. The ID is stored in task ``meta_data`` so queued
+work, polling and final delivery keep it.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ from apps.bots.common.handlers import (
 from apps.bots.common.handlers import (
     handle_message_event as _handle_message_event,
 )
-from utils.tracing import trace_scope
+from utils.work_scope import ensure_work_scope
 
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
@@ -36,7 +38,7 @@ _R = TypeVar("_R")
 def _traced(func: Callable[_P, Awaitable[_R]]) -> Callable[_P, Awaitable[_R]]:
     @functools.wraps(func)
     async def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
-        with trace_scope(), ingress_scope():
+        with ensure_work_scope(f"bot.{func.__name__}"), ingress_scope():
             return await func(*args, **kwargs)
 
     return wrapper

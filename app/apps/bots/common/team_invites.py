@@ -6,7 +6,7 @@ import logging
 import secrets
 from datetime import UTC, datetime, timedelta
 
-from apps.accounts.clients import usso_accounts_client
+from apps.accounts.clients import UssoAccountsClient, usso_accounts_client
 from apps.bots.common import models
 from server.db import get_redis, redis_text
 
@@ -61,12 +61,45 @@ def parse_start_payload(text_value: str) -> str | None:
 
 
 async def create_team_workspace(*, name: str, owner_usso_uid: str) -> dict:
-    """Create a shared workspace (admin-scoped, no KYC) and add the creator as CEO."""
+    """
+    Create a shared workspace (admin-scoped, no KYC) owned by the creator.
+
+    USSO attaches the owner as CEO inside the create call, so a team never
+    exists without its owner. Only a USSO without owner support (it ignores
+    ``owner_id``) needs the old second call; that path deletes the workspace
+    if the owner cannot be added, so retries never pile up empty teams.
+    """
     async with usso_accounts_client() as client:
-        workspace = await client.create_team_workspace(name)
+        workspace = await client.create_team_workspace(name, owner_id=owner_usso_uid)
         workspace_id = workspace["uid"]
-        await client.add_workspace_member(workspace_id, owner_usso_uid, role="CEO")
+        if workspace.get("owner_id") == owner_usso_uid:
+            return workspace
+        logger.warning(
+            "USSO did not attach owner on create; adding separately "
+            "workspace_id=%s owner=%s",
+            workspace_id,
+            owner_usso_uid,
+        )
+        try:
+            await client.add_workspace_member(
+                workspace_id, owner_usso_uid, role="CEO"
+            )
+        except Exception:
+            await _delete_unowned_workspace(client, workspace_id)
+            raise
     return workspace
+
+
+async def _delete_unowned_workspace(
+    client: UssoAccountsClient, workspace_id: str
+) -> None:
+    """Best-effort undo of a team workspace whose owner could not be added."""
+    try:
+        await client.delete_workspace(workspace_id)
+    except Exception:
+        logger.exception("Could not delete unowned team workspace %s", workspace_id)
+    else:
+        logger.warning("Deleted team workspace %s: owner was not added", workspace_id)
 
 
 async def create_invite(

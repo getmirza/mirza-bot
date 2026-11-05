@@ -233,7 +233,7 @@ async def test_empty_list_shows_hint() -> None:
 
 @pytest.mark.asyncio
 async def test_open_delivers_text_and_shows_actions() -> None:
-    note = (await _save(content="# عنوان\nمتن کامل")).note
+    note = (await _save(content="# جلسه فروش\nمتن کامل")).note
     renderer = FakeRenderer()
     deliver = AsyncMock()
     with (
@@ -244,8 +244,8 @@ async def test_open_delivers_text_and_shows_actions() -> None:
             f"note:open:{note.uid}", _event(f"note:open:{note.uid}"), _ctx(renderer), "fa"
         )
     kwargs = deliver.await_args.kwargs
-    assert kwargs["result"] == "# عنوان\nمتن کامل" and kwargs["include_actions"] is False
-    assert renderer.sent[-1][1] == text("messages.note_view_header", locale="fa", title="عنوان")
+    assert kwargs["result"] == "# جلسه فروش\nمتن کامل" and kwargs["include_actions"] is False
+    assert renderer.sent[-1][1] == text("messages.note_view_header", locale="fa", title="جلسه فروش")
 
 
 @pytest.mark.asyncio

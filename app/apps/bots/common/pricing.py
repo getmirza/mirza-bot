@@ -7,6 +7,7 @@ Rates mirror the public /pricing page and ``messages.pricing`` copy.
 from __future__ import annotations
 
 import math
+import re
 
 from apps.bots.common.events import FileRef
 from utils.i18n import text
@@ -60,15 +61,50 @@ def _known_audio_seconds(file_ref: FileRef | None) -> float | None:
     return float(seconds) if seconds > 0 else None
 
 
-def with_estimate(status_text: str, estimate_line: object) -> str:
-    """Keep the upfront duration/cost line under a status text that changes.
+# Measured 2026-10-29 on a 117-page Persian PDF (document_intelligence OCR):
+# about 9 s a page with 4 pages at a time, plus a fixed start.
+OCR_SECONDS_PER_PAGE = 9
+OCR_START_SECONDS = 30
+_PDF_PAGE_RE = re.compile(rb"/Type\s*/Page(?![a-zA-Z])")
 
-    The first message shows that line; every later status edit (download done,
-    "still processing", page progress) must keep it instead of replacing it.
+
+def pdf_page_count(data: bytes) -> int | None:
+    """Count pages of a PDF without a PDF library; None if it is not a PDF."""
+    if not data.startswith(b"%PDF"):
+        return None
+    count = len(_PDF_PAGE_RE.findall(data))
+    return count or None
+
+
+def document_estimate_line(data: bytes, locale: str) -> str | None:
+    """"📄 117 pages | ⏳ about 18 minutes" for a PDF, None otherwise."""
+    pages = pdf_page_count(data)
+    if not pages:
+        return None
+    seconds = OCR_START_SECONDS + pages * OCR_SECONDS_PER_PAGE
+    return text(
+        "messages.document_estimate",
+        locale=locale,
+        pages=_localize_digits(str(pages), locale),
+        duration=format_duration(seconds, locale),
+    )
+
+
+def with_estimate(
+    status_text: str, estimate_line: object, eta_line: object = None
+) -> str:
     """
-    if isinstance(estimate_line, str) and estimate_line.strip():
-        return f"{status_text}\n{estimate_line}"
-    return status_text
+    Keep original duration/cost and approximate ETA under changing status.
+
+    The first message shows these lines; every later status edit keeps them
+    instead of replacing them or recalculating the original approximate ETA.
+    """
+    details = [
+        line
+        for line in (estimate_line, eta_line)
+        if isinstance(line, str) and line.strip()
+    ]
+    return "\n".join([status_text, *details]) if details else status_text
 
 
 def processing_estimate_line(file_ref: FileRef | None, locale: str) -> str | None:

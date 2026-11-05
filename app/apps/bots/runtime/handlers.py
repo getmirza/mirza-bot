@@ -8,6 +8,7 @@ import os
 import time
 import tomllib
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import ClassVar, cast
@@ -31,6 +32,7 @@ from apps.bots.telegram.gateway import (
     KurigramGateway,
 )
 from server.config import Settings
+from utils import background
 from utils.i18n import text
 
 logger = logging.getLogger(__name__)
@@ -65,9 +67,12 @@ class BotHandler(metaclass=singleton.Singleton):
     is_setup = False
     _runtime_tasks: ClassVar[list[asyncio.Task]] = []
     _blog_task_started: ClassVar[bool] = False
+    _stopping: ClassVar[bool] = False
+    _gateways: ClassVar[dict[str, KurigramGateway]] = {}
 
     async def setup(self) -> None:
         """Initialize Telegram (Kurigram) and Bale (telebot) adapters."""
+        BotHandler._stopping = False
         if self.is_setup:
             return
 
@@ -175,6 +180,8 @@ class BotHandler(metaclass=singleton.Singleton):
     _MAX_QUICK_RETRIES: ClassVar[int] = 5
     _QUICK_RETRY_WINDOW_SECONDS: ClassVar[float] = 300.0
     _RETRY_BACKOFF_SECONDS: ClassVar[float] = 10.0
+    _SESSION_LOCK_RETRIES: ClassVar[int] = 3
+    _SESSION_LOCK_BACKOFF_SECONDS: ClassVar[float] = 5.0
 
     async def _supervise_telegram_gateway(self, bot_name: str, token: str) -> None:
         """
@@ -192,14 +199,48 @@ class BotHandler(metaclass=singleton.Singleton):
         something a simple reconnect won't fix (e.g. a corrupted session).
         """
         failure_times: list[float] = []
-        while True:
+        session_lock_failures = 0
+        while not BotHandler._stopping:
             gateway = self._build_telegram_gateway(bot_name, token)
+            BotHandler._gateways[bot_name] = gateway
             try:
                 await gateway.start()
+                session_lock_failures = 0
+                if BotHandler._stopping:
+                    logging.info("Kurigram gateway for %s stopped", bot_name)
+                    return
                 logging.error(
                     "Kurigram gateway for %s ended without an exception", bot_name
                 )
-            except Exception:
+            except Exception as exc:
+                error_text = str(exc).lower()
+                is_session_lock = (
+                    type(exc).__name__ == "OperationalError"
+                    and "database is locked" in error_text
+                )
+                if is_session_lock:
+                    session_lock_failures += 1
+                    logging.warning(
+                        "Telegram session database is locked for %s "
+                        "(attempt %d/%d); retrying the same session after %ds",
+                        bot_name,
+                        session_lock_failures,
+                        self._SESSION_LOCK_RETRIES,
+                        self._SESSION_LOCK_BACKOFF_SECONDS,
+                    )
+                    if session_lock_failures <= self._SESSION_LOCK_RETRIES:
+                        with suppress(Exception):
+                            await gateway.stop()
+                        await asyncio.sleep(self._SESSION_LOCK_BACKOFF_SECONDS)
+                        continue
+                    logging.exception(
+                        "Telegram session remained locked for %s after %d retries",
+                        bot_name,
+                        self._SESSION_LOCK_RETRIES,
+                    )
+                    session_lock_failures = 0
+                else:
+                    session_lock_failures = 0
                 logging.exception("Kurigram gateway for %s crashed", bot_name)
 
             now = time.monotonic()
@@ -260,7 +301,64 @@ class BotHandler(metaclass=singleton.Singleton):
         except Exception:
             logging.exception("Runtime task failed: %s", task.get_name())
         else:
+            if BotHandler._stopping:
+                logging.info("Runtime task stopped: %s", task.get_name())
+                return
             logging.error("Runtime task ended unexpectedly: %s", task.get_name())
+
+    async def shutdown(self, budget: float) -> None:
+        """
+        Stop the bot runtime within ``budget`` seconds (lifespan shutdown).
+
+        Intake stops first (Telegram clients, Bale long-poll, blog loop), then
+        in-flight Bale updates get the rest of the budget to finish; whatever
+        is still running is cancelled and logged by name. A cut Bale update or
+        Telegram message is queued again in the durable inbox
+        (``apps.bots.runtime.inbox``) and resumed after the restart, unless
+        the user already got a reply from it (then it is reported, never
+        replayed); a cut Telegram callback is not replayed. Messenger clients
+        are closed later by ``close_clients``, after the job loops stopped.
+        """
+        from apps.bots.bale import routes as bale_routes
+        from apps.bots.runtime import poller
+
+        logging.info("Shutdown: stopping bot runtime (budget %.1fs)", budget)
+        BotHandler._stopping = True
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max(budget, 0.0)
+        gateways = list(BotHandler._gateways.values())
+        if gateways:
+            # Client.stop() waits for the handlers pyrogram is running.
+            stops = asyncio.gather(
+                *(gateway.stop() for gateway in gateways), return_exceptions=True
+            )
+            try:
+                await asyncio.wait_for(stops, max(deadline - loop.time(), 0.0))
+            except TimeoutError:
+                logging.warning(
+                    "Shutdown: Kurigram gateways did not stop within %.1fs", budget
+                )
+        await background.cancel_tasks(
+            self._runtime_tasks,
+            within=max(deadline - loop.time(), 0.0),
+            label="bot runtime tasks",
+        )
+        await background.drain_tasks(
+            poller._background_tasks
+            | bale_routes._background_tasks
+            | _resume_tasks_of(gateways),
+            within=max(deadline - loop.time(), 0.0),
+            label="in-flight Bale updates and resumed Telegram messages",
+        )
+
+    async def close_clients(self) -> None:
+        """Close messenger HTTP sessions (telebot keeps one aiohttp session)."""
+        from apps.bots.bale.bot import close_http_sessions
+
+        try:
+            await close_http_sessions()
+        except Exception:
+            logging.exception("Shutdown: failed to close Bale HTTP sessions")
 
     async def _notify_admin_started(
         self,
@@ -312,3 +410,13 @@ class BotHandler(metaclass=singleton.Singleton):
         task = start_bale_polling(Settings.polling_interval_seconds)
         task.add_done_callback(self._log_runtime_task_result)
         self._runtime_tasks.append(task)
+
+
+def _resume_tasks_of(gateways: list[KurigramGateway]) -> set[asyncio.Task]:
+    """Telegram messages being resumed from the inbox (drained like Bale's)."""
+    tasks: set[asyncio.Task] = set()
+    for gateway in gateways:
+        resumed = getattr(gateway, "resume_tasks", None)
+        if isinstance(resumed, set):
+            tasks |= resumed
+    return tasks

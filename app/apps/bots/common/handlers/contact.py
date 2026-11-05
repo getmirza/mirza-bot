@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 
+from apps.ai import request_events
 from apps.bots.common import referrals, team_invites
 from apps.bots.common.auth_gate import resolve_verified_user
 from apps.bots.common.events import MessageEvent
@@ -66,8 +67,12 @@ async def handle_contact_event(
             phone_number,
             referrer_code=referral_code,
         )
-    except Exception:
+    except Exception as exc:
         logger.exception("Failed to complete onboarding for %s", event.chat_id)
+        request_events.emit(
+            "signup", status="fail", detail=type(exc).__name__,
+            refs=[f"chat:{event.platform}:{event.chat_id}"],
+        )  # fmt: skip
         await ctx.renderer.send_text(
             event.chat_id,
             text("messages.onboarding_error", locale=locale),
@@ -75,6 +80,15 @@ async def handle_contact_event(
         )
         return
 
+    request_events.emit(
+        "signup",
+        status="ok",
+        detail="new account" if is_new else "existing account",
+        refs=[
+            f"chat:{event.platform}:{event.chat_id}",
+            *([f"user:{bot_user.usso_user_id}"] if bot_user.usso_user_id else []),
+        ],
+    )
     if is_new:
         try:
             from apps.bots.common.admin_notify import notify_admin_new_signup

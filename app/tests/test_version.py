@@ -27,3 +27,12 @@ def test_source_checkout_version_matches_pyproject() -> None:
 
 def test_version_command_is_routable() -> None:
     assert resolve_menu_action("/version") == "version"
+
+
+def test_version_has_three_parts() -> None:
+    """Releases are MAJOR.MINOR.PATCH; each release bumps PATCH (0.2.56 -> 0.2.57)."""
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    version = str(tomllib.loads(pyproject.read_text())["project"]["version"])
+    parts = version.split(".")
+    assert len(parts) == 3, f"version {version!r} must have three parts, e.g. 0.2.56"
+    assert all(p.isdigit() for p in parts), f"version {version!r} must be numeric"

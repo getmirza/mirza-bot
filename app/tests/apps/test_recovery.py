@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
 from unittest.mock import AsyncMock, patch
 
@@ -91,7 +91,7 @@ async def test_delay_apology_is_sent_once_per_request() -> None:
     renderer.send_text.assert_awaited_once()
     args, kwargs = renderer.send_text.await_args
     assert args[0] == 71390093
-    assert args[1].startswith("پوزش")
+    assert args[1].startswith("هنوز دارم")
     assert kwargs["reply_to"] == 6233
 
 
@@ -141,7 +141,7 @@ async def test_auto_retry_success_and_unexpected_error() -> None:
     ):
         text_value = await recovery.recover_failed_task("t1", dict(_META))
     assert text_value is not None
-    assert text_value.startswith("پوزش")
+    assert text_value.startswith("هنوز نتونستم")
 
 
 async def test_auto_retry_reports_replay_error_as_not_retried() -> None:
@@ -154,7 +154,7 @@ async def test_auto_retry_reports_replay_error_as_not_retried() -> None:
 
 
 @contextmanager
-def _error_env(*, retried: bool) -> Iterator[tuple[AsyncMock, AsyncMock]]:
+def _error_env(*, retried: bool) -> Generator[tuple[AsyncMock, AsyncMock]]:
     renderer = AsyncMock()
     with ExitStack() as stack:
         stack.enter_context(
@@ -169,7 +169,7 @@ def _error_env(*, retried: bool) -> Iterator[tuple[AsyncMock, AsyncMock]]:
         stack.enter_context(patch("apps.ai.insights.emit_job_event", AsyncMock()))
         stack.enter_context(patch("apps.ai.pending_tasks.remove", AsyncMock()))
         stack.enter_context(
-            patch.object(recovery, "auto_retry", AsyncMock(return_value=retried))
+            patch("apps.ai.recovery.auto_retry", AsyncMock(return_value=retried))
         )
         admin = stack.enter_context(
             patch("apps.ai.routes._notify_admin_task_error", AsyncMock())
@@ -191,7 +191,7 @@ async def test_failed_retry_apologises_and_alerts_admin() -> None:
     with _error_env(retried=False) as (renderer, admin):
         await _notify_task_error(payload)
 
-    assert renderer.edit_message.await_args.args[2].startswith("پوزش")
+    assert renderer.edit_message.await_args.args[2].startswith("هنوز نتونستم")
     admin.assert_awaited_once()
 
 

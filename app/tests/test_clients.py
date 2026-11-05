@@ -234,19 +234,19 @@ class TestUssoClient:
         assert await client.get_my_referral_code("user-1") is None
 
     @pytest.mark.asyncio
-    async def test_create_team_workspace_posts_name(self) -> None:
+    async def test_create_team_workspace_sends_owner(self) -> None:
         official = AsyncMock()
         resp = MagicMock()
         resp.json.return_value = {"uid": "ws-1", "name": "Team X"}
         official.post = AsyncMock(return_value=resp)
         client = UssoAccountsClient(official)
 
-        result = await client.create_team_workspace("Team X")
+        result = await client.create_team_workspace("Team X", owner_id="usso-1")
 
         assert result == {"uid": "ws-1", "name": "Team X"}
         official.post.assert_awaited_once_with(
             "/api/sso/v1/workspaces",
-            json={"name": "Team X", "join_as_creator": False},
+            json={"name": "Team X", "owner_id": "usso-1"},
         )
         resp.raise_for_status.assert_called_once()
 
@@ -309,6 +309,18 @@ class TestUssoClient:
             "/api/sso/v1/workspaces/ws-1/members",
             json={"user_id": "user-1", "role": "member"},
         )
+
+    @pytest.mark.asyncio
+    async def test_delete_workspace_calls_usso(self) -> None:
+        official = AsyncMock()
+        resp = MagicMock()
+        official.delete = AsyncMock(return_value=resp)
+        client = UssoAccountsClient(official)
+
+        await client.delete_workspace("ws-1")
+
+        official.delete.assert_awaited_once_with("/api/sso/v1/workspaces/ws-1")
+        resp.raise_for_status.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_remove_workspace_member_deletes(self) -> None:

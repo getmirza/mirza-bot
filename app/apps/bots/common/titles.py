@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 
 from apps.ai.clients import CompletionClient
+from apps.bots.common.meaningful_name import is_meaningful_name
 from server.config import Settings
 
 logger = logging.getLogger(__name__)
@@ -13,6 +15,8 @@ logger = logging.getLogger(__name__)
 _TITLE_INPUT_CHARS = 3000
 _MAX_TITLE_WORDS = 8
 _MAX_TITLE_CHARS = 80
+# The title model must never hold a result back: past this, use the content.
+_TITLE_TIMEOUT_SECONDS = 8.0
 _H1_RE = re.compile(r"^#\s+(.+?)\s*#*\s*$")
 _QUOTES = "\"'«»“”‘’`"
 
@@ -80,3 +84,36 @@ async def suggest_result_title(
         logger.exception("Result title generation failed")
         return None
     return _clean_title(response or "")
+
+
+async def result_title(
+    content: str,
+    *,
+    hint: str | None = None,
+    fallback: str = "document",
+    user_id: str | None = None,
+    workspace_id: str | None = None,
+) -> str:
+    """
+    Return the visible title of a result file; never a raw number.
+
+    1. ``hint`` when it is a real name (the user's file name, a YouTube or
+       page title).
+    2. A short topical title from the light model.
+    3. The first meaningful line of the content, then ``fallback``.
+    """
+    if is_meaningful_name(hint):
+        return str(hint)
+    try:
+        title = await asyncio.wait_for(
+            suggest_result_title(content, user_id=user_id, workspace_id=workspace_id),
+            timeout=_TITLE_TIMEOUT_SECONDS,
+        )
+    except TimeoutError:
+        logger.warning("Result title timed out; naming the file from its content")
+        title = None
+    if title and is_meaningful_name(title):
+        return title
+    from apps.bots.common.delivery import resolve_result_base_name
+
+    return resolve_result_base_name(hint=None, content=content, fallback=fallback)

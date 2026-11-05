@@ -30,6 +30,13 @@ def setup_debugpy() -> None:
 
 @pytest.fixture(scope="session")
 def mongo_client() -> Generator[object]:
+    # TEST_MONGO_URI runs the tests against a real (throwaway!) MongoDB, e.g.
+    # to check the durable inbox beyond what mongomock emulates.
+    if uri := os.getenv("TEST_MONGO_URI"):
+        from pymongo import AsyncMongoClient
+
+        yield AsyncMongoClient(uri)
+        return
     from mongomock_motor import AsyncMongoMockClient
 
     mongo_client: AsyncMongoMockClient = AsyncMongoMockClient()
@@ -38,6 +45,8 @@ def mongo_client() -> Generator[object]:
 
 # Async setup function to initialize the database with Beanie
 async def init_db(mongo_client: object) -> None:
+    if os.getenv("TEST_MONGO_URI"):
+        await mongo_client.drop_database("test_db")  # type: ignore[attr-defined]
     database = mongo_client.get_database("test_db")
 
     # Patch mongomock Database.list_collection_names to accept extra kwargs
@@ -69,6 +78,60 @@ async def db(mongo_client: object) -> AsyncGenerator[None]:
     logging.info("Cleaning up database")
 
 
+@pytest.fixture(autouse=True)
+def no_title_model() -> Generator[None]:
+    """
+    Never call the real title model; files are named from their content.
+
+    Tests that check titling patch ``suggest_result_title`` themselves.
+    """
+    from unittest.mock import AsyncMock, patch
+
+    with patch(
+        "apps.bots.common.titles.suggest_result_title", AsyncMock(return_value=None)
+    ):
+        yield
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def isolated_delivery_state(db: None) -> AsyncGenerator[None]:
+    """Keep durable delivery/action/support records isolated between scenarios."""
+    from apps.bots.common.models import (
+        ActionRequest,
+        BaleInboxUpdate,
+        FeedbackCase,
+        SupportCounter,
+        SupportMessage,
+        SupportPending,
+        TaskDelivery,
+        TelegramInboxUpdate,
+    )
+
+    for model in (
+        ActionRequest,
+        BaleInboxUpdate,
+        FeedbackCase,
+        SupportCounter,
+        SupportMessage,
+        SupportPending,
+        TaskDelivery,
+        TelegramInboxUpdate,
+    ):
+        await model.delete_all()
+    yield
+    for model in (
+        ActionRequest,
+        BaleInboxUpdate,
+        FeedbackCase,
+        SupportCounter,
+        SupportMessage,
+        SupportPending,
+        TaskDelivery,
+        TelegramInboxUpdate,
+    ):
+        await model.delete_all()
+
+
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     for item in items:
         for fixture_name in ("setup_debugpy", "db"):
@@ -96,3 +159,38 @@ async def authenticated_client(
         headers={"x-api-key": os.getenv("API_KEY") or ""},
     ) as ac:
         yield ac
+
+
+@pytest.fixture
+def sentry_events() -> Generator[list[dict]]:
+    """
+    Run with a real Sentry client and the bot's hooks; record events, no network.
+
+    Events are serialised payloads exactly as they would leave the process.
+    """
+    import sentry_sdk
+    from sentry_sdk.transport import Transport
+
+    from utils import sentry_filters
+
+    events: list[dict] = []
+
+    class _Capture(Transport):
+        def capture_envelope(self, envelope: object) -> None:
+            event = envelope.get_event()  # type: ignore[attr-defined]
+            if event is not None:
+                events.append(event)
+
+    sentry_sdk.init(
+        dsn="https://public@sentry.invalid/1",
+        transport=_Capture(),
+        release="test",
+        before_send=sentry_filters.before_send,
+        before_send_transaction=sentry_filters.before_send_transaction,
+        before_breadcrumb=sentry_filters.before_breadcrumb,
+    )
+    try:
+        yield events
+    finally:
+        sentry_sdk.get_global_scope().set_client(None)
+        sentry_sdk.get_isolation_scope().clear_breadcrumbs()

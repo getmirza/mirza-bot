@@ -18,10 +18,20 @@ async def clean_delivery(db):
 
 
 async def register(uid="task"):
-    await ledger.register(uid, "promptic", "owner", {
-        "user_id": "owner", "workspace_id": "workspace", "platform": "telegram",
-        "chat_id": 12, "reply_to_message_id": 5, "message_id": 6, "bot_name": "test",
-    })
+    await ledger.register(
+        uid,
+        "promptic",
+        "owner",
+        {
+            "user_id": "owner",
+            "workspace_id": "workspace",
+            "platform": "telegram",
+            "chat_id": 12,
+            "reply_to_message_id": 5,
+            "message_id": 6,
+            "bot_name": "test",
+        },
+    )
 
 
 async def test_definite_send_failure_can_retry_instead_of_waiting_one_hour():
@@ -115,7 +125,91 @@ async def test_completed_callback_failure_is_retried_through_the_shared_path():
 
     await register()
     payload = TaskWebhookPayload(uid="task", task_status="completed", result="answer")
-    with patch.object(routes, "_deliver_result_inner", AsyncMock(side_effect=httpx.ConnectError("offline"))):
+    with patch.object(
+        routes,
+        "_deliver_result_inner",
+        AsyncMock(side_effect=httpx.ConnectError("offline")),
+    ):
         await routes._deliver_result(payload, "promptic")
     assert (await ledger.get("task"))["delivery_state"] == "retry"
 
+
+async def test_delivery_retry_reuses_prepared_result_without_another_model_call():
+    from apps.ai import routes
+    from apps.ai.schemas import TaskWebhookPayload
+    from apps.bots.common.renderer_registry import register_renderer
+
+    await register()
+    register_renderer("test", AsyncMock())
+    payload = TaskWebhookPayload(uid="task", task_status="completed", result="source")
+    calls = 0
+
+    async def send(**kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise httpx.ConnectError("not connected")
+        await ledger.note_receipt(77)
+
+    with (
+        patch.object(
+            routes,
+            "_transform_completed_result",
+            AsyncMock(return_value=("prepared", "source")),
+        ) as transform,
+        patch.object(routes, "_deliver_completed_content", send),
+    ):
+        await routes._deliver_result(payload, "promptic")
+        await ledger.collection().update_one(
+            {"task_uid": "task"}, {"$set": {"retry_at": 0}}
+        )
+        await routes._deliver_result(payload, "promptic")
+    transform.assert_awaited_once()
+    assert (await ledger.get("task"))["delivery_state"] == "delivered"
+
+
+async def _deliver_blog_draft(published: bool):
+    from apps.ai import routes
+    from apps.ai.schemas import TaskWebhookPayload
+    from apps.bots.common.renderer_registry import register_renderer
+
+    await ledger.register(
+        "blog",
+        "promptic",
+        "blog-automation",
+        {
+            "user_id": "blog-automation",
+            "platform": "telegram",
+            "chat_id": 12,
+            "message_id": 6,
+            "bot_name": "test",
+            "action_name": "blog_article",
+            "blog_publish": True,
+            "blog_token": "tok",
+        },
+    )
+    renderer = AsyncMock()
+    register_renderer("test", renderer)
+    payload = TaskWebhookPayload(uid="blog", task_status="completed", result="{}")
+    # The real finish only edits the admin's approval message; it never sends,
+    # so no messenger receipt is recorded by the send path.
+    with patch(
+        "apps.bots.blog_automation.finish_async_publish",
+        AsyncMock(return_value=published),
+    ) as finish:
+        await routes._deliver_result(payload, "promptic")
+    finish.assert_awaited_once()
+    return await ledger.get("blog")
+
+
+async def test_published_blog_article_is_delivered_not_escalated():
+    row = await _deliver_blog_draft(published=True)
+    assert row["delivery_state"] == "delivered"
+    assert row["attempts"] == 1
+
+
+async def test_failed_blog_publish_escalates_once_with_a_clear_cause():
+    row = await _deliver_blog_draft(published=False)
+    assert row["delivery_state"] == "escalated"
+    assert row["failure_type"] == "BlogPublishFailedError"
+    assert await ledger.claim("blog") is None

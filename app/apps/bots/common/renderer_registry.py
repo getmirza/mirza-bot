@@ -112,6 +112,17 @@ def get_renderer_for_platform(platform: str | None) -> BotRenderer | None:
     return None
 
 
+def find_platform_renderer(platform: str) -> tuple[str, BotRenderer] | None:
+    """Return ``(bot_name, renderer)`` of a live bot on *platform*, no fallback."""
+    wanted = platform.lower()
+    for name, renderer in _renderers.items():
+        inner = getattr(renderer, "_renderer", renderer)
+        plat = getattr(renderer, "_platform", None) or getattr(inner, "platform", None)
+        if plat and str(plat).lower() == wanted:
+            return name, renderer
+    return None
+
+
 def find_renderer(bot_name: str) -> BotRenderer | None:
     """Return the renderer for a bot name, ignoring case (links are lowercase)."""
     exact = _renderers.get(bot_name)
