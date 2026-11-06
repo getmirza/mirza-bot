@@ -625,7 +625,7 @@ async def recover_once() -> None:
     UNRESOLVED_FAILURES.set(await feedback_cases.unresolved_failure_count())
     OPEN_CASES.set(
         await feedback_cases.collection().count_documents({
-            "status": {"$ne": "resolved"}
+            "status": {"$nin": list(feedback_cases.CLOSED)}
         })
     )
     OVERDUE.set(await collection().count_documents({"processing_state": "timeout"}))

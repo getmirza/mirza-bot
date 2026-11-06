@@ -541,3 +541,32 @@ async def test_oldest_unanswered_support_gauge_ignores_bot_opened_cases():
     await case("user_support", None, waiting_since=now - 60)
     await support.refresh_metrics(now=now)
     assert support.OLDEST_UNANSWERED.value() == 60
+
+
+async def test_one_request_is_counted_once_however_many_cases_it_opened():
+    """Retries and re-runs of one message are one waiting user, not six."""
+    for uid in ("a1", "a2", "a3"):
+        await register(uid)
+        await case("technical", uid, message_id="m-same")
+    assert await feedback_cases.unresolved_failure_count() == 1
+
+
+async def test_blocked_user_cases_become_unreachable_not_resolved():
+    await register("b1")
+    opened = await case("technical", "b1")
+    assert await feedback_cases.unresolved_failure_count() == 1
+    assert await feedback_cases.mark_unreachable("12") == 1
+    closed = await status(opened)
+    assert closed["status"] == "unreachable"  # never "resolved"
+    assert closed.get("resolved_reason") is None
+    assert await feedback_cases.unresolved_failure_count() == 0
+
+
+async def test_unreachable_does_not_touch_other_chats_or_support_cases():
+    await register("c1")
+    mine = await case("technical", "c1")
+    support = await case("user_support", None)
+    assert await feedback_cases.mark_unreachable("999") == 0
+    assert (await status(mine))["status"] == "escalated"
+    assert await feedback_cases.mark_unreachable("12") == 1
+    assert (await status(support))["status"] == "escalated"
