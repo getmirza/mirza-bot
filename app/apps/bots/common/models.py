@@ -40,7 +40,14 @@ class BotUser(UserOwnedEntity):
     returned_at: float | None = None
 
     class Settings(UserOwnedEntity.Settings):
-        """Indexes of bot users."""
+        """Collection and indexes of bot users."""
+
+        # Both must stay explicit. Subclassing the parent's Settings also
+        # inherits its ``__abstract__ = True``: the model is then left out at
+        # startup, reads the parent's collection, and every user looks new
+        # and is asked to log in again (0.2.65 outage).
+        __abstract__ = False
+        name = "BotUser"
 
         indexes: ClassVar[list[IndexModel]] = [
             *UserOwnedEntity.Settings.indexes,
