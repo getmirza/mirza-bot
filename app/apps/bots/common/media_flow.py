@@ -13,6 +13,7 @@ import httpx
 from apps.ai.clients import OCRClient, TranscribeClient, WebpageClient, YoutubeClient
 from apps.bots.common import models
 from apps.bots.common.events import MessageEvent, media_source_message_id
+from apps.bots.common.library_ref import library_client_ref
 from apps.bots.common.link_router import (
     LinkKind,
     classify_url,
@@ -171,7 +172,7 @@ def toolkit_task_meta(
 
     # Carried with the task so progress edits keep the first message's estimate.
     estimate_line = processing_estimate_line(event.file, locale)
-    return stamp_meta({
+    meta = stamp_meta({
         **({"estimate_line": estimate_line} if estimate_line else {}),
         **({"eta_line": eta_line} if eta_line else {}),
         "platform": event.platform,
@@ -203,6 +204,14 @@ def toolkit_task_meta(
         ),
         **_audio_duration_meta(event),
     })
+    # Best effort: the server library joins the file under this fixed id. A
+    # problem here is logged and the task goes on exactly as before.
+    try:
+        if ref := library_client_ref(event, bot_name):
+            meta["client_ref"] = ref
+    except Exception:
+        logger.warning("library client_ref unavailable", exc_info=True)
+    return meta
 
 
 def detailed_source_type(
