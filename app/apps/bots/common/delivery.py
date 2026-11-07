@@ -17,6 +17,7 @@ from utils.clients.media import MediaClient
 from utils.i18n import text
 from utils.markdown_html import markdown_to_telegram_html
 
+from apps.bots.common.unreachable import log_send_failure  # noqa: E402
 logger = logging.getLogger(__name__)
 
 TEXT_CHUNK_LIMIT = 4096
@@ -783,8 +784,8 @@ async def _deliver_as_file(
             inline_keyboard=keyboard,
             reply_to=message_id,
         )
-    except Exception:
-        logger.exception("Failed to send result document")
+    except Exception as exc:
+        log_send_failure(logger, "Failed to send result document", exc)
         return DeliveryOutcome()
 
     await _try_delete(renderer, chat_id, processing_message_id)
