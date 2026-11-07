@@ -27,6 +27,7 @@ LABELS = {
     "escalated": "ارجاع‌شده",
     "answered": "پاسخ داده‌شده",
     "resolved": "حل‌شده",
+    "unreachable": "کاربر در دسترس نیست",
 }
 
 
@@ -234,6 +235,8 @@ async def resolve_ready_once() -> None:
 # opens by writing to support ("user_support", "unclassified") are never
 # closed automatically.
 AUTO_KINDS = ("technical", "delivery_uncertain")
+# Statuses that need no more work from the owner.
+CLOSED = ("resolved", "unreachable")
 # A task in one of these states may still reach the user; its case waits for
 # the task's own outcome instead of closing on an unrelated newer result.
 _TASK_IN_RECOVERY = ("pending", "sending", "retry", "uncertain")
@@ -241,16 +244,48 @@ _TASK_IN_RECOVERY = ("pending", "sending", "retry", "uncertain")
 
 async def unresolved_failure_count() -> int:
     """
-    Bot-opened failure cases still waiting for a real result.
+    Distinct requests whose user still has no result.
 
     Unlike a "new escalation" rate, this stays above zero until the user got
     the result (or an admin closed the case), so a failure that was never
-    fixed cannot disappear from monitoring on its own.
+    fixed cannot disappear from monitoring on its own. One request is counted
+    once however many retries and re-runs opened cases for it, and a user who
+    blocked the bot (``unreachable``) is no longer counted: nothing can be
+    delivered, and the case keeps that honest status instead of "resolved".
     """
-    return await collection().count_documents({
-        "kind": {"$in": list(AUTO_KINDS)},
-        "status": {"$ne": "resolved"},
+    rows = await collection().find(
+        {"kind": {"$in": list(AUTO_KINDS)}, "status": {"$nin": list(CLOSED)}},
+        {"platform": 1, "bot_name": 1, "chat_id": 1, "message_id": 1, "case_id": 1},
+    ).to_list(length=None)
+    return len({
+        (r.get("platform"), r.get("bot_name"), r.get("chat_id"), r.get("message_id"))
+        if r.get("message_id")
+        else r["case_id"]
+        for r in rows
     })
+
+
+async def mark_unreachable(chat_id: object) -> int:
+    """
+    The user blocked the bot: close their open automatic cases honestly.
+
+    The status is ``unreachable``, never ``resolved`` -- the user did not get
+    the result. If they get one later, the usual evidence rules still apply.
+    """
+    chat = str(chat_id)
+    result = await collection().update_many(
+        {
+            "kind": {"$in": list(AUTO_KINDS)},
+            "status": {"$nin": list(CLOSED)},
+            "chat_id": {"$in": [chat, _as_int(chat)]},
+        },
+        {"$set": {"status": "unreachable", "unreachable_at": time.time()}},
+    )
+    if result.modified_count:
+        logger.warning(
+            "feedback_cases_unreachable chat=%s cases=%d", chat, result.modified_count
+        )
+    return result.modified_count
 
 
 def _result_reached_user(task: dict) -> bool:

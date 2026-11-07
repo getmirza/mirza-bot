@@ -26,7 +26,7 @@ from utils.work_scope import work_scope
 if TYPE_CHECKING:
     from apps.bots.common.models import MessageLog
 
-from apps.bots.common.unreachable import log_send_failure  # noqa: E402
+from apps.bots.common.unreachable import note_send_failure  # noqa: E402
 logger = logging.getLogger(__name__)
 _watchdog_task: asyncio.Task[None] | None = None
 
@@ -267,8 +267,11 @@ async def _notify_orphaned_processing(
                 reply_to=str(row.message_id),
             )
         except Exception as exc:
-            log_send_failure(
-                logger, "Watchdog: failed to close orphaned processing request", exc
+            await note_send_failure(
+                logger,
+                "Watchdog: failed to close orphaned processing request",
+                exc,
+                row.chat_id,
             )
 
     age = now - row.created_at.replace(tzinfo=UTC).timestamp()

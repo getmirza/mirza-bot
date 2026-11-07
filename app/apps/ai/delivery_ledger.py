@@ -45,6 +45,8 @@ DELIVERY_STATES = (
     "escalated",
     "delivered",
     "chained",
+    # The user blocked the bot: held until they write again (blocked.py).
+    "unreachable",
 )
 BACKLOG = REGISTRY.register(
     Gauge(
@@ -255,6 +257,18 @@ async def note_part(index: int, total: int, message_id: object) -> None:
         raise RuntimeError("Delivery lease no longer belongs to this attempt")
 
 
+async def note_unreachable() -> None:
+    """Flag the send in progress: it failed because the user blocked the bot."""
+    active = _active.get()
+    if not active:
+        return
+    task_uid, token = active
+    await collection().update_one(
+        {"task_uid": task_uid, "lease": token},
+        {"$set": {"recipient_unreachable": True}},
+    )
+
+
 async def note_ambiguous_send(kind: str, exc: BaseException) -> None:
     """
     Record a send that may have arrived although no answer came back.
@@ -367,9 +381,14 @@ async def failed(
     task_uid: str, token: str, exc: BaseException, *, now: float | None = None
 ) -> None:
     """Schedule bounded retries only when no send could have been accepted."""
+    from apps.bots.common.unreachable import is_user_unreachable
+
     now = time.time() if now is None else now
     row = await get(task_uid)
     if not row or row.get("lease") != token:
+        return
+    if is_user_unreachable(exc) or row.get("recipient_unreachable"):
+        await _hold_unreachable(row, token, exc)
         return
     attempts = row["attempts"]
     state, retry_at = "escalated", 0
@@ -399,6 +418,37 @@ async def failed(
         "info" if state == "retry" else "fail",
         f"{type(exc).__name__} attempt={attempts}",
     )
+
+
+async def _hold_unreachable(row: dict, token: str, exc: BaseException) -> None:
+    """
+    Hold a row whose user blocked the bot: no retry and no new case.
+
+    Retrying cannot succeed and opened a new case on every attempt
+    (2026-11-06). blocked.py records the block, refunds an undelivered
+    result and resends it when the user writes again.
+    """
+    from apps.bots.common import blocked
+
+    result = await collection().update_one(
+        {"task_uid": row["task_uid"], "lease": token, "delivery_state": "sending"},
+        {
+            "$set": {
+                "delivery_state": blocked.STATE,
+                "retry_at": 0,
+                "failure_type": type(exc).__name__,
+                "recipient_unreachable": True,
+                "user_returned_at": None,
+            }
+        },
+    )
+    if not result.modified_count:
+        return
+    _event(row, "delivery.unreachable", "fail", "user blocked the bot")
+    try:
+        await blocked.on_unreachable(row)
+    except Exception:
+        logger.exception("blocked_user_settle_failed task=%s", row["task_uid"])
 
 
 async def pending() -> list[dict]:
@@ -618,6 +668,12 @@ async def recover_once() -> None:
             await feedback_cases.for_task(row, kind="technical")
     await feedback_cases.resolve_ready_once()
     await feedback_cases.resolve_recovered_once()
+    try:
+        from apps.bots.common import blocked
+
+        await blocked.retry_refunds_once()
+    except Exception:
+        logger.warning("blocked-user refund retry failed", exc_info=True)
     for state in DELIVERY_STATES:
         BACKLOG.set(
             await collection().count_documents({"delivery_state": state}), state=state
@@ -625,7 +681,7 @@ async def recover_once() -> None:
     UNRESOLVED_FAILURES.set(await feedback_cases.unresolved_failure_count())
     OPEN_CASES.set(
         await feedback_cases.collection().count_documents({
-            "status": {"$ne": "resolved"}
+            "status": {"$nin": list(feedback_cases.CLOSED)}
         })
     )
     OVERDUE.set(await collection().count_documents({"processing_state": "timeout"}))

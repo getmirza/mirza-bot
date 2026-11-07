@@ -34,6 +34,20 @@ class BotUser(UserOwnedEntity):
     phone_verified: bool = False
     phone_number: str | None = None
     platform: str = "telegram"
+    # When a send failed because the user blocked the bot (removed when they
+    # write again), and when they last came back. See bots/common/blocked.py.
+    blocked_at: float | None = None
+    returned_at: float | None = None
+
+    class Settings(UserOwnedEntity.Settings):
+        """Indexes of bot users."""
+
+        indexes: ClassVar[list[IndexModel]] = [
+            *UserOwnedEntity.Settings.indexes,
+            # Only blocked users have the field: a returning-user check per
+            # inbound message reads this small index, not the collection.
+            IndexModel([("blocked_at", ASCENDING)], sparse=True),
+        ]
 
 
 class WorkspaceInvite(UserOwnedEntity):
@@ -95,7 +109,8 @@ class Artifact(UserOwnedEntity):
 
 
 class SavedNote(UserOwnedEntity):
-    """A result the user chose to keep. Holds a COPY of the text on purpose.
+    """
+    A result the user chose to keep. Holds a COPY of the text on purpose.
 
     Artifacts may be cleaned up later; a saved note must keep working.
     Scope is (user_id, workspace_id), checked on every read and delete.
@@ -195,6 +210,11 @@ class TaskDelivery(BaseEntity):
     failure_reason: str | None = None
     provider_error: str | None = None
     result_empty: bool = False
+    # The user blocked the bot (delivery_state "unreachable"); see blocked.py.
+    recipient_unreachable: bool = False
+    refund_state: str | None = None  # pending | refunded | not_charged
+    refunded_at: float | None = None
+    user_returned_at: float | None = None
 
     class Settings:
         indexes: ClassVar[list[IndexModel]] = [
