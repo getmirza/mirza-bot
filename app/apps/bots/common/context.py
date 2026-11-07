@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import cast
+from urllib.parse import urlsplit
 
 from apps.ai.clients import (
     AIRateLimitedError,
@@ -352,6 +354,60 @@ def _message_is_in_scope(
     return True
 
 
+def _link_identity(url: str) -> tuple[str, str]:
+    """Return a stable key and search pattern for a previously sent link."""
+    parsed = urlsplit(url)
+    status = re.fullmatch(r"/[^/]+/status/(\d+)/?(?:video/\d+)?/?", parsed.path)
+    if parsed.netloc.lower() in {
+        "x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com"
+    } and status:
+        post_id = status[1]
+        pattern = (
+            rf"(?:x|twitter)\.com/[^\s/]*/status/"
+            rf"{post_id}(?:/|\?|#|\s|$)"
+        )
+        return f"x:{post_id}", pattern
+    return url, re.escape(url)
+
+
+async def get_cached_link_content(
+    platform: str,
+    platform_chat_id: int | str,
+    url: str,
+    *,
+    chat_type: str,
+    user_id: str | None = None,
+    workspace_id: str | None = None,
+) -> str | None:
+    """Find an earlier extraction by joining the sent link to its delivered result."""
+    _, pattern = _link_identity(url)
+    sources = await models.MessageLog.find({
+        "platform": platform,
+        "chat_id": str(platform_chat_id),
+        "direction": "inbound",
+        "content": {"$regex": pattern, "$options": "i"},
+    }).sort("-created_at").limit(100).to_list()
+    for source in sources:
+        if not source.message_id:
+            continue
+        replies = await models.Message.find({
+            "platform": platform,
+            "platform_chat_id": str(platform_chat_id),
+            "reply_to_platform_message_id": str(source.message_id),
+            "role": "assistant",
+            "artifact_id": {"$ne": None},
+        }).sort("-created_at").limit(20).to_list()
+        for reply in replies:
+            if chat_type not in GROUP_CHAT_TYPES and not _message_is_in_scope(
+                reply, user_id=user_id, workspace_id=workspace_id
+            ):
+                continue
+            artifact = await models.Artifact.get(reply.artifact_id)
+            if artifact and artifact.content and artifact.content.strip():
+                return artifact.content
+    return None
+
+
 GROUP_CHAT_TYPES = frozenset({"group", "supergroup"})
 TRANSCRIBABLE_CONTENT_TYPES = frozenset({"voice", "audio", "video"})
 # Guards against reply cycles and unbounded context in very long threads.
@@ -398,23 +454,42 @@ async def get_cached_transcript(
     chat_type: str,
     user_id: str | None = None,
     workspace_id: str | None = None,
+    platform_file_id: str | None = None,
 ) -> str | None:
     """
-    Return the stored transcript of a voice/audio message, if any.
+    Return previously extracted content for a repeated file, if any.
 
     Deliveries record ``meta_data.media_message_id`` (see media_flow and the
-    AI webhook). In groups the transcript is reusable by every member: the
-    audio is playable by all of them and the result was posted to the same
-    chat. Private chats keep the normal workspace scope.
+    AI webhook). In groups the result is reusable by every member: the file
+    was posted to the same chat. Private chats keep the normal workspace scope.
     """
+    criteria: dict[str, object] = {
+        "platform": platform,
+        "platform_chat_id": str(platform_chat_id),
+        "artifact_id": {"$ne": None},
+    }
+    media_ids = [str(media_message_id)]
+    if platform_file_id:
+        alternatives = [
+            {"meta_data.media_message_id": {"$in": media_ids}},
+            {"meta_data.platform_file_id": platform_file_id},
+        ]
+        # Earlier results recorded the message id but not file_id. Join the
+        # inbound file log to those results for a one-time backward lookup.
+        incoming = await models.MessageLog.find({
+            "platform": platform,
+            "chat_id": str(platform_chat_id),
+            "direction": "inbound",
+            "file_id": platform_file_id,
+        }).sort("-created_at").limit(20).to_list()
+        media_ids.extend(str(row.message_id) for row in incoming if row.message_id)
+        alternatives[0]["meta_data.media_message_id"] = {"$in": media_ids}
+        criteria["$or"] = alternatives
+    else:
+        criteria["meta_data.media_message_id"] = str(media_message_id)
     candidates = (
         await models.Message
-        .find({
-            "platform": platform,
-            "platform_chat_id": str(platform_chat_id),
-            "meta_data.media_message_id": str(media_message_id),
-            "artifact_id": {"$ne": None},
-        })
+        .find(criteria)
         .sort("-created_at")
         .to_list()
     )
@@ -455,6 +530,7 @@ async def _media_node(
         chat_type=event.chat_type,
         user_id=user_id,
         workspace_id=workspace_id,
+        platform_file_id=file_id,
     )
     if transcript:
         return _ChainNode(role, content, reply_to, transcript=transcript)

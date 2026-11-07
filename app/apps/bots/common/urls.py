@@ -245,13 +245,42 @@ async def handle_urls_message(
             # URL extraction should continue even when the audit trail is unavailable.
             logger.exception("Failed to store URL caption trail")
 
-    await _submit_async_urls(
-        event,
-        ctx,
-        async_urls,
-        user_prompt,
-        caption_metadata,
-        user_id,
-        locale,
-        workspace_id,
-    )
+    remaining_urls = []
+    for url in async_urls:
+        try:
+            cached = await context.get_cached_link_content(
+                event.platform,
+                event.chat_id,
+                url,
+                chat_type=event.chat_type,
+                user_id=user_id,
+                workspace_id=workspace_id,
+            )
+        except Exception:
+            logger.exception("Failed to look up prior link content")
+            cached = None
+        if cached:
+            await _reply_webpage_completion(
+                event=event,
+                ctx=ctx,
+                combined=cached,
+                user_text=user_prompt or "",
+                user_id=user_id,
+                locale=locale,
+                edit_message_id=event.message_id,
+                workspace_id=workspace_id,
+            )
+        else:
+            remaining_urls.append(url)
+
+    if remaining_urls:
+        await _submit_async_urls(
+            event,
+            ctx,
+            remaining_urls,
+            user_prompt,
+            caption_metadata,
+            user_id,
+            locale,
+            workspace_id,
+        )

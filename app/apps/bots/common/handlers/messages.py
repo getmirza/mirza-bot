@@ -557,7 +557,7 @@ async def _answer_from_cached_transcript(
     workspace_id: str | None = None,
 ) -> bool:
     """
-    Reuse an existing transcript for a replied-to voice (spec Case A).
+    Reuse extracted content for a repeated attachment or replied-to file.
 
     Returns False when the voice was never transcribed, so the caller
     transcribes it (Case B/C). Reuse avoids a second paid transcription.
@@ -565,8 +565,7 @@ async def _answer_from_cached_transcript(
     media_id = media_source_message_id(event)
     if (
         event.file is None
-        or event.content_type not in context.TRANSCRIBABLE_CONTENT_TYPES
-        or media_id == str(event.message_id)
+        or not event.file.file_id
     ):
         return False
     transcript = await context.get_cached_transcript(
@@ -576,6 +575,7 @@ async def _answer_from_cached_transcript(
         chat_type=event.chat_type,
         user_id=usso_uid,
         workspace_id=workspace_id,
+        platform_file_id=event.file.file_id,
     )
     if not transcript:
         return False
