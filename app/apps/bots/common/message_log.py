@@ -73,6 +73,10 @@ async def log_inbound(
         ).save()
     except Exception:
         logger.exception("Failed to log inbound message for chat %s", event.chat_id)
+    if event.sender and not event.sender.is_bot:
+        from apps.bots.common import blocked
+
+        await blocked.on_return(event.platform, event.chat_id, event.sender.id)
     kind = content_type or (event.content_type if event.file else "text")
     request_events.emit(
         "message.in",
@@ -275,7 +279,8 @@ class LoggingRenderer:
         text_value: str,
         reply_to: int | str | None = None,
     ) -> None:
-        """Ask for the phone number and audit the prompt (only on success).
+        """
+        Ask for the phone number and audit the prompt (only on success).
 
         The inner renderer sends this through its own ``send_text``, bypassing this
         proxy, so without this method the prompt never reached the message log and
