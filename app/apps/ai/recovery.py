@@ -18,11 +18,18 @@ user, and deliver the result after the fix instead of asking them to resend.
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from typing import Any
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Any
+
+import httpx
 
 from server.db import get_redis
 from utils.i18n import text
+
+if TYPE_CHECKING:
+    from apps.ai.replay import ReplayOutcome
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +59,13 @@ NON_FINAL_PREFIXES = (
     "Processing",
     *APOLOGY_PREFIXES,
 )
+
+# Seconds to wait before each new auto-retry attempt when the Toolkit
+# refuses the connection. On a restart the Toolkit fails its interrupted
+# tasks and sends their error webhooks before it accepts connections
+# (MIRZA-BOT-1L: ready about 5 s later). A refused connection never
+# reached the Toolkit, so trying again cannot start or charge a task twice.
+CONNECT_RETRY_DELAYS: tuple[float, ...] = (2.0, 5.0, 10.0, 20.0)
 
 _DELAY_CLAIM_PREFIX = "recovery_delay_apology:"
 _DELAY_CLAIM_TTL = 86400
@@ -148,7 +162,7 @@ async def auto_retry(task_uid: str, meta: dict[str, Any]) -> bool:
     from apps.ai.replay import ReplayError, replay_task
 
     try:
-        outcome = await replay_task(task_uid)
+        outcome = await _replay_when_reachable(replay_task, task_uid)
     except ReplayError as exc:
         logger.info("recovery: no auto retry for %s: %s", task_uid, exc)
         return False
@@ -157,6 +171,24 @@ async def auto_retry(task_uid: str, meta: dict[str, Any]) -> bool:
         return False
     logger.info("recovery: auto retry %s -> %s", task_uid, outcome.new_uid)
     return True
+
+
+async def _replay_when_reachable(
+    replay_task: Callable[[str], Awaitable[ReplayOutcome]], task_uid: str
+) -> ReplayOutcome:
+    """Run ``replay_task``, waiting out a Toolkit that is not listening yet."""
+    for delay in CONNECT_RETRY_DELAYS:
+        try:
+            return await replay_task(task_uid)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            logger.warning(
+                "recovery: toolkit unreachable for %s (%s); retry in %ss",
+                task_uid,
+                exc,
+                delay,
+            )
+            await asyncio.sleep(delay)
+    return await replay_task(task_uid)
 
 
 async def recover_failed_task(task_uid: str, meta: dict[str, Any]) -> str | None:

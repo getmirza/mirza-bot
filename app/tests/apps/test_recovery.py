@@ -236,3 +236,42 @@ def test_apology_is_not_a_satisfying_reply() -> None:
             message = text(f"messages.{key}", locale=locale)
             assert message.startswith(recovery.APOLOGY_PREFIXES)
             assert not is_satisfying_reply(content=message, content_type="text")
+
+
+async def test_auto_retry_waits_for_toolkit_that_is_still_starting() -> None:
+    """
+    Regression for MIRZA-BOT-1L (2026-11-08).
+
+    On restart the Toolkit fails the OCR tasks it was running and sends their
+    error webhooks before it accepts connections. The bot's immediate replay
+    then got "connection refused" and the user was told the request failed.
+    A refused connection never reached the Toolkit, so retrying it is safe.
+    """
+    import httpx
+
+    from apps.ai.replay import ReplayOutcome
+
+    outcome = ReplayOutcome(original_uid="t1", task_type="ocr", new_uid="t2", meta={})
+    refused = httpx.ConnectError("All connection attempts failed")
+    replay = AsyncMock(side_effect=[refused, refused, outcome])
+    sleep = AsyncMock()
+    with (
+        patch("apps.ai.replay.replay_task", replay),
+        patch.object(recovery.asyncio, "sleep", sleep),
+    ):
+        assert await recovery.recover_failed_task("t1", dict(_META)) is None
+    assert replay.await_count == 3
+    assert sleep.await_count == 2
+
+
+async def test_auto_retry_gives_up_when_toolkit_stays_unreachable() -> None:
+    import httpx
+
+    replay = AsyncMock(side_effect=httpx.ConnectError("refused"))
+    with (
+        patch("apps.ai.replay.replay_task", replay),
+        patch.object(recovery.asyncio, "sleep", AsyncMock()),
+    ):
+        text_value = await recovery.recover_failed_task("t1", dict(_META))
+    assert text_value is not None and text_value.startswith("هنوز نتونستم")
+    assert replay.await_count == len(recovery.CONNECT_RETRY_DELAYS) + 1
