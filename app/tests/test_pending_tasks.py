@@ -224,12 +224,15 @@ class TestPendingTasks:
 
     @pytest.mark.asyncio
     async def test_all_pending_cleans_stale_index(self, fake_redis: FakeRedis) -> None:
-        # Add a task, then manually delete its data (simulating expiration)
+        # Add a task, then manually delete its data (simulating expiration).
+        # Since the durable delivery ledger (aea7310), the expired Redis copy
+        # must not drop the task: it comes back from the ledger, and only the
+        # stale Redis index entry is cleaned.
         await pending_tasks.add("stale", "ocr", "u1")
         fake_redis.data.pop("pending_task:stale")
 
         tasks = await pending_tasks.all_pending()
-        assert len(tasks) == 0
+        assert [t["task_uid"] for t in tasks] == ["stale"]
         assert "stale" not in fake_redis.sets.get("pending_tasks:index", set())
 
     @pytest.mark.asyncio
@@ -289,9 +292,11 @@ async def test_claim_delivery_true_when_redis_unconfigured() -> None:
 
 
 @pytest.mark.asyncio
-async def test_add_raises_when_redis_unconfigured() -> None:
-    with (
-        patch("apps.ai.pending_tasks.get_redis", return_value=None),
-        pytest.raises(pending_tasks.RedisNotConfiguredError),
-    ):
+async def test_add_keeps_durable_record_when_redis_unconfigured() -> None:
+    """Without Redis the task is still tracked in the durable ledger (aea7310)."""
+    with patch("apps.ai.pending_tasks.get_redis", return_value=None):
         await pending_tasks.add("task-x", "ocr", "user-x")
+        task = await pending_tasks.get("task-x")
+    assert task is not None
+    assert task["task_uid"] == "task-x"
+    assert task["user_id"] == "user-x"

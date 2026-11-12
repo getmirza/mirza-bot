@@ -176,6 +176,12 @@ async def test_digest_reports_spam_activity_and_cumulative() -> None:
             "apps.bots.common.renderer_registry.get_renderer_for_platform",
             return_value=renderer,
         ),
+        # No newcomers in this window; users created by earlier tests in the
+        # shared test database must not leak into the line checked below.
+        patch(
+            "apps.bots.common.models.BotUser.find",
+            return_value=MagicMock(count=AsyncMock(return_value=0)),
+        ),
     ):
         counts = await una.run_needs_digest_once()
     assert counts["spam"] == 1

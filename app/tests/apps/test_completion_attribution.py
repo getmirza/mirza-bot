@@ -19,6 +19,7 @@ from apps.bots.common.events import (
 )
 from apps.bots.common.handler_context import BotRuntimeContext, PlatformCapabilities
 from apps.bots.common.models import BotUser
+from utils.i18n import text
 
 
 @pytest.mark.asyncio
@@ -59,16 +60,12 @@ async def test_chat_completion_returns_context_limit_message() -> None:
             "apps.bots.common.context.CompletionClient.complete",
             AsyncMock(side_effect=ContextLimitExceededError()),
         ),
-        patch(
-            "apps.bots.common.settings.get_user_model",
-            AsyncMock(return_value=None),
-        ),
     ):
         result = await context.chat_completion(
             event, "follow up", locale="fa", usso_uid="u1"
         )
 
-    assert "طولانی" in result
+    assert result == text("messages.context_limit_exceeded", locale="fa")
     assert "خطایی در ارتباط" not in result
 
 

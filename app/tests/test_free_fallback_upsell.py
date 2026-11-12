@@ -13,10 +13,10 @@ from apps.bots.common import keyboards as kb
 from apps.bots.common.delivery import deliver_docx_first_result, deliver_result
 from utils.i18n import text
 
+# Conversational copy since 36eaf4c (2026-10-27, owner's bot copy rewrite).
 NOTICE = (
-    "⚠️ این پردازش با کیفیت پایه (رایگان) انجام شد.\n"
-    "اعتبار حساب شما به پایان رسیده است. برای پردازش آنی و کیفیت بالاتر، "
-    "حسابتان را شارژ کنید."
+    "این نتیجه با مدل پایه و رایگان آماده شده، چون اعتبارت برای مسیر اصلی "
+    "کافی نبود. برای استفاده از مسیر اصلی می\u200cتونی حسابت رو شارژ کنی."
 )
 CTA = "💳 افزایش اعتبار و پرداخت"
 

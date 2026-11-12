@@ -500,7 +500,13 @@ async def test_deliver_result_error_status() -> None:
         meta_data={"chat_id": 1, "bot_name": "b", "message_id": 2},
         error="boom",
     )
-    with patch("apps.ai.routes._notify_task_error", AsyncMock()) as notify:
+    # Since aea7310 only a trusted (registered) task is routed; callback
+    # meta_data alone is rejected.
+    trusted = {"meta_data": {"chat_id": 1, "bot_name": "b", "message_id": 2}}
+    with (
+        patch("apps.ai.pending_tasks.get", AsyncMock(return_value=trusted)),
+        patch("apps.ai.routes._notify_task_error", AsyncMock()) as notify,
+    ):
         await _deliver_result(payload, "document")
     notify.assert_awaited_once()
 
@@ -690,13 +696,17 @@ async def test_deliver_result_skips_when_delivery_already_claimed() -> None:
         result="ocr text",
         meta_data={},
     )
+    # Since aea7310 the duplicate guard is the durable ledger claim, taken
+    # after the trusted task record is read (so unregistered callbacks never
+    # claim anything).
+    trusted = {"meta_data": {"chat_id": 1, "bot_name": "bot-dup", "message_id": 2}}
     with (
-        patch("apps.ai.pending_tasks.claim_delivery", AsyncMock(return_value=False)),
-        patch("apps.ai.pending_tasks.get", AsyncMock()) as mock_get,
+        patch("apps.ai.pending_tasks.get", AsyncMock(return_value=trusted)),
+        patch("apps.ai.delivery_ledger.claim", AsyncMock(return_value=None)) as claim,
     ):
         await _deliver_result(payload, "document")
 
-    mock_get.assert_not_awaited()
+    claim.assert_awaited_once_with("dup-1")
     renderer.send_inline_text.assert_not_awaited()
     renderer.send_document.assert_not_awaited()
 
@@ -715,13 +725,14 @@ async def test_deliver_result_error_status_also_respects_claim() -> None:
         task_report="insufficient_quota",
         meta_data={},
     )
+    trusted = {"meta_data": {"chat_id": 1, "bot_name": "bot-dup2", "message_id": 2}}
     with (
-        patch("apps.ai.pending_tasks.claim_delivery", AsyncMock(return_value=False)),
-        patch("apps.ai.pending_tasks.get", AsyncMock()) as mock_get,
+        patch("apps.ai.pending_tasks.get", AsyncMock(return_value=trusted)),
+        patch("apps.ai.delivery_ledger.claim", AsyncMock(return_value=None)) as claim,
     ):
         await _deliver_result(payload, "document")
 
-    mock_get.assert_not_awaited()
+    claim.assert_awaited_once_with("dup-2")
     renderer.edit_message.assert_not_awaited()
 
 
@@ -745,6 +756,8 @@ async def test_deliver_result_routes_minutes_action_to_docx_first() -> None:
         "locale": "fa",
         "reply_to_message_id": 1,
         "action_name": "minutes",
+        # Word-first only on an explicit Word request since aea7310.
+        "output_format": "docx",
     }
     payload = TaskWebhookPayload(
         uid="ok-minutes",
@@ -795,6 +808,8 @@ async def test_deliver_result_routes_long_ocr_with_docx_to_docx_first() -> None:
         "message_id": 2,
         "user_id": "u1",
         "locale": "fa",
+        # Word-first only on an explicit Word request since aea7310.
+        "output_format": "docx",
     }
     payload = TaskWebhookPayload(
         uid="ok-ocr",
@@ -1380,7 +1395,13 @@ async def test_deliver_md_result_long_text_uploads_md_file() -> None:
     renderer = AsyncMock()
     renderer.platform = "telegram"
     renderer.send_document.return_value = MagicMock(id=100)
-    long_text = "x" * (media_flow.MD_FILE_THRESHOLD_CHARS + 1)
+    # Telegram sends up to TELEGRAM_RICH_MAX_BYTES as one rich message
+    # (4c9f8e8, docs/telegram-result-delivery.md); only above it a .md file.
+    from server.config import Settings
+
+    long_text = "x" * (
+        max(media_flow.MD_FILE_THRESHOLD_CHARS, Settings.telegram_rich_max_bytes) + 1
+    )
     with patch(
         "apps.bots.common.delivery.MediaClient.upload_with_id",
         AsyncMock(return_value=("https://media.test/r.md", "file-0")),
@@ -1654,6 +1675,19 @@ async def test_handler_promptic_action_callback() -> None:
             "apps.bots.common.callbacks.chat.actions.run_promptic_action",
             AsyncMock(return_value={"uid": "task1"}),
         ) as run_action,
+        # Since aea7310 the action runs on the stored artifact, never on the
+        # callback's display text.
+        patch(
+            "apps.bots.common.context.get_artifact_by_platform_message",
+            AsyncMock(
+                return_value=MagicMock(
+                    content="document content",
+                    base_name=None,
+                    original_name=None,
+                    meta_data={},
+                )
+            ),
+        ),
     ):
         await handle_callback_event(event, _ctx(renderer))
     run_action.assert_awaited_once()
