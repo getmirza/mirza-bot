@@ -69,7 +69,6 @@ messages:
   auto_structure_preparing_original: "Sorry, I couldn't prepare the notes. I'm sending the full transcript instead."
   auto_structure_unavailable: "The notes couldn't be prepared, but I've sent the full transcript so you can still use it."
   link_access_denied: "I can't read this link right now. You can paste the text or send the file here so I can work on it."
-  youtube_transcript_language: "I couldn't find a transcript in the language spoken in this video, and I don't want to give you a wrong translation. Send the audio or video file here and I'll transcribe it from the sound."
   start: |
     Hi. Send text, a file, voice, video, image, PDF, a YouTube link, or a Google Drive link.
 
@@ -204,8 +203,7 @@ messages:
   hedge_notice: "⚡ The main speech-to-text service was slow, so to save you the wait this text was made with our second engine. It may be slightly less accurate, and it was billed at the lower rate."
   economy_other_language_notice: "🌐 This audio was in {language}, and the economy model only knows Persian and English, so this time it was written by the standard model and billed at the standard price."
   stt_language_unsupported: "🌐 This audio is not in Persian or English, the only languages the economy model knows. Your credit is not enough for the standard model; top up from \"Buy coins\" or choose the standard model in Settings. No coins were used."
-  youtube_transcript_language_mismatch: "🎬 This video has no real captions in its spoken language, only a machine translation. Writing notes from that would give wrong text, so I did not. No coins were used. If you have the video's audio file, send it and I will transcribe the actual speech."
-  youtube_no_transcript: "🎬 I found no captions for this video, so I could not write its text. No coins were used. If it has no captions, send the audio or video file directly."
+  youtube_no_transcript: "🎬 I couldn't get captions for this video, so I couldn't write its text. No coins were used. If you have its audio or video file, send it here and I'll transcribe it from the sound."
   stt_no_clear_speech: "🔇 I found no clear speech to write in this file (maybe only music or background sound, or a language the economy model did not recognise). No coins were used. If it does have speech, choose the standard model in Settings and send it again."
   result_sent_as_file: "✅ The result has been sent as a file"
   account_error: "Could not fetch account data. Please try again."

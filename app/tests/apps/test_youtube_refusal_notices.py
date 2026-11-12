@@ -15,9 +15,17 @@ _NO_TRANSCRIPT_SENTENCE = "No transcript found for video ID: abc123"
 @pytest.mark.parametrize(
     ("report", "key", "ledger_code"),
     [
-        (_MISMATCH, "messages.youtube_transcript_language_mismatch", _MISMATCH),
-        (_NO_TRANSCRIPT_SENTENCE, "messages.youtube_no_transcript", "no_transcript"),
-        ("no_transcript", "messages.youtube_no_transcript", "no_transcript"),
+        (_MISMATCH, "messages.youtube_no_transcript", f"{_MISMATCH}:{_MISMATCH}"),
+        (
+            _NO_TRANSCRIPT_SENTENCE,
+            "messages.youtube_no_transcript",
+            "processing_error:no_transcript",
+        ),
+        (
+            "no_transcript",
+            "messages.youtube_no_transcript",
+            "processing_error:no_transcript",
+        ),
     ],
 )
 async def test_rejected_video_gets_plain_message_without_retry_or_admin_alert(
@@ -51,14 +59,11 @@ async def test_rejected_video_gets_plain_message_without_retry_or_admin_alert(
     retry.assert_not_awaited()
     admin.assert_not_awaited()
     assert renderer.edit_message.await_args.args[2] == text(key, locale=locale)
-    assert ledger.await_args.args[1] == f"processing_error:{ledger_code}"
+    assert ledger.await_args.args[1] == ledger_code
 
 
-@pytest.mark.parametrize(
-    "key",
-    ["messages.youtube_transcript_language_mismatch", "messages.youtube_no_transcript"],
-)
-def test_messages_say_no_coins_were_used_and_name_no_code(key):
+def test_message_says_no_coins_were_used_and_names_no_code():
+    key = "messages.youtube_no_transcript"
     for locale in ("fa", "en"):
         body = text(key, locale=locale)
         assert ("سکه‌ای کم نشد" if locale == "fa" else "No coins were used") in body
