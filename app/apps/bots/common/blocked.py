@@ -25,6 +25,7 @@ refunded by ai-toolkit, and an old error message helps nobody.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 
@@ -43,6 +44,9 @@ NEEDS_REVIEW = "needs_review"
 NOT_CHARGED = "not_charged"
 # A returning user's results get this long to arrive before they escalate.
 RESEND_WINDOW = 3600
+# A review notice claimed this long ago and never finished is claimed again
+# (the process died between the claim and the send).
+REVIEW_CLAIM_LEASE = 300
 _REVIEW_TEXT = "هزینه‌اش هنوز برنگشته و برگشتش به بررسی دستی نیاز دارد."
 
 
@@ -183,14 +187,17 @@ async def on_unreachable(row: dict) -> None:
             )
         else:
             outcome = "پیام خطای درخواستش هم به او نرسید."
-        await _tell_admin(
-            platform,
-            meta.get("bot_name"),
+        body = (
             f"کاربر {chat} ربات را بلاک کرده است. {outcome}\n"
             "پرونده‌هایش با وضعیت «کاربر در دسترس نیست» بسته شد. "
             "اگر دوباره پیام بدهد، نتیجهٔ آماده خودکار برایش فرستاده می‌شود."
-            f"\ntask: {row['task_uid']}",
+            f"\ntask: {row['task_uid']}"
         )
+        if review:
+            # Claimed and recorded, so a failed send or a restart is retried.
+            await _notify_review(row["task_uid"], body)
+        else:
+            await _tell_admin(platform, meta.get("bot_name"), body)
 
 
 async def on_return(platform: str, chat_id: object, user_id: object = None) -> int:
@@ -227,6 +234,7 @@ async def _on_return(platform: str, chat_id: object, user_id: object) -> int:
         return 0
     resent = 0
     bot_name = None
+    refund_states: list[str | None] = []
     for row in rows:
         bot_name = bot_name or (row.get("meta_data") or {}).get("bot_name")
         update: dict = {"user_returned_at": now}
@@ -244,50 +252,124 @@ async def _on_return(platform: str, chat_id: object, user_id: object) -> int:
         )
         if result.modified_count and is_result(row):
             resent += 1
+            refund_states.append(row.get("refund_state"))
     logger.warning("blocked_user_returned chat=%s resent=%d", chat_id, resent)
     if resent:
         await _tell_admin(
             platform,
             bot_name,
             f"کاربر {chat_id} که ربات را بلاک کرده بود برگشت. "
-            f"{resent} نتیجهٔ آماده دوباره برایش فرستاده می‌شود "
-            "(رایگان؛ هزینه‌اش قبلاً برگشت داده شده بود).",
+            f"{resent} نتیجهٔ آماده دوباره برایش فرستاده می‌شود. "
+            + _return_refund_text(refund_states),
         )
     return resent
 
 
+def _return_refund_text(states: list[str | None]) -> str:
+    """Say what is true about the cost of the results sent again."""
+    settled = {REFUNDED, NOT_CHARGED}
+    done = sum(state in settled for state in states)
+    review = sum(state == NEEDS_REVIEW for state in states)
+    waiting = len(states) - done - review
+    parts = []
+    if done:
+        parts.append(f"هزینهٔ {done} مورد قبلاً برگشت داده شده بود (ارسال رایگان است)")
+    if waiting:
+        parts.append(f"برگشت هزینهٔ {waiting} مورد هنوز در حال انجام است")
+    if review:
+        parts.append(f"هزینهٔ {review} مورد برنگشته و به بررسی دستی نیاز دارد")
+    return "؛ ".join(parts) + "."
+
+
 async def retry_refunds_once(limit: int = 50) -> int:
-    """Retry refunds that failed when the user blocked the bot."""
+    """
+    Retry refunds that are not settled, and tell the admin about stuck ones.
+
+    A refund stays in this loop whatever the delivery state is (a returning
+    user changes it to "retry"): the cost must come back. A refund that needs
+    a person stays until the admin has really been told.
+    """
     rows = (
         await _ledger()
         .find(
-            {"delivery_state": STATE, "refund_state": REFUND_PENDING},
-            {"task_uid": 1},
+            {
+                "$or": [
+                    {"refund_state": REFUND_PENDING},
+                    {"refund_state": NEEDS_REVIEW, "review_notified_at": None},
+                ]
+            },
+            {"task_uid": 1, "refund_state": 1},
         )
         .to_list(length=limit)
     )
     done = 0
     for row in rows:
-        if await request_refund(row["task_uid"]):
+        if row.get("refund_state") == REFUND_PENDING and await request_refund(
+            row["task_uid"]
+        ):
             done += 1
-        elif await _refund_state(row["task_uid"]) == NEEDS_REVIEW:
-            await _flag_review(row["task_uid"])
+            continue
+        if await _refund_state(row["task_uid"]) == NEEDS_REVIEW:
+            await _notify_review(row["task_uid"])
     return done
 
 
-async def _flag_review(task_uid: str) -> None:
-    """Tell the admin, once, that a refund is stuck and is NOT done."""
-    row = await _ledger().find_one({"task_uid": task_uid}) or {}
-    meta = row.get("meta_data") or {}
-    await _tell_admin(
-        str(meta.get("platform") or "telegram"),
-        meta.get("bot_name"),
-        f"برگشت هزینهٔ یک نتیجهٔ نرسیده انجام نشد. {_REVIEW_TEXT}\ntask: {task_uid}",
+async def _notify_review(task_uid: str, body: str | None = None) -> None:
+    """
+    Tell the admin, once, that a refund is stuck and is NOT done.
+
+    The notice is claimed atomically before it is sent (two overlapping passes
+    send one message) and recorded only after the send succeeded (a failed send
+    or a restart leaves it to be sent again). A claim that was never finished
+    expires after ``REVIEW_CLAIM_LEASE`` seconds.
+    """
+    now = time.time()
+    claimed = await _ledger().find_one_and_update(
+        {
+            "task_uid": task_uid,
+            "refund_state": NEEDS_REVIEW,
+            "review_notified_at": None,
+            "$or": [
+                {"review_claimed_at": None},
+                {"review_claimed_at": {"$lt": now - REVIEW_CLAIM_LEASE}},
+            ],
+        },
+        {"$set": {"review_claimed_at": now}},
     )
+    if claimed is None:
+        return
+    meta = claimed.get("meta_data") or {}
+    sent = False
+    try:
+        sent = bool(
+            await _tell_admin(
+                str(meta.get("platform") or "telegram"),
+                meta.get("bot_name"),
+                body
+                or f"برگشت هزینهٔ یک نتیجهٔ نرسیده انجام نشد. {_REVIEW_TEXT}\n"
+                f"task: {task_uid}",
+            )
+        )
+    finally:
+        update = (
+            {
+                "$set": {"review_notified_at": time.time()},
+                "$unset": {"review_claimed_at": ""},
+            }
+            if sent
+            else {"$unset": {"review_claimed_at": ""}}  # send failed: claim again
+        )
+        # shield: a cancelled task must still release (or finish) its claim
+        await asyncio.shield(_ledger().update_one({"task_uid": task_uid}, update))
 
 
-async def _tell_admin(platform: str, bot_name: object, body: str) -> None:
-    """One plain message to the admin chat of this platform. Never raises."""
+async def _tell_admin(platform: str, bot_name: object, body: str) -> bool:
+    """
+    Send one plain message to the admin chat of this platform. Never raises.
+
+    Returns True when the message was sent (or no admin chat is set up, so
+    there is nobody to retry for), False when the send failed.
+    """
     from apps.ai.routes import _admin_chat_id_for_platform
     from apps.bots.common.renderer_registry import (
         get_renderer,
@@ -303,3 +385,5 @@ async def _tell_admin(platform: str, bot_name: object, body: str) -> None:
             await renderer.send_text(admin_id, body)
     except Exception:
         logger.warning("blocked_user_admin_notice_failed", exc_info=True)
+        return False
+    return True
