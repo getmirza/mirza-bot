@@ -29,6 +29,7 @@ import asyncio
 import logging
 import time
 import uuid
+from decimal import Decimal
 
 from pymongo.asynchronous.collection import AsyncCollection
 
@@ -107,6 +108,37 @@ def _outcome(response: object) -> str | None:
     return body.get("outcome") if isinstance(body, dict) else None
 
 
+def _amount(value: object) -> str | None:
+    """Return a coin amount as plain text; None when it is not a positive number."""
+    try:
+        number = Decimal(str(value))
+    except (ArithmeticError, ValueError):
+        return None
+    if not number.is_finite() or number <= 0:
+        return None
+    return format(number.normalize(), "f")
+
+
+def _review_text(row: dict) -> str:
+    """Say what is true: how much came back (if any) and that a person must look."""
+    returned = _amount(row.get("refund_returned_amount"))
+    manual = _amount(row.get("refund_manual_amount"))
+    if returned and manual:
+        return (
+            f"از هزینه‌اش {returned} سکه برگشت داده شد و {manual} سکه "
+            "هنوز برنگشته و به بررسی دستی نیاز دارد."
+        )
+    return _REVIEW_TEXT
+
+
+async def _refund_row(task_uid: str) -> dict:
+    row = await _ledger().find_one(
+        {"task_uid": task_uid},
+        {"refund_state": 1, "refund_returned_amount": 1, "refund_manual_amount": 1},
+    )
+    return row or {}
+
+
 async def _refund_state(task_uid: str) -> str | None:
     row = await _ledger().find_one({"task_uid": task_uid}, {"refund_state": 1})
     return (row or {}).get("refund_state")
@@ -134,8 +166,19 @@ async def request_refund(task_uid: str) -> bool:
         if response.status_code == 404 and "task not found" in response.text:
             state, refunded = NOT_CHARGED, 0
         elif response.status_code == 409 and _outcome(response) == NEEDS_REVIEW:
+            body = response.json() if response.content else {}
+            amounts = {
+                f"refund_{kind}_amount": _amount(body.get(f"{kind}_amount"))
+                for kind in ("returned", "manual")
+            }
             await _ledger().update_one(
-                {"task_uid": task_uid}, {"$set": {"refund_state": NEEDS_REVIEW}}
+                {"task_uid": task_uid},
+                {
+                    "$set": {
+                        "refund_state": NEEDS_REVIEW,
+                        **{k: v for k, v in amounts.items() if v},
+                    }
+                },
             )
             logger.warning("blocked_user_refund_needs_review task=%s", task_uid)
             return False
@@ -178,17 +221,14 @@ async def on_unreachable(row: dict) -> None:
             {"$set": {"refund_state": REFUND_PENDING}},
         )
         refunded = await request_refund(row["task_uid"])
-    review = (
-        not refunded
-        and is_result(row)
-        and await _refund_state(row["task_uid"]) == NEEDS_REVIEW
-    )
+    refund_row = await _refund_row(row["task_uid"]) if is_result(row) else {}
+    review = not refunded and refund_row.get("refund_state") == NEEDS_REVIEW
     if first_time or review:
         if is_result(row):
             outcome = "نتیجهٔ آماده‌اش به او نرسید و " + (
                 "هزینه‌اش برگشت داده شد."
                 if refunded
-                else _REVIEW_TEXT
+                else _review_text(refund_row)
                 if review
                 else "برگشت هزینه‌اش در صف است."
             )
@@ -241,7 +281,7 @@ async def _on_return(platform: str, chat_id: object, user_id: object) -> int:
         return 0
     resent = 0
     bot_name = None
-    refund_states: list[str | None] = []
+    refund_rows: list[dict] = []
     for row in rows:
         bot_name = bot_name or (row.get("meta_data") or {}).get("bot_name")
         update: dict = {"user_returned_at": now}
@@ -259,7 +299,7 @@ async def _on_return(platform: str, chat_id: object, user_id: object) -> int:
         )
         if result.modified_count and is_result(row):
             resent += 1
-            refund_states.append(row.get("refund_state"))
+            refund_rows.append(row)
     logger.warning("blocked_user_returned chat=%s resent=%d", chat_id, resent)
     if resent:
         await _tell_admin(
@@ -267,24 +307,31 @@ async def _on_return(platform: str, chat_id: object, user_id: object) -> int:
             bot_name,
             f"کاربر {chat_id} که ربات را بلاک کرده بود برگشت. "
             f"{resent} نتیجهٔ آماده دوباره برایش فرستاده می‌شود. "
-            + _return_refund_text(refund_states),
+            + _return_refund_text(refund_rows),
         )
     return resent
 
 
-def _return_refund_text(states: list[str | None]) -> str:
+def _return_refund_text(rows: list[dict]) -> str:
     """Say what is true about the cost of the results sent again."""
     settled = {REFUNDED, NOT_CHARGED}
-    done = sum(state in settled for state in states)
-    review = sum(state == NEEDS_REVIEW for state in states)
-    waiting = len(states) - done - review
+    done = sum(row.get("refund_state") in settled for row in rows)
+    reviews = [row for row in rows if row.get("refund_state") == NEEDS_REVIEW]
+    waiting = len(rows) - done - len(reviews)
     parts = []
     if done:
         parts.append(f"هزینهٔ {done} مورد قبلاً برگشت داده شده بود (ارسال رایگان است)")
     if waiting:
         parts.append(f"برگشت هزینهٔ {waiting} مورد هنوز در حال انجام است")
-    if review:
-        parts.append(f"هزینهٔ {review} مورد برنگشته و به بررسی دستی نیاز دارد")
+    if reviews:
+        parts.append(
+            f"هزینهٔ {len(reviews)} مورد برنگشته و به بررسی دستی نیاز دارد"
+            + "".join(
+                f" ({_review_text(row)})"
+                for row in reviews
+                if _amount(row.get("refund_returned_amount"))
+            )
+        )
     return "؛ ".join(parts) + "."
 
 
@@ -365,9 +412,15 @@ async def _notify_review(task_uid: str, body: str | None = None) -> None:
             "task_uid": task_uid,
             "refund_state": NEEDS_REVIEW,
             "review_notified_at": None,
-            "$or": [
-                {"review_claim_at": None},
-                {"review_claim_at": {"$lt": now - REVIEW_CLAIM_LEASE}},
+            "$and": [
+                {
+                    "$or": [
+                        {"review_claim_at": None},
+                        {"review_claim_at": {"$lt": now - REVIEW_CLAIM_LEASE}},
+                    ]
+                },
+                # The backoff of a failed notice binds every caller, not only the sweep.
+                {"$or": [{"next_notice_at": None}, {"next_notice_at": {"$lte": now}}]},
             ],
         },
         {"$set": {"review_claim_owner": owner, "review_claim_at": now}},
@@ -383,8 +436,8 @@ async def _notify_review(task_uid: str, body: str | None = None) -> None:
                     str(meta.get("platform") or "telegram"),
                     meta.get("bot_name"),
                     body
-                    or f"برگشت هزینهٔ یک نتیجهٔ نرسیده انجام نشد. {_REVIEW_TEXT}\n"
-                    f"task: {task_uid}",
+                    or "برگشت هزینهٔ یک نتیجهٔ نرسیده انجام نشد. "
+                    f"{_review_text(claimed)}\ntask: {task_uid}",
                 ),
                 REVIEW_SEND_TIMEOUT,
             )

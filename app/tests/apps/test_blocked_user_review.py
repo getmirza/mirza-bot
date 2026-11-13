@@ -70,7 +70,7 @@ async def seed(database, task="t"):
     return row
 
 
-def toolkit_says(monkeypatch, status, outcome, gate=None):
+def toolkit_says(monkeypatch, status, outcome, gate=None, **extra):
     calls = []
 
     async def post(path, **kwargs):
@@ -79,7 +79,7 @@ def toolkit_says(monkeypatch, status, outcome, gate=None):
             if len(calls) == 2:
                 gate.set()
             await gate.wait()
-        body = {"outcome": outcome, "refunded": int(status == 200)}
+        body = {"outcome": outcome, "refunded": int(status == 200), **extra}
         return httpx.Response(
             status, json=body, request=httpx.Request("POST", "https://x.invalid" + path)
         )

@@ -191,3 +191,62 @@ async def test_the_recovery_filters_have_indexes():
     ]
     assert ["refund_state", "last_refund_try_at"] in keys
     assert ["refund_state", "review_notified_at", "next_notice_at"] in keys
+
+
+async def test_the_backoff_is_part_of_the_claim_for_every_caller(
+    world, monkeypatch, clock
+):
+    database, admin = world
+    admin.return_value = False  # the messenger is down
+    await put(database, "t", refund_state="needs_review")
+
+    for _ in range(4):  # direct calls, not only the sweep
+        await blocked._notify_review("t")
+
+    assert admin.await_count == 1
+    clock[0] += 3600
+    admin.return_value = True
+    await blocked._notify_review("t")
+    assert admin.await_count == 2
+    assert (await state(database, "t"))["review_notified_at"]
+
+
+async def test_repeated_reports_of_one_block_do_not_resend_during_the_backoff(
+    world, monkeypatch, clock
+):
+    database, admin = world
+    admin.return_value = False
+    toolkit_says(monkeypatch, 409, "needs_review")
+    for _ in range(4):
+        row = await seed(database, "same")
+        await blocked.on_unreachable(row)
+        await database.delivery.delete_many({"task_uid": "same", "refund_state": None})
+
+    assert admin.await_count == 1
+
+
+async def test_a_partly_returned_refund_tells_the_admin_how_much_came_back(
+    world, monkeypatch, clock
+):
+    database, admin = world
+    row = await seed(database)
+    toolkit_says(
+        monkeypatch,
+        409,
+        "needs_review",
+        returned_amount="1",
+        manual_amount="3.5",
+    )
+
+    await blocked.on_unreachable(row)
+
+    text = admin.await_args.args[2]
+    assert "1 سکه" in text and "3.5 سکه" in text
+    saved = await state(database)
+    assert (saved["refund_returned_amount"], saved["refund_manual_amount"]) == (
+        "1",
+        "3.5",
+    )
+    # The return message keeps the same truth.
+    await blocked.on_return("telegram", 123)
+    assert "1 سکه" in admin.await_args.args[2]
