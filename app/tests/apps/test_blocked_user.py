@@ -246,7 +246,13 @@ async def test_any_message_from_the_user_starts_the_return(admin, refund):
 @pytest.mark.parametrize(
     ("status", "body", "settled", "state"),
     [
-        (200, {"refunded": 1}, True, "refunded"),
+        (200, {"outcome": "refunded", "refunded": 1}, True, "refunded"),
+        # ai-toolkit main (before the outcome answers) says 200 {"refunded": 0}
+        # for a refund that is pending, in conflict or needs review: not refunded.
+        (200, {"refunded": 0}, False, "pending"),
+        (200, {"refunded": 1}, False, "pending"),
+        (200, {}, False, "pending"),
+        (200, {"outcome": "something_new", "refunded": 1}, False, "pending"),
         (404, {"detail": "task not found"}, True, "not_charged"),
         # An ai-toolkit without the refund route: try again later.
         (404, {"detail": "Not Found"}, False, "pending"),

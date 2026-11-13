@@ -200,8 +200,10 @@ async def request_refund(task_uid: str) -> bool:
             return False
         else:
             response.raise_for_status()  # 503 pending: retried later
-            if _outcome(response) in {"pending", NEEDS_REVIEW}:
-                return False  # a 200 must mean "refunded"; do not trust less
+            if _outcome(response) != REFUNDED:
+                # An older ai-toolkit answers 200 {"refunded": 0} for a refund that
+                # is pending or in conflict: only an explicit "refunded" counts.
+                return False
             state, refunded = REFUNDED, int(response.json().get("refunded") or 0)
     except Exception as exc:
         logger.warning(
