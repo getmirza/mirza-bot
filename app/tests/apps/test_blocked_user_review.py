@@ -27,7 +27,15 @@ SENT = "هزینه‌اش برگشت داده شد"
 
 
 @pytest.fixture
-def world(monkeypatch):
+def clock(monkeypatch):
+    """Return a clock the tests move; blocked.time.time() reads it."""
+    now = [1_800_000_000.0]
+    monkeypatch.setattr(blocked, "time", SimpleNamespace(time=lambda: now[0]))
+    return now
+
+
+@pytest.fixture
+def world(monkeypatch, clock):
     database = AsyncMongoMockClient().review_bot
     monkeypatch.setattr(blocked, "_ledger", lambda: database.delivery)
     monkeypatch.setattr(
@@ -97,7 +105,9 @@ async def to_needs_review(database, admin, monkeypatch, *, notice_ok=True):
     toolkit_says(monkeypatch, 409, "needs_review")
 
 
-async def test_a_failed_admin_send_is_retried_until_it_is_delivered(world, monkeypatch):
+async def test_a_failed_admin_send_is_retried_until_it_is_delivered(
+    world, monkeypatch, clock
+):
     database, admin = world
     await to_needs_review(database, admin, monkeypatch)
     admin.return_value = False  # the messenger is down
@@ -108,6 +118,7 @@ async def test_a_failed_admin_send_is_retried_until_it_is_delivered(world, monke
     assert not row.get("review_notified_at")  # not recorded as told
 
     admin.return_value = True
+    clock[0] += 7200  # the failed notice waits (backoff) before its next try
     await blocked.retry_refunds_once()
     assert (await state(database))["review_notified_at"]
     delivered = admin.await_count
@@ -141,7 +152,10 @@ async def test_a_hard_kill_after_the_claim_is_recovered_when_the_lease_ends(
         {"task_uid": "t"},
         {
             "$unset": {"review_notified_at": ""},
-            "$set": {"review_claimed_at": 1.0},  # claimed long ago, never finished
+            "$set": {
+                "review_claim_owner": "dead",
+                "review_claim_at": 1.0,
+            },  # never finished
         },
     )
     admin.reset_mock()

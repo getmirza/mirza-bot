@@ -222,6 +222,14 @@ class TaskDelivery(BaseEntity):
     refund_state: str | None = None  # pending | refunded | not_charged
     refunded_at: float | None = None
     user_returned_at: float | None = None
+    # Refund recovery (blocked.py): fair rotation of pending refunds, and the
+    # admin notice of a refund that needs a person (claim, backoff, told).
+    last_refund_try_at: float | None = None
+    review_notified_at: float | None = None
+    review_claim_owner: str | None = None
+    review_claim_at: float | None = None
+    next_notice_at: float | None = None
+    notice_failures: int = 0
 
     class Settings:
         indexes: ClassVar[list[IndexModel]] = [
@@ -229,6 +237,16 @@ class TaskDelivery(BaseEntity):
             IndexModel([("task_uid", ASCENDING)], unique=True),
             IndexModel([("meta_data.trace_id", ASCENDING)]),
             IndexModel([("delivery_state", ASCENDING), ("retry_at", ASCENDING)]),
+            # Refund recovery (blocked.retry_refunds_once): money, then notices.
+            IndexModel([
+                ("refund_state", ASCENDING),
+                ("last_refund_try_at", ASCENDING),
+            ]),
+            IndexModel([
+                ("refund_state", ASCENDING),
+                ("review_notified_at", ASCENDING),
+                ("next_notice_at", ASCENDING),
+            ]),
         ]
 
 

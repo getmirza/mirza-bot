@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import uuid
 
 from pymongo.asynchronous.collection import AsyncCollection
 
@@ -47,6 +48,12 @@ RESEND_WINDOW = 3600
 # A review notice claimed this long ago and never finished is claimed again
 # (the process died between the claim and the send).
 REVIEW_CLAIM_LEASE = 300
+# A send is cut before its claim can expire, so a live sender is always the owner.
+REVIEW_SEND_TIMEOUT = 60.0
+# Admin notices tried per recovery pass, and the wait after a failed one.
+NOTICE_BATCH = 20
+NOTICE_BACKOFF_BASE = 30.0
+NOTICE_BACKOFF_MAX = 3600.0
 _REVIEW_TEXT = "هزینه‌اش هنوز برنگشته و برگشتش به بررسی دستی نیاز دارد."
 
 
@@ -283,34 +290,57 @@ def _return_refund_text(states: list[str | None]) -> str:
 
 async def retry_refunds_once(limit: int = 50) -> int:
     """
-    Retry refunds that are not settled, and tell the admin about stuck ones.
+    Retry refunds that are not settled, then tell the admin about stuck ones.
 
-    A refund stays in this loop whatever the delivery state is (a returning
-    user changes it to "retry"): the cost must come back. A refund that needs
-    a person stays until the admin has really been told.
+    Money first: pending refunds are asked in turn (the one asked longest ago
+    first), whatever the delivery state is (a returning user changes it to
+    "retry"). Admin notices have their own small budget and back off when they
+    fail, so a messenger outage cannot hold back a refund.
     """
+    now = time.time()
     rows = (
         await _ledger()
-        .find(
-            {
-                "$or": [
-                    {"refund_state": REFUND_PENDING},
-                    {"refund_state": NEEDS_REVIEW, "review_notified_at": None},
-                ]
-            },
-            {"task_uid": 1, "refund_state": 1},
-        )
-        .to_list(length=limit)
+        .find({"refund_state": REFUND_PENDING}, {"task_uid": 1})
+        .sort("last_refund_try_at", 1)
+        .limit(limit)
+        .to_list(None)
     )
     done = 0
     for row in rows:
-        if row.get("refund_state") == REFUND_PENDING and await request_refund(
-            row["task_uid"]
-        ):
+        await _ledger().update_one(
+            {"task_uid": row["task_uid"]}, {"$set": {"last_refund_try_at": now}}
+        )
+        if await request_refund(row["task_uid"]):
             done += 1
-            continue
-        if await _refund_state(row["task_uid"]) == NEEDS_REVIEW:
-            await _notify_review(row["task_uid"])
+    notices = (
+        await _ledger()
+        .find(
+            {
+                "refund_state": NEEDS_REVIEW,
+                "review_notified_at": None,
+                "$and": [
+                    {
+                        "$or": [
+                            {"next_notice_at": None},
+                            {"next_notice_at": {"$lte": now}},
+                        ]
+                    },
+                    {
+                        "$or": [
+                            {"review_claim_at": None},
+                            {"review_claim_at": {"$lt": now - REVIEW_CLAIM_LEASE}},
+                        ]
+                    },
+                ],
+            },
+            {"task_uid": 1},
+        )
+        .sort("next_notice_at", 1)
+        .limit(NOTICE_BATCH)
+        .to_list(None)
+    )
+    for row in notices:
+        await _notify_review(row["task_uid"])
     return done
 
 
@@ -318,57 +348,91 @@ async def _notify_review(task_uid: str, body: str | None = None) -> None:
     """
     Tell the admin, once, that a refund is stuck and is NOT done.
 
-    The notice is claimed atomically before it is sent (two overlapping passes
-    send one message) and recorded only after the send succeeded (a failed send
-    or a restart leaves it to be sent again). A claim that was never finished
-    expires after ``REVIEW_CLAIM_LEASE`` seconds.
+    The notice is claimed atomically with an owner token before it is sent, so
+    two overlapping passes send one message, and only the owner can finish or
+    release the claim (a sender whose claim expired cannot clear a newer one).
+    The send is cut after ``REVIEW_SEND_TIMEOUT``, shorter than the claim
+    lease. It is recorded as told only after a successful send; a failure
+    releases the claim and waits (exponential backoff) before the next try. A
+    claim never finished expires after ``REVIEW_CLAIM_LEASE`` seconds. Admin
+    notices are at-least-once: a crash after the messenger accepted the message
+    and before the record is written sends it again.
     """
     now = time.time()
+    owner = uuid.uuid4().hex
     claimed = await _ledger().find_one_and_update(
         {
             "task_uid": task_uid,
             "refund_state": NEEDS_REVIEW,
             "review_notified_at": None,
             "$or": [
-                {"review_claimed_at": None},
-                {"review_claimed_at": {"$lt": now - REVIEW_CLAIM_LEASE}},
+                {"review_claim_at": None},
+                {"review_claim_at": {"$lt": now - REVIEW_CLAIM_LEASE}},
             ],
         },
-        {"$set": {"review_claimed_at": now}},
+        {"$set": {"review_claim_owner": owner, "review_claim_at": now}},
     )
     if claimed is None:
         return
     meta = claimed.get("meta_data") or {}
-    sent = False
+    sent = cancelled = False
     try:
         sent = bool(
-            await _tell_admin(
-                str(meta.get("platform") or "telegram"),
-                meta.get("bot_name"),
-                body
-                or f"برگشت هزینهٔ یک نتیجهٔ نرسیده انجام نشد. {_REVIEW_TEXT}\n"
-                f"task: {task_uid}",
+            await asyncio.wait_for(
+                _tell_admin(
+                    str(meta.get("platform") or "telegram"),
+                    meta.get("bot_name"),
+                    body
+                    or f"برگشت هزینهٔ یک نتیجهٔ نرسیده انجام نشد. {_REVIEW_TEXT}\n"
+                    f"task: {task_uid}",
+                ),
+                REVIEW_SEND_TIMEOUT,
             )
         )
-    finally:
-        update = (
-            {
-                "$set": {"review_notified_at": time.time()},
-                "$unset": {"review_claimed_at": ""},
-            }
-            if sent
-            else {"$unset": {"review_claimed_at": ""}}  # send failed: claim again
+    except asyncio.CancelledError:
+        cancelled = True  # a shutdown is not a failure: no backoff
+        raise
+    except Exception:
+        logger.warning(
+            "blocked_user_review_notice_failed task=%s", task_uid, exc_info=True
         )
-        # shield: a cancelled task must still release (or finish) its claim
-        await asyncio.shield(_ledger().update_one({"task_uid": task_uid}, update))
+    finally:
+        failures = int(claimed.get("notice_failures") or 0) + (
+            0 if sent or cancelled else 1
+        )
+        done = {"review_claim_owner": "", "review_claim_at": ""}
+        update: dict = (
+            {"$set": {"review_notified_at": time.time()}, "$unset": done}
+            if sent
+            else {"$unset": done}
+            if cancelled
+            else {
+                "$set": {
+                    "notice_failures": failures,
+                    "next_notice_at": time.time()
+                    + min(
+                        NOTICE_BACKOFF_BASE * 2 ** min(failures, 10), NOTICE_BACKOFF_MAX
+                    ),
+                },
+                "$unset": done,
+            }
+        )
+        # Only the owner may finish or release; shielded so a cancelled task
+        # still does it.
+        await asyncio.shield(
+            _ledger().update_one(
+                {"task_uid": task_uid, "review_claim_owner": owner}, update
+            )
+        )
 
 
 async def _tell_admin(platform: str, bot_name: object, body: str) -> bool:
     """
     Send one plain message to the admin chat of this platform. Never raises.
 
-    Returns True when the message was sent (or no admin chat is set up, so
-    there is nobody to retry for), False when the send failed.
+    Returns True when the message was sent, or when no admin chat is set up
+    (nobody to retry for). Returns False when an admin chat is set up but the
+    message was not sent: a failed send, or no messenger registered yet.
     """
     from apps.ai.routes import _admin_chat_id_for_platform
     from apps.bots.common.renderer_registry import (
@@ -377,12 +441,17 @@ async def _tell_admin(platform: str, bot_name: object, body: str) -> bool:
     )
 
     try:
+        admin_id = _admin_chat_id_for_platform(platform)
+        if not admin_id:
+            logger.warning("blocked_user_admin_notice_skipped (no admin chat)")
+            return True
         renderer = (get_renderer(str(bot_name)) if bot_name else None) or (
             get_renderer_for_platform(platform)
         )
-        admin_id = _admin_chat_id_for_platform(platform)
-        if renderer and admin_id:
-            await renderer.send_text(admin_id, body)
+        if renderer is None:
+            logger.warning("blocked_user_admin_notice_failed (no messenger registered)")
+            return False
+        await renderer.send_text(admin_id, body)
     except Exception:
         logger.warning("blocked_user_admin_notice_failed", exc_info=True)
         return False
