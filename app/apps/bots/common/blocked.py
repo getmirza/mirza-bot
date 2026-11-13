@@ -12,6 +12,9 @@ Now (owner decision, 2026-11-07):
 - The user record keeps ``blocked_at``: when the bot learned it.
 - A finished result that did not arrive is refunded through ai-toolkit
   (``refund_state``: pending, then refunded; the recovery loop retries).
+  ai-toolkit answers 200 only when the coins are back. 503 (pending) is
+  retried; 409 ``needs_review`` stops the retries, is kept as
+  ``refund_state="needs_review"`` and the admin is told it is NOT refunded.
 - The admin gets one message per block: what did not arrive, and the refund.
 - When the user writes to the bot again, their ready results are sent (free,
   they were refunded) and the admin is told.
@@ -36,9 +39,11 @@ logger = logging.getLogger(__name__)
 STATE = "unreachable"
 REFUND_PENDING = "pending"
 REFUNDED = "refunded"
+NEEDS_REVIEW = "needs_review"
 NOT_CHARGED = "not_charged"
 # A returning user's results get this long to arrive before they escalate.
 RESEND_WINDOW = 3600
+_REVIEW_TEXT = "هزینه‌اش هنوز برنگشته و برگشتش به بررسی دستی نیاز دارد."
 
 
 def _chat_values(chat_id: object) -> list[object]:
@@ -82,12 +87,27 @@ async def mark_user_blocked(platform: str, user_id: object) -> bool:
     return result.modified_count > 0
 
 
+def _outcome(response: object) -> str | None:
+    """Return the ``outcome`` field of an ai-toolkit refund answer, if any."""
+    try:
+        body = response.json()  # type: ignore[attr-defined]
+    except ValueError:
+        return None
+    return body.get("outcome") if isinstance(body, dict) else None
+
+
+async def _refund_state(task_uid: str) -> str | None:
+    row = await _ledger().find_one({"task_uid": task_uid}, {"refund_state": 1})
+    return (row or {}).get("refund_state")
+
+
 async def request_refund(task_uid: str) -> bool:
     """
     Ask ai-toolkit to refund an undelivered result. Never raises.
 
     True when the matter is settled (refunded, or there was no charge);
-    False leaves ``refund_state`` pending for the recovery loop.
+    False leaves ``refund_state`` pending for the recovery loop, or sets
+    ``needs_review`` when ai-toolkit says a person must look (no more retries).
     """
     if not Settings.mirza_events_api_key:
         logger.warning("blocked_user_refund_skipped task=%s (no events key)", task_uid)
@@ -102,8 +122,16 @@ async def request_refund(task_uid: str) -> bool:
         # A plain 404 (no such route) means ai-toolkit is older: try later.
         if response.status_code == 404 and "task not found" in response.text:
             state, refunded = NOT_CHARGED, 0
+        elif response.status_code == 409 and _outcome(response) == NEEDS_REVIEW:
+            await _ledger().update_one(
+                {"task_uid": task_uid}, {"$set": {"refund_state": NEEDS_REVIEW}}
+            )
+            logger.warning("blocked_user_refund_needs_review task=%s", task_uid)
+            return False
         else:
-            response.raise_for_status()
+            response.raise_for_status()  # 503 pending: retried later
+            if _outcome(response) in {"pending", NEEDS_REVIEW}:
+                return False  # a 200 must mean "refunded"; do not trust less
             state, refunded = REFUNDED, int(response.json().get("refunded") or 0)
     except Exception as exc:
         logger.warning(
@@ -139,10 +167,19 @@ async def on_unreachable(row: dict) -> None:
             {"$set": {"refund_state": REFUND_PENDING}},
         )
         refunded = await request_refund(row["task_uid"])
-    if first_time:
+    review = (
+        not refunded
+        and is_result(row)
+        and await _refund_state(row["task_uid"]) == NEEDS_REVIEW
+    )
+    if first_time or review:
         if is_result(row):
             outcome = "نتیجهٔ آماده‌اش به او نرسید و " + (
-                "هزینه‌اش برگشت داده شد." if refunded else "برگشت هزینه‌اش در صف است."
+                "هزینه‌اش برگشت داده شد."
+                if refunded
+                else _REVIEW_TEXT
+                if review
+                else "برگشت هزینه‌اش در صف است."
             )
         else:
             outcome = "پیام خطای درخواستش هم به او نرسید."
@@ -231,8 +268,22 @@ async def retry_refunds_once(limit: int = 50) -> int:
     )
     done = 0
     for row in rows:
-        done += await request_refund(row["task_uid"])
+        if await request_refund(row["task_uid"]):
+            done += 1
+        elif await _refund_state(row["task_uid"]) == NEEDS_REVIEW:
+            await _flag_review(row["task_uid"])
     return done
+
+
+async def _flag_review(task_uid: str) -> None:
+    """Tell the admin, once, that a refund is stuck and is NOT done."""
+    row = await _ledger().find_one({"task_uid": task_uid}) or {}
+    meta = row.get("meta_data") or {}
+    await _tell_admin(
+        str(meta.get("platform") or "telegram"),
+        meta.get("bot_name"),
+        f"برگشت هزینهٔ یک نتیجهٔ نرسیده انجام نشد. {_REVIEW_TEXT}\ntask: {task_uid}",
+    )
 
 
 async def _tell_admin(platform: str, bot_name: object, body: str) -> None:

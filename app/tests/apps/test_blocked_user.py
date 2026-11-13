@@ -251,6 +251,12 @@ async def test_any_message_from_the_user_starts_the_return(admin, refund):
         # An ai-toolkit without the refund route: try again later.
         (404, {"detail": "Not Found"}, False, "pending"),
         (503, {"detail": "down"}, False, "pending"),
+        # ai-toolkit (2026-11-13): a refund saas has not accepted is never a 200.
+        (503, {"outcome": "pending", "refunded": 0}, False, "pending"),
+        (409, {"outcome": "needs_review", "needs_review": 1}, False, "needs_review"),
+        (409, {"detail": "task is still running"}, False, "pending"),
+        (200, {"outcome": "pending", "refunded": 0}, False, "pending"),
+        (200, {"outcome": "refunded", "refunded": 2}, True, "refunded"),
     ],
 )
 async def test_refund_answers(status, body, settled, state, monkeypatch):
@@ -286,3 +292,74 @@ async def test_refund_answers(status, body, settled, state, monkeypatch):
             {"X-Mirza-Events-Key": "k"},
         )
     ]
+
+
+def _toolkit_says(monkeypatch, status, body):
+    """Make the real request_refund talk to a fake ai-toolkit."""
+    import contextlib
+
+    import httpx
+
+    from server.config import Settings
+
+    monkeypatch.setattr(Settings, "mirza_events_api_key", "k")
+
+    class Client:
+        async def post(self, url, **kwargs):
+            return httpx.Response(status, json=body, request=httpx.Request("POST", url))
+
+    @contextlib.asynccontextmanager
+    async def fake_client(**_):
+        yield Client()
+
+    monkeypatch.setattr(blocked, "toolkit_client", fake_client)
+
+
+async def test_the_admin_is_not_told_the_cost_was_returned_when_it_was_not(
+    admin, monkeypatch
+):
+    """Pending (503) and needs_review (409) must never read as «refunded»."""
+    for uid, status, body in (
+        ("p1", 503, {"outcome": "pending"}),
+        ("r1", 409, {"outcome": "needs_review"}),
+    ):
+        await BotUser.get_pymongo_collection().delete_many({})
+        await user()
+        token = await task(uid)
+        _toolkit_says(monkeypatch, status, body)
+        await ledger.failed(uid, token, UserIsBlocked("x"))
+        text = admin.await_args.args[2]
+        assert "هزینه‌اش برگشت داده شد" not in text, uid
+        assert (await row(uid))["refund_state"] == (
+            "pending" if status == 503 else "needs_review"
+        )
+    assert "بررسی دستی" in text
+
+
+async def test_needs_review_stops_the_retries_and_is_flagged_once(admin, monkeypatch):
+    await user()
+    token = await task("r2")
+    _toolkit_says(monkeypatch, 503, {"outcome": "pending"})
+    await ledger.failed("r2", token, UserIsBlocked("x"))
+    admin.reset_mock()
+
+    _toolkit_says(monkeypatch, 409, {"outcome": "needs_review"})
+    assert await blocked.retry_refunds_once() == 0
+    assert (await row("r2"))["refund_state"] == "needs_review"
+    assert "بررسی دستی" in admin.await_args.args[2]
+
+    admin.reset_mock()
+    assert await blocked.retry_refunds_once() == 0  # no longer retried
+    admin.assert_not_awaited()
+
+
+async def test_a_pending_refund_is_settled_when_toolkit_finishes_it(admin, monkeypatch):
+    await user()
+    token = await task("p2")
+    _toolkit_says(monkeypatch, 503, {"outcome": "pending"})
+    await ledger.failed("p2", token, UserIsBlocked("x"))
+    assert (await row("p2"))["refund_state"] == "pending"
+
+    _toolkit_says(monkeypatch, 200, {"outcome": "refunded", "refunded": 1})
+    assert await blocked.retry_refunds_once() == 1
+    assert (await row("p2"))["refund_state"] == "refunded"
