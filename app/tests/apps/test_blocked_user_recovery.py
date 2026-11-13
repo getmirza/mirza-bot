@@ -250,3 +250,49 @@ async def test_a_partly_returned_refund_tells_the_admin_how_much_came_back(
     # The return message keeps the same truth.
     await blocked.on_return("telegram", 123)
     assert "1 سکه" in admin.await_args.args[2]
+
+
+async def test_coins_written_to_an_expired_pack_are_named_in_the_admin_message(
+    world, monkeypatch, clock
+):
+    database, admin = world
+    row = await seed(database)
+    toolkit_says(
+        monkeypatch,
+        409,
+        "needs_review",
+        returned_amount="3",
+        manual_amount="0",
+        unusable_amount="2",
+    )
+
+    await blocked.on_unreachable(row)
+
+    text = admin.await_args.args[2]
+    assert "3 سکه برگشت داده شد" in text
+    assert "2 سکه فقط روی بستهٔ منقضی نوشته شد و قابل خرج نیست" in text
+    assert "0 سکه" not in text  # a zero part is not mentioned
+    saved = await state(database)
+    assert saved["refund_unusable_amount"] == "2"
+
+
+async def test_all_three_parts_are_named_when_all_exist(world, monkeypatch, clock):
+    database, admin = world
+    row = await seed(database)
+    toolkit_says(
+        monkeypatch,
+        409,
+        "needs_review",
+        returned_amount="1",
+        manual_amount="3.5",
+        unusable_amount="2",
+    )
+
+    await blocked.on_unreachable(row)
+
+    text = admin.await_args.args[2]
+    assert "1 سکه برگشت داده شد" in text
+    assert "3.5 سکه به بررسی دستی نیاز دارد" in text
+    assert "2 سکه فقط روی بستهٔ منقضی نوشته شد و قابل خرج نیست" in text
+    await blocked.on_return("telegram", 123)
+    assert "2 سکه" in admin.await_args.args[2]

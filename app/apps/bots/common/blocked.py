@@ -119,22 +119,38 @@ def _amount(value: object) -> str | None:
     return format(number.normalize(), "f")
 
 
+def _review_amounts(row: dict) -> dict[str, str]:
+    """Return the non-zero coin parts a refund row knows (returned/manual/unusable)."""
+    parts = {
+        name: _amount(row.get(f"refund_{name}_amount"))
+        for name in ("returned", "manual", "unusable")
+    }
+    return {name: value for name, value in parts.items() if value}
+
+
 def _review_text(row: dict) -> str:
-    """Say what is true: how much came back (if any) and that a person must look."""
-    returned = _amount(row.get("refund_returned_amount"))
-    manual = _amount(row.get("refund_manual_amount"))
-    if returned and manual:
-        return (
-            f"از هزینه‌اش {returned} سکه برگشت داده شد و {manual} سکه "
-            "هنوز برنگشته و به بررسی دستی نیاز دارد."
-        )
-    return _REVIEW_TEXT
+    """Say what is true: which coins came back, are owed, or cannot be spent."""
+    amounts = _review_amounts(row)
+    if not amounts:
+        return _REVIEW_TEXT
+    phrases = {
+        "returned": "{} سکه برگشت داده شد",
+        "manual": "{} سکه به بررسی دستی نیاز دارد",
+        "unusable": "{} سکه فقط روی بستهٔ منقضی نوشته شد و قابل خرج نیست",
+    }
+    parts = [phrases[name].format(value) for name, value in amounts.items()]
+    return "هزینه‌اش کامل برنگشته: " + "، ".join(parts) + "."
 
 
 async def _refund_row(task_uid: str) -> dict:
     row = await _ledger().find_one(
         {"task_uid": task_uid},
-        {"refund_state": 1, "refund_returned_amount": 1, "refund_manual_amount": 1},
+        {
+            "refund_state": 1,
+            "refund_returned_amount": 1,
+            "refund_manual_amount": 1,
+            "refund_unusable_amount": 1,
+        },
     )
     return row or {}
 
@@ -169,7 +185,7 @@ async def request_refund(task_uid: str) -> bool:
             body = response.json() if response.content else {}
             amounts = {
                 f"refund_{kind}_amount": _amount(body.get(f"{kind}_amount"))
-                for kind in ("returned", "manual")
+                for kind in ("returned", "manual", "unusable")
             }
             await _ledger().update_one(
                 {"task_uid": task_uid},
@@ -327,9 +343,7 @@ def _return_refund_text(rows: list[dict]) -> str:
         parts.append(
             f"هزینهٔ {len(reviews)} مورد برنگشته و به بررسی دستی نیاز دارد"
             + "".join(
-                f" ({_review_text(row)})"
-                for row in reviews
-                if _amount(row.get("refund_returned_amount"))
+                f" ({_review_text(row)})" for row in reviews if _review_amounts(row)
             )
         )
     return "؛ ".join(parts) + "."
