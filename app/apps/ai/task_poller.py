@@ -426,6 +426,74 @@ async def _resubmit_if_lost(task: dict, data: dict, now: float) -> bool:
     return True
 
 
+async def _ask_free_choice(task: dict) -> None:
+    """
+    Ask once whether a credit-short transcription may run on the free tier.
+
+    The task stays pending and waits for the tap (see callbacks/free_choice).
+    The ledger marks the question as asked, so later polls stay quiet.
+    """
+    from apps.ai import delivery_ledger, request_events
+    from apps.bots.common import keyboards
+    from apps.bots.common.renderer_registry import get_renderer
+
+    task_uid = task["task_uid"]
+    row = await delivery_ledger.get(task_uid)
+    if row and row.get("processing_state") == "awaiting_choice":
+        await pending_tasks.touch(task_uid)
+        return
+
+    meta = task.get("meta_data") or {}
+    chat_id = _as_chat_id(meta.get("chat_id"))
+    message_id = _as_message_id(meta.get("message_id"))
+    bot_name = meta.get("bot_name")
+    locale = meta.get("locale", "fa")
+    renderer = get_renderer(str(bot_name)) if bot_name else None
+    if not (chat_id and renderer and message_id is not None):
+        # Nobody can answer: end the task explicitly instead of leaving it waiting.
+        logger.error("Poller: free-tier question for %s has no chat to reach", task_uid)
+        await _send_free_choice_answer(task_uid, "decline")
+        await pending_tasks.remove(task_uid)
+        return
+
+    await renderer.edit_message(
+        chat_id,
+        message_id,
+        text("messages.free_choice_question", locale=locale),
+        inline_keyboard=keyboards.free_choice_keyboard(task_uid, locale),
+    )
+    await delivery_ledger.collection().update_one(
+        {"task_uid": task_uid}, {"$set": {"processing_state": "awaiting_choice"}}
+    )
+    await pending_tasks.touch(task_uid)
+    request_events.emit(
+        "free_choice.asked",
+        status="info",
+        refs=[f"task:{task_uid}"],
+        trace_id=meta.get("trace_id"),
+    )
+    logger.info("Poller: free-tier choice asked for task %s", task_uid)
+
+
+async def _handle_free_choice_state(task: dict, data: dict) -> bool:
+    """Handle a credit-short transcription waiting for the free-tier answer."""
+    state = data.get("fallback_state")
+    if state == "declined":
+        # The answer was recorded by the tap handler; the task is closed.
+        await pending_tasks.remove(task["task_uid"])
+        return True
+    if state == "needs_choice":
+        await _ask_free_choice(task)
+        return True
+    return False
+
+
+async def _send_free_choice_answer(task_uid: str, choice: str) -> None:
+    from apps.ai.clients import TranscribeClient
+
+    await TranscribeClient.choose_free_fallback(task_uid, choice)
+
+
 async def _poll_task(task: dict, now: float) -> None:
     """Check one pending task under the trace ID it was submitted with."""
     from utils.clients.toolkit import toolkit_client
@@ -448,6 +516,9 @@ async def _poll_task(task: dict, now: float) -> None:
                 data = resp.json()
         except Exception:
             logger.debug("Poller: failed to fetch %s task %s", label, task["task_uid"])
+            return
+
+        if await _handle_free_choice_state(task, data):
             return
 
         status = data.get("task_status")

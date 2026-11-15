@@ -398,6 +398,22 @@ def with_topup_cta(
     return InlineKeyboard(rows=rows)
 
 
+def free_choice_keyboard(task_uid: str, locale: str = "fa") -> InlineKeyboard:
+    """Confirm (run on the free tier) or decline for a transcription waiting on credit."""
+    return InlineKeyboard(
+        rows=[[
+            InlineButton(
+                button("free_choice_confirm", locale),
+                callback_data=f"ffc:free:{task_uid}",
+            ),
+            InlineButton(
+                button("free_choice_decline", locale),
+                callback_data=f"ffc:decline:{task_uid}",
+            ),
+        ]]
+    )
+
+
 def replay_task_keyboard(task_uid: str) -> InlineKeyboard:
     """Admin alert button that re-runs a failed task for the user."""
     return InlineKeyboard(
