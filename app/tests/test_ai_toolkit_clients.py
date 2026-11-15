@@ -126,6 +126,7 @@ async def test_transcribe_submit_forwards_user_and_metadata() -> None:
             "user_id": "user-1",
             "webhook_url": "https://bot/transcribe",
             "meta_data": {"message_id": 20},
+            "ask_before_free_fallback": True,
             "webhook_custom_headers": _WEBHOOK_HEADERS,
         },
     )
