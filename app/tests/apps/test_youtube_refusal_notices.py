@@ -62,9 +62,12 @@ async def test_rejected_video_gets_plain_message_without_retry_or_admin_alert(
     assert ledger.await_args.args[1] == ledger_code
 
 
-def test_message_says_no_coins_were_used_and_names_no_code():
+def test_message_is_one_short_sentence_and_names_no_code():
+    # Owner 2026-11-15: the earlier text was too long; one plain sentence.
     key = "messages.youtube_no_transcript"
-    for locale in ("fa", "en"):
-        body = text(key, locale=locale)
-        assert ("سکه‌ای کم نشد" if locale == "fa" else "No coins were used") in body
+    fa = text(key, locale="fa")
+    en = text(key, locale="en")
+    assert fa == "🎬 متاسفانه نتونستم برای این ویدئو، متن زیرنویس را بگیرم."
+    assert en == "🎬 Sorry, I couldn't get the captions for this video."
+    for body in (fa, en):
         assert "transcript_language_mismatch" not in body
