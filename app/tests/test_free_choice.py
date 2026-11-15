@@ -199,6 +199,7 @@ class TestFreeChoiceTap:
             patch("apps.ai.delivery_ledger.get", AsyncMock(return_value=_owned_row())),
             patch("apps.ai.clients.toolkit_client", ctx_toolkit),
             patch("apps.ai.pending_tasks.remove", AsyncMock()) as remove,
+            patch("apps.ai.free_choice.restart_clock", AsyncMock()),
         ):
             handled = await free_choice.handle_free_choice_callback(
                 f"ffc:free:{TASK_UID}", _callback(f"ffc:free:{TASK_UID}"), ctx, "fa"
@@ -264,8 +265,8 @@ class TestFreeChoiceTap:
         assert calls == []
         renderer.edit_message.assert_not_awaited()
 
-    async def test_repeated_tap_after_answer_is_quiet(self) -> None:
-        """Toolkit answers 409 once the question is closed: no second message."""
+    async def test_repeated_tap_after_answer_shows_settled_without_buttons(self) -> None:
+        """Toolkit answers 409 once the question is closed: settled, no buttons, no new notice."""
         ctx, renderer = _ctx_with_renderer()
         ctx_toolkit, _calls = _toolkit(
             status=409, body={"error_code": "free_choice_not_pending"}
@@ -287,7 +288,12 @@ class TestFreeChoiceTap:
                 "fa",
             )
         assert handled is True
-        renderer.edit_message.assert_not_awaited()
+        renderer.edit_message.assert_awaited_once()
+        kwargs = renderer.edit_message.await_args.kwargs
+        assert kwargs.get("inline_keyboard") is None
+        assert renderer.edit_message.await_args.args[2] == text(
+            "messages.free_choice_settled", locale="fa"
+        )
         remove.assert_not_awaited()
 
     async def test_toolkit_outage_asks_the_user_to_tap_again(self) -> None:

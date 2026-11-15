@@ -3,8 +3,9 @@ Handle taps on "run this on the free tier?" for a transcription waiting for cred
 
 ``ffc:free:<task>`` runs the task on the free tier (exactly as automatic
 routing did before). ``ffc:decline:<task>`` ends it without processing and
-offers the top-up button. Repeated taps are answered by the toolkit with the
-same state, or 409 once the question is closed, and then change nothing.
+offers the top-up button. The toolkit decides the single winner: a repeated
+or losing tap gets 409, and the message is then shown as settled without
+buttons.
 """
 
 from __future__ import annotations
@@ -13,7 +14,8 @@ import logging
 
 import httpx
 
-from apps.ai import delivery_ledger, pending_tasks, request_events
+from apps.ai import delivery_ledger, request_events
+from apps.ai import free_choice as free_choice_state
 from apps.bots.common import keyboards
 from apps.bots.common.events import CallbackEvent
 from apps.bots.common.handler_context import (
@@ -67,7 +69,12 @@ async def handle_free_choice_callback(
         )
         return True
     if status == 409:
-        # Already answered: the first answer stands and nothing changes here.
+        # Already answered (or closed): show that, and drop the live buttons.
+        await ctx.renderer.edit_message(
+            event.chat_id,
+            event.message_id,
+            text("messages.free_choice_settled", locale=ui_locale),
+        )
         return True
 
     request_events.emit(
@@ -78,6 +85,8 @@ async def handle_free_choice_callback(
         detail=choice,
     )
     if choice == "free":
+        # The free queue may take a while: the wait limit starts again from here.
+        await free_choice_state.restart_clock(task_uid)
         await ctx.renderer.edit_message(
             event.chat_id,
             event.message_id,
@@ -85,13 +94,7 @@ async def handle_free_choice_callback(
         )
         return True
 
-    # Declined: nothing is processed. The user gets a final message, so the
-    # delivery is closed (outcome failed) and no recovery picks it up again.
-    await pending_tasks.remove(task_uid)
-    await delivery_ledger.note_failed(task_uid, "free_choice_declined")
-    await delivery_ledger.collection().update_one(
-        {"task_uid": task_uid}, {"$set": {"delivery_state": "delivered"}}
-    )
+    await free_choice_state.close_declined(task_uid, "free_choice_declined")
     await ctx.renderer.edit_message(
         event.chat_id,
         event.message_id,

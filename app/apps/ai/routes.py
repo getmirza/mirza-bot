@@ -786,12 +786,27 @@ async def _handle_non_completed_status(payload: TaskWebhookPayload) -> None:
     ):
         await _notify_task_progress(payload)
         return
+    if payload.fallback_state == "needs_choice":
+        # Ask now instead of waiting for the poller's next round.
+        from apps.ai import pending_tasks, task_poller
+
+        pending = await pending_tasks.get(payload.uid)
+        if pending:
+            await task_poller.ask_free_choice(pending)
+        return
     logger.warning("Task %s status=%s ignored", payload.uid, payload.task_status)
 
 
 async def _handle_delivery_status(payload: TaskWebhookPayload) -> bool:
     """Handle error and in-progress callbacks before completed-result delivery."""
+    from apps.ai import free_choice
+
     if payload.task_status == "error":
+        # The user's «رد» was answered in the tap handler; this error only
+        # records that decline, so nothing is sent for it.
+        if free_choice.is_declined_report(payload.task_report):
+            logger.info("Task %s: free-tier question declined; nothing to send", payload.uid)
+            return True
         await _notify_task_error(payload)
         return True
     if payload.task_status != "completed":

@@ -426,20 +426,20 @@ async def _resubmit_if_lost(task: dict, data: dict, now: float) -> bool:
     return True
 
 
-async def _ask_free_choice(task: dict) -> None:
+async def ask_free_choice(task: dict) -> None:
     """
     Ask once whether a credit-short transcription may run on the free tier.
 
     The task stays pending and waits for the tap (see callbacks/free_choice).
-    The ledger marks the question as asked, so later polls stay quiet.
+    The ledger is marked as asked only after the question was really shown, so
+    a failed edit is retried on the next poll and never leaves a silent task.
     """
-    from apps.ai import delivery_ledger, request_events
+    from apps.ai import delivery_ledger, free_choice, request_events
     from apps.bots.common import keyboards
     from apps.bots.common.renderer_registry import get_renderer
 
     task_uid = task["task_uid"]
-    row = await delivery_ledger.get(task_uid)
-    if row and row.get("processing_state") == "awaiting_choice":
+    if await free_choice.is_awaiting(task_uid):
         await pending_tasks.touch(task_uid)
         return
 
@@ -452,18 +452,24 @@ async def _ask_free_choice(task: dict) -> None:
     if not (chat_id and renderer and message_id is not None):
         # Nobody can answer: end the task explicitly instead of leaving it waiting.
         logger.error("Poller: free-tier question for %s has no chat to reach", task_uid)
-        await _send_free_choice_answer(task_uid, "decline")
-        await pending_tasks.remove(task_uid)
+        if await _decline_on_toolkit(task_uid):
+            await free_choice.close_declined(task_uid, "free_choice_unreachable")
         return
 
-    await renderer.edit_message(
-        chat_id,
-        message_id,
-        text("messages.free_choice_question", locale=locale),
-        inline_keyboard=keyboards.free_choice_keyboard(task_uid, locale),
-    )
+    try:
+        await renderer.edit_message(
+            chat_id,
+            message_id,
+            text("messages.free_choice_question", locale=locale),
+            inline_keyboard=keyboards.free_choice_keyboard(task_uid, locale),
+        )
+    except Exception:
+        logger.exception(
+            "Poller: could not show the free-tier question for %s", task_uid
+        )
+        return
     await delivery_ledger.collection().update_one(
-        {"task_uid": task_uid}, {"$set": {"processing_state": "awaiting_choice"}}
+        {"task_uid": task_uid}, {"$set": {"processing_state": free_choice.AWAITING}}
     )
     await pending_tasks.touch(task_uid)
     request_events.emit(
@@ -475,23 +481,96 @@ async def _ask_free_choice(task: dict) -> None:
     logger.info("Poller: free-tier choice asked for task %s", task_uid)
 
 
+async def _show_declined(task: dict) -> None:
+    """Show the decline and top-up button; best effort, the delivery is closed."""
+    from apps.bots.common import keyboards
+    from apps.bots.common.renderer_registry import get_renderer
+
+    meta = task.get("meta_data") or {}
+    chat_id = _as_chat_id(meta.get("chat_id"))
+    message_id = _as_message_id(meta.get("message_id"))
+    bot_name = meta.get("bot_name")
+    renderer = get_renderer(str(bot_name)) if bot_name else None
+    if not (chat_id and renderer and message_id is not None):
+        return
+    try:
+        await renderer.edit_message(
+            chat_id,
+            message_id,
+            text(
+                "messages.free_choice_declined",
+                locale=meta.get("locale", "fa"),
+            ),
+            inline_keyboard=keyboards.buy_credits_keyboard(),
+        )
+    except Exception:
+        logger.exception(
+            "Poller: could not show the declined question for %s", task["task_uid"]
+        )
+
+
+async def _decline_on_toolkit(task_uid: str) -> bool:
+    """Tell the toolkit the question is declined; False when not confirmed."""
+    try:
+        await _send_free_choice_answer(task_uid, "decline")
+    except Exception:
+        logger.exception(
+            "Poller: could not decline free-tier question for %s", task_uid
+        )
+        return False
+    return True
+
+
+async def _close_overdue(task: dict) -> None:
+    """Past the wait limit: an unanswered question is declined, the rest time out."""
+    if not await expire_free_choice(task):
+        await _notify_timeout(task)
+
+
+async def expire_free_choice(task: dict) -> bool:
+    """
+    Close a question nobody answered within the wait limit, as a decline.
+
+    Returns False when the task is not waiting for an answer (or the toolkit
+    already has one): the caller then applies the normal timeout.
+    """
+    from apps.ai import free_choice
+
+    task_uid = task["task_uid"]
+    if not await free_choice.is_awaiting(task_uid):
+        return False
+    try:
+        status = await _send_free_choice_answer(task_uid, "decline")
+    except Exception:
+        logger.exception("Poller: could not expire free-tier question for %s", task_uid)
+        return True  # keep the task; the next poll retries
+    if status == 409:
+        return False
+    await _show_declined(task)
+    await free_choice.close_declined(task_uid, "free_choice_expired")
+    logger.warning("Poller: free-tier question for %s expired unanswered", task_uid)
+    return True
+
+
 async def _handle_free_choice_state(task: dict, data: dict) -> bool:
     """Handle a credit-short transcription waiting for the free-tier answer."""
+    from apps.ai import free_choice
+
     state = data.get("fallback_state")
     if state == "declined":
         # The answer was recorded by the tap handler; the task is closed.
-        await pending_tasks.remove(task["task_uid"])
+        await free_choice.close_declined(task["task_uid"], free_choice.DECLINED_CODE)
         return True
     if state == "needs_choice":
-        await _ask_free_choice(task)
+        await ask_free_choice(task)
         return True
     return False
 
 
-async def _send_free_choice_answer(task_uid: str, choice: str) -> None:
+async def _send_free_choice_answer(task_uid: str, choice: str) -> int:
     from apps.ai.clients import TranscribeClient
 
-    await TranscribeClient.choose_free_fallback(task_uid, choice)
+    return await TranscribeClient.choose_free_fallback(task_uid, choice)
 
 
 async def _poll_task(task: dict, now: float) -> None:
@@ -501,7 +580,7 @@ async def _poll_task(task: dict, now: float) -> None:
     with work_scope("job.task_poll", (task.get("meta_data") or {}).get("trace_id")):
         submitted_at = task.get("submitted_at", now)
         if now - submitted_at > MAX_TASK_AGE_SECONDS:
-            await _notify_timeout(task)
+            await _close_overdue(task)
             return
 
         mapped = _FETCH_MAP.get(task["task_type"])
