@@ -144,12 +144,18 @@ class TestPollerAsksOnce:
         env.renderer.edit_message.assert_not_awaited()
         env.touch.assert_awaited_once_with(TASK_UID)
 
-    async def test_declined_task_is_dropped_without_a_message(self) -> None:
+    async def test_declined_task_shows_the_decline_then_closes(self) -> None:
+        """The toolkit expired the question while the bot was down: say so, then close."""
         body = {"task_status": "error", "fallback_state": "declined"}
-        with _poller_env(row=None, toolkit_body=body) as env:
+        with _poller_env(row={"processing_state": "awaiting_choice"}, toolkit_body=body) as env:
             await task_poller._poll_task(_poll_task_dict(), now=1_010.0)
+        env.renderer.edit_message.assert_awaited_once()
+        args = env.renderer.edit_message.await_args
+        assert args.args[2] == text("messages.free_choice_declined", locale="fa")
+        labels = [b.label for r in args.kwargs["inline_keyboard"].rows for b in r]
+        assert labels == [button("buy_credits", "fa")]
         env.remove.assert_awaited_once_with(TASK_UID)
-        env.renderer.edit_message.assert_not_awaited()
+        env.ledger.update_one.assert_awaited()  # delivery closed, not pending
 
     async def test_free_run_keeps_normal_progress(self) -> None:
         body = {"task_status": "processing", "fallback_state": "queued"}

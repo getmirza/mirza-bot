@@ -558,7 +558,10 @@ async def _handle_free_choice_state(task: dict, data: dict) -> bool:
 
     state = data.get("fallback_state")
     if state == "declined":
-        # The answer was recorded by the tap handler; the task is closed.
+        # Declined by the tap, or expired by the toolkit while the bot was down.
+        # The user must learn the outcome either way; showing it again is a
+        # plain edit to the same message.
+        await _show_declined(task)
         await free_choice.close_declined(task["task_uid"], free_choice.DECLINED_CODE)
         return True
     if state == "needs_choice":

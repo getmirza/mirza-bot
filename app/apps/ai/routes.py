@@ -799,14 +799,7 @@ async def _handle_non_completed_status(payload: TaskWebhookPayload) -> None:
 
 async def _handle_delivery_status(payload: TaskWebhookPayload) -> bool:
     """Handle error and in-progress callbacks before completed-result delivery."""
-    from apps.ai import free_choice
-
     if payload.task_status == "error":
-        # The user's «رد» was answered in the tap handler; this error only
-        # records that decline, so nothing is sent for it.
-        if free_choice.is_declined_report(payload.task_report):
-            logger.info("Task %s: free-tier question declined; nothing to send", payload.uid)
-            return True
         await _notify_task_error(payload)
         return True
     if payload.task_status != "completed":
@@ -820,6 +813,17 @@ async def _deliver_result(
     payload: TaskWebhookPayload, content_type: str, source: str = "webhook"
 ) -> None:
     """Deliver one task callback; ``source`` is ``webhook`` or ``poll``."""
+    from apps.ai import free_choice
+
+    # Checked before any ledger write or message edit: the user's «رد» was
+    # answered in the tap handler, and this error only records that decline.
+    if payload.task_status == "error" and free_choice.is_declined_report(
+        payload.task_report
+    ):
+        logger.info(
+            "Task %s: free-tier question declined; nothing to send", payload.uid
+        )
+        return
     async with task_lifecycle.delivery_scope(
         payload.uid,
         content_type,

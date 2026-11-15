@@ -211,13 +211,33 @@ async def test_decline_error_webhook_sends_nothing() -> None:
     payload = TaskWebhookPayload(
         uid=TASK_UID, task_status="error", task_report="free_choice_declined"
     )
+    claim = AsyncMock(return_value="token")
+    failed = AsyncMock()
+    register = AsyncMock()
+    progress = AsyncMock()
+    pending = {
+        "task_uid": TASK_UID,
+        "task_type": "transcribe",
+        "user_id": OWNER,
+        "meta_data": {"chat_id": 77, "message_id": 88, "bot_name": "telegram"},
+    }
     with (
+        patch("apps.ai.pending_tasks.get", AsyncMock(return_value=pending)),
+        patch("apps.ai.delivery_ledger.register", register),
+        patch("apps.ai.delivery_ledger.claim", claim),
+        patch("apps.ai.delivery_ledger.failed", failed),
+        patch.object(routes, "_notify_task_progress", progress),
         patch.object(routes, "_notify_task_error", AsyncMock()) as notify_error,
         patch.object(routes, "_resolve_delivery_meta", AsyncMock()) as resolve,
     ):
-        handled = await routes._handle_delivery_status(payload)
-    assert handled is True
-    notify_error.assert_not_awaited()  # no quota message, no admin alert
+        await routes._deliver_result(payload, "voice")
+    # The decline record never touches the delivery: no ledger claim, no
+    # "delivering" edit, no failed/escalation, no quota or admin notice.
+    register.assert_not_awaited()
+    claim.assert_not_awaited()
+    progress.assert_not_awaited()
+    failed.assert_not_awaited()
+    notify_error.assert_not_awaited()
     resolve.assert_not_awaited()
 
 
