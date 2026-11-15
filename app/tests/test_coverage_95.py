@@ -2246,6 +2246,11 @@ class TestMoreBranchesTo95:
                 AsyncMock(side_effect=RuntimeError("x")),
             ),
             patch("apps.ai.pending_tasks.remove", AsyncMock()) as remove,
+            # Since aea7310 only a trusted (registered) task is routed.
+            patch(
+                "apps.ai.pending_tasks.get",
+                AsyncMock(return_value={"meta_data": {"chat_id": 1, "bot_name": "b"}}),
+            ),
         ):
             await _deliver_result(payload, "document")
         remove.assert_awaited()

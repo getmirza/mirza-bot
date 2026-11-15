@@ -872,6 +872,7 @@ async def _deliver_result(
                         payload.uid, token, RuntimeError("No confirmed final output")
                     )
             except Exception as exc:
+                task_lifecycle.mark_errored()
                 await delivery_ledger.failed(payload.uid, token, exc)
                 logger.exception("Delivery attempt failed for %s", payload.uid)
 
@@ -1262,7 +1263,7 @@ _LOCAL_STT_REFUSALS = {
     "unsupported_language": "messages.stt_language_unsupported",
     "no_clear_speech": "messages.stt_no_clear_speech",
     # YouTube: only a translated track exists, or no transcript at all.
-    "transcript_language_mismatch": "messages.youtube_transcript_language_mismatch",
+    "transcript_language_mismatch": "messages.youtube_no_transcript",
     "no_transcript": "messages.youtube_no_transcript",
 }
 _NO_TRANSCRIPT_PREFIX = "No transcript found for video ID"
@@ -1452,7 +1453,7 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
             error_text=text(
                 "messages.openrouter_unavailable"
                 if upstream_credit
-                else "messages.youtube_transcript_language"
+                else "messages.youtube_no_transcript"
                 if transcript_mismatch
                 else "messages.link_access_denied",
                 locale=str(meta.get("locale") or "fa"),

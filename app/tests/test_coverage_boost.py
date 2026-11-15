@@ -955,13 +955,17 @@ class TestTaskPollerCoverage:
         elapsed)" edit -- providers like Soniox only webhook once at the
         very end, so without this a long job looks stuck to the user for
         its entire duration.
+
+        Since e433287 a transcription edits only on a new authoritative phase
+        (tests/test_poller_routes.py); the interval heartbeat covers the other
+        task types, so this uses a long OCR job.
         """
         from apps.ai import task_poller
 
         now = time.time()
         processing = {
             "task_uid": "p1",
-            "task_type": "transcribe",
+            "task_type": "ocr",
             "submitted_at": now - task_poller.PROGRESS_NOTIFY_INTERVAL - 1,
             "meta_data": {
                 "chat_id": 1,

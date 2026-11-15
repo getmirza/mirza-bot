@@ -381,6 +381,12 @@ def mark_duplicate() -> None:
         probe.duplicate = True
 
 
+def mark_errored() -> None:
+    """Record that delivery crashed even though the caller caught the error."""
+    if probe := _current():
+        probe.errored = True
+
+
 def mark_chained() -> None:
     """Record that a follow-up task took over and nothing is sent here."""
     if probe := _current():

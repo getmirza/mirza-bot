@@ -49,7 +49,8 @@ async def test_prefers_cached_raw_markdown_over_downloaded_message() -> None:
 
 
 @pytest.mark.asyncio
-async def test_falls_back_to_download_document_when_cache_misses() -> None:
+async def test_cache_miss_does_not_fall_back_to_download_document() -> None:
+    """Since aea7310 a missing artifact must never become fresh processing."""
     ctx = type("Ctx", (), {"renderer": _RendererWithDownload()})()
     with patch(
         "apps.bots.common.context.get_artifact_by_platform_message",
@@ -57,7 +58,7 @@ async def test_falls_back_to_download_document_when_cache_misses() -> None:
     ):
         content = await _get_content(_event(), ctx)
 
-    assert "Stripped Heading" in content
+    assert content == ""
 
 
 class _RendererWithAttachedFile:
@@ -72,12 +73,12 @@ class _RendererWithAttachedFile:
 
 
 @pytest.mark.asyncio
-async def test_falls_back_to_attached_file_when_cache_misses() -> None:
+async def test_cache_miss_does_not_fall_back_to_attached_file() -> None:
     """
-    On Bale (no generic get-message-by-id), re-download by file_id instead.
+    Callback files are not an authorization boundary (aea7310).
 
-    Preferred over download_document once the callback carries a file_id
-    (see CallbackEvent.file / normalize_bale_callback).
+    A missing/foreign/expired artifact returns no content instead of the
+    re-downloaded attachment.
     """
     file_ref = FileRef(file_id="file-abc", file_name="result.md")
     ctx = type(
@@ -89,7 +90,7 @@ async def test_falls_back_to_attached_file_when_cache_misses() -> None:
     ):
         content = await _get_content(_event(file=file_ref), ctx)
 
-    assert content == "# Real content"
+    assert content == ""
 
 
 class _RendererWithFailingAttachedFile:
@@ -101,7 +102,7 @@ class _RendererWithFailingAttachedFile:
 
 
 @pytest.mark.asyncio
-async def test_falls_back_to_download_document_when_attached_file_fails() -> None:
+async def test_failed_attachment_does_not_fall_back_to_download_document() -> None:
     file_ref = FileRef(file_id="file-abc", file_name="result.md")
     ctx = type("Ctx", (), {"renderer": _RendererWithFailingAttachedFile()})()
     with patch(
@@ -110,11 +111,11 @@ async def test_falls_back_to_download_document_when_attached_file_fails() -> Non
     ):
         content = await _get_content(_event(file=file_ref), ctx)
 
-    assert content == "fallback via download_document"
+    assert content == ""
 
 
 @pytest.mark.asyncio
-async def test_falls_back_when_artifact_lookup_fails() -> None:
+async def test_artifact_lookup_failure_does_not_fall_back() -> None:
     ctx = type("Ctx", (), {"renderer": _RendererWithDownload()})()
     with patch(
         "apps.bots.common.context.get_artifact_by_platform_message",
@@ -122,4 +123,4 @@ async def test_falls_back_when_artifact_lookup_fails() -> None:
     ):
         content = await _get_content(_event(), ctx)
 
-    assert "Stripped Heading" in content
+    assert content == ""

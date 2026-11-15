@@ -366,7 +366,9 @@ class TestGetContentSkipsBinary:
         ):
             content = await get_content(event, _ctx(Renderer()))
 
-        assert content == "caption"
+        # Neither the docx bytes nor the callback caption become content:
+        # without a stored artifact nothing is processed again (aea7310).
+        assert content == ""
 
 
 class TestTelegramCallbackCarriesDocumentFile:
