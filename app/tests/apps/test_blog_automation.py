@@ -65,6 +65,20 @@ def test_new_editorial_calendar_covers_the_next_thirty_daily_proposals() -> None
     )
 
 
+def test_mlops_series_covers_every_day_with_complete_plans() -> None:
+    from datetime import date, timedelta
+
+    start = date(2026, 11, 18)
+    dates = [(start + timedelta(days=offset)).isoformat() for offset in range(14)]
+    plans = [blog_automation.EDITORIAL_CALENDAR[day] for day in dates]
+
+    assert all(plan["pillar"].startswith("MLOps") for plan in plans)
+    assert all(plan["title"] and plan["deliverable"] and plan["audience"] for plan in plans)
+    # The owner asked for these three themes explicitly.
+    pillars = " ".join(plan["pillar"] for plan in plans)
+    assert "parallelism" in pillars and "caching" in pillars and "overload" in pillars
+
+
 @pytest.mark.asyncio
 async def test_daily_hook_generates_article_proposal_without_user_topic() -> None:
     renderer = AsyncMock()
