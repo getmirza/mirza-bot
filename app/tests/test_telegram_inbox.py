@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from pyrogram.storage import UpdateState
 
 from apps.bots.common.events import MessageEvent, Sender
 from apps.bots.common.models import MessageLog
@@ -540,6 +541,9 @@ def test_shutdown_drains_resumed_telegram_messages() -> None:
     assert _resume_tasks_of([gw, MagicMock()]) == {task}  # type: ignore[list-item]
 
 
+BOT_STATE = UpdateState(0, 100, 0, 1700000000, 5)  # the bot's own position
+
+
 def fake_storage(states: list | None = None) -> SimpleNamespace:
     return SimpleNamespace(
         get_update_states=AsyncMock(return_value=states or []),
@@ -554,11 +558,11 @@ async def test_gateway_starts_without_inline_catch_up_and_stops_it() -> None:
     client.stop = AsyncMock()
     client.invoke = AsyncMock()
     client.get_me = AsyncMock(return_value=SimpleNamespace(id=1, username="b"))
-    client.storage = fake_storage(["saved-state"])
+    client.storage = fake_storage([BOT_STATE])
     commit = client.storage.save
     in_recovery = asyncio.Event()
 
-    async def recover_gaps() -> tuple[int, int]:
+    async def recover_gaps(ids: object = None) -> tuple[int, int]:
         in_recovery.set()
         await asyncio.Event().wait()
         return (0, 0)
@@ -574,7 +578,7 @@ async def test_gateway_starts_without_inline_catch_up_and_stops_it() -> None:
         # Kurigram's own catch-up would run inside start(), unguarded.
         assert client_cls.call_args.kwargs["skip_updates"] is True
         assert gw._bot_user_id == 1  # set before the catch-up replays
-        client.storage.set_update_state.assert_awaited_once_with(["saved-state"])
+        client.storage.set_update_state.assert_awaited_once_with([BOT_STATE])
         assert client.storage.save is not commit  # commit deferred meanwhile
         resume_task, catchup = gw._resume_task, gw._catchup_task
         assert resume_task is not None
@@ -594,10 +598,10 @@ async def test_catch_up_retries_with_backoff_and_never_fails_the_bot(
     flood = type("FloodWait", (Exception,), {})("wait")
     flood.value = 0.2  # type: ignore[attr-defined]
     client = MagicMock()
-    client.storage = fake_storage(["s"])
+    client.storage = fake_storage([BOT_STATE])
     client.recover_gaps = AsyncMock(side_effect=[flood, (5, 1)])
     gw = make_gateway(Recorder(), FakeClient())
-    await gw._catch_up(client, ["s"])
+    await gw._catch_up(client, [BOT_STATE])
     assert "retrying in 0.2s" in logs.text  # at least what FloodWait asked
     assert client.storage.set_update_state.await_count == 2
     assert "recovered (5, 1)" in logs.text
@@ -614,9 +618,10 @@ async def test_catch_up_that_hangs_is_timed_out(
     monkeypatch.setattr(gateway_module, "CATCHUP_RETRY_DELAYS", (0.0,))
     monkeypatch.setattr(gateway_module, "CATCHUP_TIMEOUT_SECONDS", 0.01)
     client = MagicMock()
-    client.storage = fake_storage()
+    client.storage = fake_storage([BOT_STATE])
 
-    async def loop_forever() -> None:  # PersistentTimestampOutdated loop
+    # PersistentTimestampOutdated loop
+    async def loop_forever(ids: object = None) -> None:
         await asyncio.Event().wait()
 
     client.recover_gaps = loop_forever
@@ -734,10 +739,10 @@ async def test_start_snapshots_the_session_before_connecting(tmp_path: Path) -> 
     client.stop = AsyncMock()
     client.invoke = AsyncMock()
     client.get_me = AsyncMock(return_value=SimpleNamespace(id=1, username="b"))
-    client.storage = fake_storage(["moved-by-live-updates"])
+    client.storage = fake_storage([BOT_STATE])
     done = asyncio.Event()
 
-    async def recover_gaps() -> tuple[int, int]:
+    async def recover_gaps(ids: object = None) -> tuple[int, int]:
         done.set()
         return (0, 0)
 
@@ -757,6 +762,42 @@ async def test_start_snapshots_the_session_before_connecting(tmp_path: Path) -> 
         await asyncio.wait_for(done.wait(), timeout=1.0)
         await gw.stop()
         await asyncio.wait_for(run, timeout=1.0)
-    client.storage.get_update_states.assert_not_awaited()
+    # Only the recovery reads the storage (to pick the rows it can
+    # recover); the snapshot itself came from the file.
+    client.storage.get_update_states.assert_awaited_once_with()
     ((restored,), _) = client.storage.set_update_state.await_args
     assert [s.pts for s in restored] == [100]  # the file, not the live state
+
+
+async def test_catch_up_skips_a_channel_position_without_pts() -> None:
+    """
+    A channel row with only ``qts`` (MIRZA-BOT-1M) must not break catch-up.
+
+    Kurigram saves (channel_id, pts=None, qts) for a qts-only channel update
+    (e.g. the bot added to a channel); its ``recover_gaps`` then builds
+    ``GetChannelDifference(pts=None)``, which fails to serialize on every
+    attempt, so the bot's own missed messages were never recovered either.
+    """
+    from pyrogram import Client, raw
+
+    client = Client("t", api_id=1, api_hash="h", bot_token="t", in_memory=True)
+    await client.storage.open()
+    snapshot = [
+        UpdateState(-1003011431904, None, 1022902737, None, None),
+        UpdateState(0, 21142, 1022902736, 1795188757, 0),
+    ]
+    sent: list[str] = []
+
+    async def invoke(query: object) -> object:
+        query.write()  # type: ignore[attr-defined]  # serialized like the session does
+        sent.append(type(query).__name__)
+        return raw.types.updates.DifferenceEmpty(date=1795188800, seq=0)
+
+    client.invoke = invoke  # type: ignore[method-assign]
+    client.resolve_peer = AsyncMock(  # type: ignore[method-assign]
+        return_value=raw.types.InputPeerChannel(channel_id=3011431904, access_hash=1)
+    )
+    gw = make_gateway(Recorder(), FakeClient())
+    assert await gw._recover_once(client, snapshot) == (0, 0)
+    assert sent == ["GetDifference"]  # the bot's own position is recovered
+    await client.storage.close()
