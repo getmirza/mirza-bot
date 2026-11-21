@@ -84,6 +84,13 @@ async def handle_contact_event(
     await finish_onboarding(event, ctx, locale, bot_user, is_new)
 
 
+def _is_private_chat(event: MessageEvent | CallbackEvent) -> bool:
+    """Callbacks carry no chat type; a private chat's id is the user's id."""
+    if isinstance(event, MessageEvent):
+        return event.chat_type == "private"
+    return event.sender is not None and str(event.chat_id) == str(event.sender.id)
+
+
 async def finish_onboarding(
     event: MessageEvent | CallbackEvent,
     ctx: BotRuntimeContext,
@@ -159,7 +166,7 @@ async def finish_onboarding(
                 "Failed to redeem pending gift code for %s", bot_user.usso_user_id
             )
 
-    if getattr(event, "chat_type", "private") != "private":
+    if not _is_private_chat(event):
         return
     await send_main_menu(
         ctx,

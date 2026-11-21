@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
+import weakref
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -23,6 +25,11 @@ from apps.bots.common.models import BotUser
 from utils.i18n import text
 
 logger = logging.getLogger(__name__)
+
+# One signup at a time per messenger user (the bot runs as one process).
+_signup_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
+    weakref.WeakValueDictionary()
+)
 
 
 class EventRenderer(Protocol):
@@ -191,11 +198,7 @@ async def onboard_or_prompt(
     require a phone, bot senders, and a USSO outage fall back to the
     contact prompt.
     """
-    from apps.bots.common import referrals
-    from apps.bots.common.onboarding import (
-        allows_contactless_signup,
-        get_or_create_bot_user_from_messenger,
-    )
+    from apps.bots.common.onboarding import allows_contactless_signup
 
     sender = event.sender
     if (
@@ -206,6 +209,35 @@ async def onboard_or_prompt(
         await prompt_contact(ctx, event, locale)
         return False
     messenger_id = str(sender.id)
+    key = f"{event.platform}:{messenger_id}"
+    lock = _signup_locks.setdefault(key, asyncio.Lock())
+    async with lock:
+        return await _onboard_locked(ctx, event, locale, messenger_id)
+
+
+async def _onboard_locked(
+    ctx: BotRuntimeContext,
+    event: MessageEvent | CallbackEvent,
+    locale: str,
+    messenger_id: str,
+) -> bool:
+    from apps.bots.common import referrals
+    from apps.bots.common.onboarding import (
+        get_bot_user,
+        get_or_create_bot_user_from_messenger,
+    )
+
+    # Several first messages (an album, forwards) arrive together: only the
+    # first one signs up, the others carry on with the account it made.
+    status, verified = await resolve_verified_user(event)
+    if status == VerifiedUserStatus.ok and verified is not None:
+        return True
+    existing = await get_bot_user(messenger_id)
+    if existing is not None and existing.usso_user_id:
+        # A known account USSO no longer finds by messenger id: recover it by
+        # phone as before instead of creating a fresh, empty account.
+        await prompt_contact(ctx, event, locale)
+        return False
     referral_code = await referrals.pop_pending_referral(event.platform, messenger_id)
     try:
         bot_user, is_new = await get_or_create_bot_user_from_messenger(

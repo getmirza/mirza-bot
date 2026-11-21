@@ -119,28 +119,107 @@ def _ctx(platform: str) -> SimpleNamespace:
     return SimpleNamespace(platform=platform, renderer=renderer)
 
 
-@pytest.mark.asyncio
-async def test_telegram_onboards_without_asking_for_contact() -> None:
-    ctx = _ctx("telegram")
-    bot_user = BotUser(user_id="usso-1", usso_user_id="usso-1")
-    with (
+def _signup_patches(existing: BotUser | None = None, resolved=None):
+    status = resolved or (VerifiedUserStatus.needs_contact, None)
+    return (
+        patch.object(
+            handler_context, "resolve_verified_user", AsyncMock(return_value=status)
+        ),
+        patch(
+            "apps.bots.common.onboarding.get_bot_user",
+            AsyncMock(return_value=existing),
+        ),
         patch(
             "apps.bots.common.onboarding.get_or_create_bot_user_from_messenger",
-            AsyncMock(return_value=(bot_user, True)),
-        ) as create,
-        patch(
-            "apps.bots.common.handlers.contact.finish_onboarding", AsyncMock()
-        ) as finish,
+            AsyncMock(return_value=(BotUser(user_id="u", usso_user_id="u"), True)),
+        ),
+        patch("apps.bots.common.handlers.contact.finish_onboarding", AsyncMock()),
         patch(
             "apps.bots.common.referrals.pop_pending_referral",
             AsyncMock(return_value=None),
         ),
-    ):
+    )
+
+
+@pytest.mark.asyncio
+async def test_telegram_onboards_without_asking_for_contact() -> None:
+    ctx = _ctx("telegram")
+    p_resolve, p_get, p_create, p_finish, p_ref = _signup_patches()
+    with p_resolve, p_get, p_create as create, p_finish as finish, p_ref:
         done = await handler_context.onboard_or_prompt(ctx, _event(), "fa")
     assert done is True
     create.assert_awaited_once()
     finish.assert_awaited_once()
     ctx.renderer.send_contact_request.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_known_account_missing_in_usso_is_recovered_by_phone() -> None:
+    """Never swap an existing user onto a fresh, empty account."""
+    ctx = _ctx("telegram")
+    legacy = BotUser(user_id="old", usso_user_id="old", phone_verified=True)
+    p_resolve, p_get, p_create, p_finish, p_ref = _signup_patches(existing=legacy)
+    with p_resolve, p_get, p_create as create, p_finish, p_ref:
+        done = await handler_context.onboard_or_prompt(ctx, _event(), "fa")
+    assert done is False
+    create.assert_not_called()
+    ctx.renderer.send_contact_request.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_parallel_first_messages_sign_up_once() -> None:
+    import asyncio
+
+    ctx = _ctx("telegram")
+    made: list[BotUser] = []
+    verified = SimpleNamespace(usso_uid="u", bot_user=BotUser(user_id="u"))
+
+    async def resolve(_event: object) -> tuple:
+        if made:
+            return VerifiedUserStatus.ok, verified
+        return VerifiedUserStatus.needs_contact, None
+
+    async def create(_event: object, referrer_code: object = None) -> tuple:
+        await asyncio.sleep(0)
+        made.append(BotUser(user_id="u", usso_user_id="u"))
+        return made[-1], True
+
+    _, p_get, _, p_finish, p_ref = _signup_patches()
+    with (
+        patch.object(handler_context, "resolve_verified_user", resolve),
+        p_get,
+        patch(
+            "apps.bots.common.onboarding.get_or_create_bot_user_from_messenger",
+            create,
+        ),
+        p_finish as finish,
+        p_ref,
+    ):
+        results = await asyncio.gather(
+            *(handler_context.onboard_or_prompt(ctx, _event(), "fa") for _ in range(3))
+        )
+    assert results == [True, True, True]
+    assert len(made) == 1
+    finish.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_no_welcome_menu_for_callback_in_group() -> None:
+    from apps.bots.common.events import CallbackEvent
+    from apps.bots.common.handlers import contact
+
+    group_tap = CallbackEvent(chat_id=-100, message_id=5, sender=Sender(id="123"))
+    with (
+        patch.object(contact, "send_main_menu", AsyncMock()) as menu,
+        patch.object(contact.team_invites, "pop_pending_invite", AsyncMock()),
+        patch.object(
+            contact.referrals, "pop_pending_gift", AsyncMock(return_value=None)
+        ),
+    ):
+        await contact.finish_onboarding(
+            group_tap, _ctx("telegram"), "fa", BotUser(user_id="u"), False
+        )
+    menu.assert_not_called()
 
 
 @pytest.mark.asyncio
