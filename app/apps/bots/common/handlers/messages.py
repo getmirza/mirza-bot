@@ -29,7 +29,7 @@ from apps.bots.common.handler_context import (
     bot_return_url,
     event_user_id,
     is_command,
-    prompt_contact,
+    onboard_or_prompt,
     require_verified_user,
     sent_message_id,
     strip_bot_mention,
@@ -43,6 +43,7 @@ from apps.bots.common.handlers.menu import (
 from apps.bots.common.menu import resolve_menu_action
 from apps.bots.common.models import BotUser
 from apps.bots.common.onboarding import (
+    allows_contactless_signup,
     is_typed_phone_rejection,
     typed_phone_rejection_message,
 )
@@ -166,7 +167,7 @@ async def _handle_start_command(
             )
         if gift_code and messenger_id:
             await referrals.stash_pending_gift(event.platform, messenger_id, gift_code)
-        await prompt_contact(ctx, event, locale)
+        await onboard_or_prompt(ctx, event, locale)
         return
     if status == VerifiedUserStatus.no_platform_user:
         await ctx.renderer.send_text(
@@ -948,7 +949,9 @@ async def _handle_early_message(
 
     if await handle_blog_message(event, ctx):
         return True
-    if not is_typed_phone_rejection(text_value):
+    if allows_contactless_signup(event.platform) or not is_typed_phone_rejection(
+        text_value
+    ):
         return False
     rejection = typed_phone_rejection_message(locale)
     if event.chat_type == "private":

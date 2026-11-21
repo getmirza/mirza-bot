@@ -15,7 +15,7 @@ from apps.accounts.handlers import (
 )
 from apps.bots.common import models
 from apps.bots.common.events import CallbackEvent, InlineQueryEvent, MessageEvent
-from apps.bots.common.onboarding import get_bot_user
+from apps.bots.common.onboarding import allows_contactless_signup, get_bot_user
 
 logger = logging.getLogger(__name__)
 
@@ -211,6 +211,13 @@ async def _repair_local_only_usso_link(
     return bot_user
 
 
+def _identity_verified(bot_user: models.BotUser, platform: str) -> bool:
+    """Return True for a verified phone or a contactless-signup messenger."""
+    if bot_user.phone_verified:
+        return True
+    return allows_contactless_signup(platform) and bool(bot_user.usso_user_id)
+
+
 async def resolve_verified_user(
     event: PlatformEvent,
 ) -> tuple[VerifiedUserStatus, VerifiedUser | None]:
@@ -225,7 +232,7 @@ async def resolve_verified_user(
         return VerifiedUserStatus.no_platform_user, None
 
     bot_user = await get_bot_user(messenger_id)
-    if not bot_user or not bot_user.phone_verified:
+    if not bot_user or not _identity_verified(bot_user, event.platform):
         return VerifiedUserStatus.needs_contact, None
 
     bot_user = await _repair_local_only_usso_link(

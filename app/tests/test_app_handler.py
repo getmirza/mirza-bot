@@ -160,8 +160,10 @@ async def test_handle_message_start_command() -> None:
 
 @pytest.mark.asyncio
 async def test_handle_message_start_without_user_requests_contact() -> None:
+    """Bale still signs up with a shared contact."""
     renderer = FakeRenderer()
     event = MessageEvent(
+        platform="bale",
         chat_id=100,
         message_id=10,
         text="/start",
@@ -476,6 +478,7 @@ async def test_bot_sender_cannot_use_message_handler() -> None:
 async def test_typed_phone_rejection_shows_contact_keyboard() -> None:
     renderer = FakeRenderer()
     event = MessageEvent(
+        platform="bale",
         chat_id=10,
         message_id=20,
         text="+989121234567",
