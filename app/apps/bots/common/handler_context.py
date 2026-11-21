@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 from typing import Protocol
@@ -20,6 +21,8 @@ from apps.bots.common.events import (
 from apps.bots.common.keyboards import InlineKeyboard, ReplyKeyboard
 from apps.bots.common.models import BotUser
 from utils.i18n import text
+
+logger = logging.getLogger(__name__)
 
 
 class EventRenderer(Protocol):
@@ -176,22 +179,67 @@ async def prompt_contact(
     )
 
 
+async def onboard_or_prompt(
+    ctx: BotRuntimeContext,
+    event: MessageEvent | CallbackEvent,
+    locale: str,
+) -> bool:
+    """
+    Create the account from the messenger id, or ask for the contact.
+
+    Returns True when the user now has an account. Platforms that still
+    require a phone, bot senders, and a USSO outage fall back to the
+    contact prompt.
+    """
+    from apps.bots.common import referrals
+    from apps.bots.common.onboarding import (
+        allows_contactless_signup,
+        get_or_create_bot_user_from_messenger,
+    )
+
+    sender = event.sender
+    if (
+        not allows_contactless_signup(event.platform)
+        or sender is None
+        or sender.is_bot
+    ):
+        await prompt_contact(ctx, event, locale)
+        return False
+    messenger_id = str(sender.id)
+    referral_code = await referrals.pop_pending_referral(event.platform, messenger_id)
+    try:
+        bot_user, is_new = await get_or_create_bot_user_from_messenger(
+            event, referrer_code=referral_code
+        )
+    except Exception as exc:
+        logger.exception("Contactless signup failed for %s", messenger_id)
+        if referral_code:
+            await referrals.stash_pending_referral(
+                event.platform, messenger_id, referral_code
+            )
+        from apps.ai import request_events
+
+        request_events.emit(
+            "signup", status="fail", detail=type(exc).__name__,
+            refs=[f"chat:{event.platform}:{event.chat_id}"],
+        )  # fmt: skip
+        await ctx.renderer.send_text(
+            event.chat_id, text("messages.onboarding_error", locale=locale)
+        )
+        return False
+    from apps.bots.common.handlers.contact import finish_onboarding
+
+    await finish_onboarding(event, ctx, locale, bot_user, is_new)
+    return True
+
+
 async def require_verified_user(
     event: MessageEvent,
     ctx: BotRuntimeContext,
     locale: str,
 ) -> tuple[str, BotUser] | None:
     """Resolve a verified user for a message, or prompt/onboard."""
-    status, verified = await resolve_verified_user(event)
-    if status == VerifiedUserStatus.no_platform_user:
-        await ctx.renderer.send_text(
-            event.chat_id, text("messages.no_user", locale=locale)
-        )
-        return None
-    if status == VerifiedUserStatus.needs_contact or verified is None:
-        await prompt_contact(ctx, event, locale)
-        return None
-    return verified.usso_uid, verified.bot_user
+    return await _require_verified(event, ctx, locale)
 
 
 async def require_verified_callback(
@@ -200,6 +248,14 @@ async def require_verified_callback(
     locale: str,
 ) -> tuple[str, BotUser] | None:
     """Resolve a verified user for a callback, or prompt/onboard."""
+    return await _require_verified(event, ctx, locale)
+
+
+async def _require_verified(
+    event: MessageEvent | CallbackEvent,
+    ctx: BotRuntimeContext,
+    locale: str,
+) -> tuple[str, BotUser] | None:
     status, verified = await resolve_verified_user(event)
     if status == VerifiedUserStatus.no_platform_user:
         await ctx.renderer.send_text(
@@ -207,8 +263,12 @@ async def require_verified_callback(
         )
         return None
     if status == VerifiedUserStatus.needs_contact or verified is None:
-        await prompt_contact(ctx, event, locale)
-        return None
+        if not await onboard_or_prompt(ctx, event, locale):
+            return None
+        # Carry on with the message that started the signup.
+        status, verified = await resolve_verified_user(event)
+        if status != VerifiedUserStatus.ok or verified is None:
+            return None
     return verified.usso_uid, verified.bot_user
 
 

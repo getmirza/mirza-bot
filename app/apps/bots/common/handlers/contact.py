@@ -7,7 +7,7 @@ import logging
 from apps.ai import request_events
 from apps.bots.common import referrals, team_invites
 from apps.bots.common.auth_gate import resolve_verified_user
-from apps.bots.common.events import MessageEvent
+from apps.bots.common.events import CallbackEvent, MessageEvent
 from apps.bots.common.handler_context import (
     BotRuntimeContext,
     _reject_bot_sender,
@@ -15,6 +15,7 @@ from apps.bots.common.handler_context import (
 )
 from apps.bots.common.handlers.menu import resolve_locale, send_main_menu
 from apps.bots.common.handlers.messages import _accept_invite_and_notify
+from apps.bots.common.models import BotUser
 from apps.bots.common.onboarding import (
     contact_mismatch_message,
     contact_user_id_matches,
@@ -80,6 +81,18 @@ async def handle_contact_event(
         )
         return
 
+    await finish_onboarding(event, ctx, locale, bot_user, is_new)
+
+
+async def finish_onboarding(
+    event: MessageEvent | CallbackEvent,
+    ctx: BotRuntimeContext,
+    locale: str,
+    bot_user: BotUser,
+    is_new: bool,
+) -> None:
+    """Shared after-signup steps: log, notify, pending invite/gift, menu."""
+    messenger_id = event_user_id(event)
     request_events.emit(
         "signup",
         status="ok",
@@ -146,6 +159,8 @@ async def handle_contact_event(
                 "Failed to redeem pending gift code for %s", bot_user.usso_user_id
             )
 
+    if getattr(event, "chat_type", "private") != "private":
+        return
     await send_main_menu(
         ctx,
         event.chat_id,

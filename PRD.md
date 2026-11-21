@@ -36,7 +36,7 @@ The system is designed around a microservices architecture to ensure high scalab
 
 -   **Telegram Native Integration:** Built with Telethon.
 
--   **Frictionless Onboarding:** Free-form chat enabled immediately. Phone number requested strictly via Telegram Contact button.
+-   **Frictionless Onboarding:** Free-form chat enabled immediately. On Telegram the account is created from the Telegram user id alone; no phone number is asked. Bale still asks for the phone via the Contact button.
 
 -   **Multi-Modal Input Support:** Text, PDF, Images, Audio, Voice, Video, and URLs (YouTube, Google Drive, Direct).
 
@@ -71,9 +71,9 @@ The system is designed around a microservices architecture to ensure high scalab
 
 2.  **Resolution:** Bot checks local DB for `telegram_user_id`.
 
-3.  **Authentication:** If unregistered, bot asks for the user's phone number strictly via the Telegram "Share Contact" button.
+3.  **Authentication:** On Telegram, an unregistered user gets an account at once from the Telegram user id (vouched for by Telegram); the message that started it is then handled normally. On Bale, the bot asks for the phone number strictly via the "Share Contact" button.
 
-4.  **Validation:** Bot verifies `contact.user_id == telegram_user_id`. (Manual number entry is rejected to prevent spoofing).
+4.  **Validation (contact path):** Bot verifies `contact.user_id == sender id`. (Manual number entry is rejected on Bale to prevent spoofing.) A shared phone that already belongs to another account is not attached; the messenger's own account is kept (account merging is a separate flow).
 
 5.  **Provisioning:** Bot syncs with USSO. User is activated. A brief welcome message introduces supported inputs (Files, Voices, Links).
 
