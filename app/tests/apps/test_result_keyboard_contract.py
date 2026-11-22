@@ -310,6 +310,7 @@ async def test_keyboard_reaches_the_chat(content_type: str, length: int) -> None
             workspace_id="u1",
             file_name_hint="video.mp4",
             include_actions=True,
+            derived=True,
         )
 
     assert delivery.message_id is not None
@@ -319,3 +320,27 @@ async def test_keyboard_reaches_the_chat(content_type: str, length: int) -> None
         last_kind,
         renderer.sent,
     )
+
+
+@pytest.mark.asyncio
+async def test_pointless_buttons_are_hidden() -> None:
+    """Raw text only under derived results; summarize not under a tiny text."""
+    renderer = _ChatRenderer()
+    with patch(
+        "apps.bots.common.delivery.MediaClient.upload_with_id",
+        AsyncMock(return_value=("https://m/x.md", "mf1")),
+    ):
+        await deliver_md_result(
+            renderer,
+            chat_id=47,
+            message_id=1,
+            result="یک جمله کوتاه است.",
+            content_type="voice",
+            user_id="u1",
+            workspace_id="u1",
+            include_actions=True,
+        )
+    buttons = _action_rows(renderer.sent[-1][1]["keyboard"])
+    assert "action:raw_transcript" not in buttons
+    assert "action:summarize" not in buttons
+    assert "action:structure" in buttons

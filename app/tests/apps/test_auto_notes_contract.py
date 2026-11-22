@@ -153,7 +153,9 @@ async def test_async_notes_chain_preserves_transcript_and_does_not_escalate_pare
             ),
             "promptic",
         )
-    assert send.await_args.kwargs["result"] == "structured notes"
+    # The bot puts the action's title line first (owner request, 2026-11-22).
+    assert send.await_args.kwargs["result"].endswith("structured notes")
+    assert send.await_args.kwargs["result"].startswith("# ")
     from apps.bots.common.context import get_artifact_by_platform_message
 
     artifact = await get_artifact_by_platform_message(
