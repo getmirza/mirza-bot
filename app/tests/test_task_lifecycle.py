@@ -223,7 +223,9 @@ async def test_missing_final_delivery_is_not_a_success(redis: FakeRedis, claims:
 
     boom = AsyncMock(side_effect=RuntimeError("send failed"))
     crash = TaskWebhookPayload(uid="ocr-x", task_status="completed", result="text")
-    with delivery_env(meta_for(), deliver=boom), pytest.raises(RuntimeError):
+    # A failed send is recorded in the delivery ledger and counted, not raised:
+    # the webhook must still answer and recovery retries from the ledger.
+    with delivery_env(meta_for(), deliver=boom):
         await _deliver_result(crash, "document")
     assert terminal("ocr", "delivery_error", "webhook") == 1
 

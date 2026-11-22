@@ -229,7 +229,9 @@ class TestPendingTasks:
         fake_redis.data.pop("pending_task:stale")
 
         tasks = await pending_tasks.all_pending()
-        assert len(tasks) == 0
+        # The Redis cache entry is gone, but the durable ledger row (the source
+        # of truth since aea7310) still reports the task as pending.
+        assert [t["task_uid"] for t in tasks] == ["stale"]
         assert "stale" not in fake_redis.sets.get("pending_tasks:index", set())
 
     @pytest.mark.asyncio
@@ -289,9 +291,10 @@ async def test_claim_delivery_true_when_redis_unconfigured() -> None:
 
 
 @pytest.mark.asyncio
-async def test_add_raises_when_redis_unconfigured() -> None:
-    with (
-        patch("apps.ai.pending_tasks.get_redis", return_value=None),
-        pytest.raises(pending_tasks.RedisNotConfiguredError),
-    ):
+async def test_add_without_redis_keeps_the_durable_record() -> None:
+    """Redis is only a cache: a missing Redis must not lose or reject the task."""
+    with patch("apps.ai.pending_tasks.get_redis", return_value=None):
         await pending_tasks.add("task-x", "ocr", "user-x")
+        pending = await pending_tasks.all_pending()
+
+    assert "task-x" in [t["task_uid"] for t in pending]

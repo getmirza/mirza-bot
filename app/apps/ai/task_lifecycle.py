@@ -369,6 +369,12 @@ def attach_meta(meta: dict) -> None:
             probe.untracked = True
 
 
+def mark_errored() -> None:
+    """Record that this delivery attempt failed, even though the error was handled."""
+    if probe := _current():
+        probe.errored = True
+
+
 def mark_accepted() -> None:
     """Record that the messenger API accepted the final message."""
     if (probe := _current()) and probe.accepted_at is None:

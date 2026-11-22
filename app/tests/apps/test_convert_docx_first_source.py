@@ -346,6 +346,7 @@ class TestConvertPdfFromWordMessage:
 class TestGetContentSkipsBinary:
     @pytest.mark.asyncio
     async def test_does_not_utf8_decode_attached_docx(self) -> None:
+        """Without a stored Artifact nothing is read: not the docx bytes, not the caption."""
         from apps.bots.common.callbacks.content import get_content
 
         class Renderer:
@@ -366,7 +367,7 @@ class TestGetContentSkipsBinary:
         ):
             content = await get_content(event, _ctx(Renderer()))
 
-        assert content == "caption"
+        assert content == ""
 
 
 class TestTelegramCallbackCarriesDocumentFile:

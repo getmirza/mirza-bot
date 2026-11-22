@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from server.config import Settings
 
 from apps.bots.common.caption_classify import classify_attachment_caption
 from apps.bots.common.events import FileRef, MessageEvent, Sender
@@ -90,7 +91,7 @@ async def test_ambiguous_caption_uses_llm_and_parses_json() -> None:
     assert result.kind == "instruction"
     assert result.source == "llm"
     assert complete.await_args.kwargs == {
-        "model": "deepseek/deepseek-v4-flash",
+        "model": Settings.caption_classifier_model,
         "user_id": "user-1",
         "workspace_id": "workspace-1",
         "audit_source": "caption_classify",

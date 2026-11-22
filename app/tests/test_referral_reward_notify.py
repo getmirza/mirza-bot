@@ -14,7 +14,7 @@ from server.config import Settings
 
 KEY = {"x-api-key": "secret-key"}
 PAYLOAD = {"referrer_user_id": "usso-1", "invitee_user_id": "usso-2", "coins": "30"}
-FA_MESSAGE = "🎉 تبریک! دوست شما به میرزا پیوست و ۳۰ سکه هدیه به حساب شما اضافه شد."
+FA_MESSAGE = "🎉 دوستت به میرزا پیوست و ۳۰ سکه هدیه گرفتی!"
 
 
 class FakeRenderer:

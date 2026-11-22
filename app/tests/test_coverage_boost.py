@@ -954,14 +954,15 @@ class TestTaskPollerCoverage:
         its last progress ping) gets a "still processing... (N min
         elapsed)" edit -- providers like Soniox only webhook once at the
         very end, so without this a long job looks stuck to the user for
-        its entire duration.
+        its entire duration. (Transcriptions now report persisted phases instead;
+        see the phase tests, so this heartbeat covers the other task types.)
         """
         from apps.ai import task_poller
 
         now = time.time()
         processing = {
             "task_uid": "p1",
-            "task_type": "transcribe",
+            "task_type": "ocr",
             "submitted_at": now - task_poller.PROGRESS_NOTIFY_INTERVAL - 1,
             "meta_data": {
                 "chat_id": 1,
