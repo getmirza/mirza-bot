@@ -300,7 +300,7 @@ class TestMessagesCoverage95:
             "apps.bots.common.handlers.messages.is_typed_phone_rejection",
             return_value=True,
         ):
-            await handle_message_event(_msg(text="0912"), ctx)
+            await handle_message_event(_msg(platform="bale", text="0912"), ctx)
         renderer.send_contact_request.assert_awaited_once()
         assert renderer.send_contact_request.await_args.kwargs["reply_to"] == 2
 

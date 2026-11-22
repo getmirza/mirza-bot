@@ -249,6 +249,9 @@ class TranscribeClient:
             payload["audio_duration_seconds"] = float(duration)
         if workspace_id:
             payload["workspace_id"] = workspace_id
+        # Ask the user before the free tier when credit is short (see
+        # free_choice); ai-toolkit keeps its automatic route for other clients.
+        payload["ask_before_free_fallback"] = True
         if headers := _webhook_headers():
             payload["webhook_custom_headers"] = headers
         async with (
@@ -258,6 +261,23 @@ class TranscribeClient:
             resp = await c.post("/transcribes", json=payload, **_refresh(refresh))
             resp.raise_for_status()
             return resp.json()
+
+    @staticmethod
+    async def choose_free_fallback(task_uid: str, choice: str) -> int:
+        """
+        Answer the free-tier question ("free" or "decline"); return the HTTP status.
+
+        409 means no question is open any more (already answered); the caller
+        treats that as settled. Other 5xx answers raise.
+        """
+        async with toolkit_client() as c:
+            resp = await c.post(
+                f"/transcribes/{task_uid}/free-fallback-choice",
+                json={"choice": choice},
+            )
+        if resp.status_code >= 500:
+            resp.raise_for_status()
+        return resp.status_code
 
     @staticmethod
     async def estimate_seconds(audio_seconds: float) -> int | None:

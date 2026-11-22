@@ -163,6 +163,13 @@ async def touch(task_uid: str) -> None:
         await redis.expire(_key(task_uid), _DEFAULT_TTL)
 
 
+async def restart_clock(task_uid: str, at: float) -> None:
+    """Set a pending task's submission time, so its wait (and timeouts) start over."""
+    redis = get_redis()
+    if redis is not None:
+        await redis.hset(_key(task_uid), key="submitted_at", value=str(at))
+
+
 async def mark_progress_notified(task_uid: str, at: float) -> None:
     """Record when the last "still processing" update was sent for a task."""
     from apps.ai import delivery_ledger

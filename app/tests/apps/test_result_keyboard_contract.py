@@ -310,6 +310,7 @@ async def test_keyboard_reaches_the_chat(content_type: str, length: int) -> None
             workspace_id="u1",
             file_name_hint="video.mp4",
             include_actions=True,
+            derived=True,
         )
 
     assert delivery.message_id is not None
@@ -319,3 +320,95 @@ async def test_keyboard_reaches_the_chat(content_type: str, length: int) -> None
         last_kind,
         renderer.sent,
     )
+
+
+@pytest.mark.asyncio
+async def test_pointless_buttons_are_hidden() -> None:
+    """Raw text only under derived results; summarize not under a tiny text."""
+    renderer = _ChatRenderer()
+    with patch(
+        "apps.bots.common.delivery.MediaClient.upload_with_id",
+        AsyncMock(return_value=("https://m/x.md", "mf1")),
+    ):
+        await deliver_md_result(
+            renderer,
+            chat_id=47,
+            message_id=1,
+            result="یک جمله کوتاه است.",
+            content_type="voice",
+            user_id="u1",
+            workspace_id="u1",
+            include_actions=True,
+        )
+    buttons = _action_rows(renderer.sent[-1][1]["keyboard"])
+    assert "action:raw_transcript" not in buttons
+    assert "action:summarize" not in buttons
+    assert "action:structure" in buttons
+
+
+def _rows(keyboard) -> list[list[str]]:
+    return [[b.callback_data for b in row] for row in keyboard.rows]
+
+
+def test_minutes_only_for_spoken_sources_and_convert_shares_row_with_save() -> None:
+    from apps.bots.common.keyboards import md_result_keyboard
+
+    text_rows = _rows(md_result_keyboard("promptic", minutes_button=False))
+    flat = [c for row in text_rows for c in row]
+    assert "action:minutes" not in flat
+    # convert and save are not text actions: one row, last
+    assert text_rows[-1] == ["convert:menu:promptic", "note:save"]
+
+    voice_rows = _rows(md_result_keyboard("voice"))
+    assert "action:minutes" in [c for row in voice_rows for c in row]
+    assert voice_rows[-1] == ["convert:menu:voice", "note:save"]
+
+
+def test_speech_sources() -> None:
+    from apps.bots.common.keyboards import is_speech_source
+
+    for kind in ("voice", "audio", "video", "youtube", "x_video"):
+        assert is_speech_source(kind)
+    for kind in ("document", "promptic", "url", "text", "", None):
+        assert not is_speech_source(kind)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content_type", "source_kind", "cleanup", "minutes"),
+    [
+        ("voice", None, True, True),
+        ("audio", None, False, True),
+        ("video", None, False, True),
+        ("youtube", None, False, True),
+        ("document", None, False, False),
+        ("promptic", "voice", True, True),
+        ("promptic", "youtube", False, True),
+        ("promptic", "document", False, False),
+    ],
+)
+async def test_cleanup_only_under_voice_minutes_only_under_speech(
+    content_type: str, source_kind: str | None, cleanup: bool, minutes: bool
+) -> None:
+    renderer = _ChatRenderer()
+    with patch(
+        "apps.bots.common.delivery.MediaClient.upload_with_id",
+        AsyncMock(return_value=("https://m/x.md", "mf1")),
+    ):
+        await deliver_md_result(
+            renderer,
+            chat_id=47,
+            message_id=1,
+            result="سلام دنیا. " * 40,
+            content_type=content_type,
+            source_kind=source_kind,
+            derived=source_kind is not None,
+            user_id="u1",
+            workspace_id="u1",
+            include_actions=True,
+        )
+    buttons = _action_rows(renderer.sent[-1][1]["keyboard"])
+    assert ("action:cleanup" in buttons) is cleanup
+    assert ("action:minutes" in buttons) is minutes
+    # a note (جزوه) or any derived result can show its original text
+    assert ("action:raw_transcript" in buttons) is (source_kind is not None)

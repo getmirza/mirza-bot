@@ -183,7 +183,13 @@ async def _scan_pending(now: float, threshold: float) -> None:
         logger.exception("Watchdog: failed to list pending tasks")
         return
 
+    from apps.ai import free_choice
+
     for task in tasks:
+        # A question waiting for the user's tap is not a stuck request; the
+        # poller closes it as a decline when it expires.
+        if await free_choice.is_awaiting(task["task_uid"]):
+            continue
         submitted = float(task.get("submitted_at") or 0)
         age = now - submitted
         # A task is late when it passes its own expected time with no real
