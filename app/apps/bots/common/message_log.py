@@ -9,6 +9,7 @@ from apps.ai import request_events
 from apps.bots.common.events import MessageEvent, media_source_message_id
 from apps.bots.common.handler_context import EventRenderer, sent_message_id
 from apps.bots.common.keyboards import InlineKeyboard, ReplyKeyboard
+from apps.bots.common.library_ref import public_forward_from
 from apps.bots.common.models import MessageLog
 
 logger = logging.getLogger(__name__)
@@ -70,6 +71,7 @@ async def log_inbound(
             or (event.content_type if own_file or not event.file else "text"),
             file_name=own_file.file_name if own_file else None,
             file_id=own_file.file_id if own_file else None,
+            forward_from=public_forward_from(event.metadata.get("forward_from")),
         ).save()
     except Exception:
         logger.exception("Failed to log inbound message for chat %s", event.chat_id)

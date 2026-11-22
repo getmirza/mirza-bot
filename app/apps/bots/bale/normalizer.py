@@ -149,7 +149,51 @@ _FORWARD_FIELDS = (
     "forward_from",
     "forward_from_chat",
     "forward_date",
+    "forward_sender_name",
 )
+
+
+def _forward_entity(
+    kind: str, entity: dict[str, Any] | None, title: str | None = None
+) -> dict[str, object]:
+    """Normalize one Bale forward source without keeping message content."""
+    if kind in {"user", "hidden"}:
+        # A third person (visible or privacy-hidden): keep only the kind.
+        return {"kind": kind}
+    source = entity or {}
+    name = " ".join(
+        str(part) for part in (source.get("first_name"), source.get("last_name")) if part
+    )
+    return {
+        "kind": kind,
+        "id": str(source.get("id")) if source.get("id") is not None else None,
+        "username": source.get("username"),
+        "title": title or source.get("title") or name or None,
+    }
+
+
+def _forward_from(payload: dict[str, Any]) -> dict[str, object] | None:
+    """Extract modern or legacy Bale forward identity fields."""
+    origin = payload.get("forward_origin") or {}
+    origin_type = str(origin.get("type") or "").lower() if isinstance(origin, dict) else ""
+    channel = (
+        origin.get("chat") if isinstance(origin, dict) else None
+    ) or payload.get("forward_from_chat")
+    user = (
+        origin.get("sender_user") if isinstance(origin, dict) else None
+    ) or payload.get("forward_from")
+    hidden_name = (
+        origin.get("sender_user_name") if isinstance(origin, dict) else None
+    ) or payload.get("forward_sender_name")
+    if isinstance(channel, dict) or origin_type in {"channel", "chat"}:
+        return _forward_entity("channel", channel if isinstance(channel, dict) else None)
+    if isinstance(user, dict) or origin_type == "user":
+        return _forward_entity("user", user if isinstance(user, dict) else None)
+    if hidden_name or origin_type in {"hidden_user", "hidden"}:
+        return _forward_entity("hidden", None, str(hidden_name or ""))
+    if any(payload.get(key) for key in _FORWARD_FIELDS):
+        return _forward_entity("hidden", None)
+    return None
 
 
 def normalize_bale_message(payload: dict[str, Any], bot_name: str) -> MessageEvent:
@@ -181,6 +225,7 @@ def normalize_bale_message(payload: dict[str, Any], bot_name: str) -> MessageEve
                 reply_file.metadata["source_message_id"] = reply_to.message_id
                 file_ref, content_type = reply_file, reply_ct
 
+    forward_from = _forward_from(payload)
     return MessageEvent(
         platform="bale",
         chat_id=chat.get("id", 0),
@@ -197,6 +242,7 @@ def normalize_bale_message(payload: dict[str, Any], bot_name: str) -> MessageEve
             "platform": "bale",
             "language_code": (payload.get("from") or {}).get("language_code"),
             "forwarded": any(payload.get(key) for key in _FORWARD_FIELDS),
+            **({"forward_from": forward_from} if forward_from else {}),
         },
         raw=payload,
     )

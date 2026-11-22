@@ -173,7 +173,10 @@ class TestSubmitUrlRouting:
         assert uid == "tr-1"
 
     @pytest.mark.asyncio
-    async def test_webpage_goes_to_webpage_submit(self) -> None:
+    async def test_webpage_goes_to_webpage_submit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("server.config.Settings.library_users", "u1")
         webpage = AsyncMock(return_value="web-1")
         with patch("apps.bots.common.media_flow.submit_webpage", webpage):
             uid = await submit_url(
@@ -184,7 +187,47 @@ class TestSubmitUrlRouting:
                 user_id="u1",
             )
         webpage.assert_awaited()
+        assert webpage.await_args.args[2]["source_url"] == "https://example.com/article"
         assert uid == "web-1"
+
+    @pytest.mark.asyncio
+    async def test_youtube_and_x_links_keep_the_original_link_and_ref(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("server.config.Settings.library_users", "u1")
+        youtube = AsyncMock(return_value="yt-1")
+        transcribe = AsyncMock(return_value="x-1")
+        with (
+            patch("apps.bots.common.media_flow.submit_youtube", youtube),
+            patch("apps.bots.common.media_flow.submit_transcribe_url", transcribe),
+            patch("apps.ai.pending_tasks.add", AsyncMock()),
+        ):
+            await submit_url(
+                event=_message(),
+                bot_name="test-bot",
+                url="https://youtu.be/dQw4w9WgXcQ",
+                response_message_id=11,
+                user_id="u1",
+            )
+            await submit_url(
+                event=_message(),
+                bot_name="test-bot",
+                url="https://x.com/a/status/1",
+                response_message_id=11,
+                user_id="u1",
+            )
+        for meta in (youtube.await_args.args[2], transcribe.await_args.args[2]):
+            assert meta["client_ref"].startswith("telegram:")
+            assert "mode" not in meta
+        assert youtube.await_args.args[2]["source_url"] == "https://youtu.be/dQw4w9WgXcQ"
+        assert transcribe.await_args.args[2]["source_url"] == "https://x.com/a/status/1"
+        # Two links of one message are two sources, and the ref names the bot.
+        refs = {
+            youtube.await_args.args[2]["client_ref"],
+            transcribe.await_args.args[2]["client_ref"],
+        }
+        assert len(refs) == 2
+        assert all(r.startswith("telegram:test-bot:") for r in refs)
 
     @pytest.mark.parametrize(
         "url",

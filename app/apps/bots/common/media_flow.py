@@ -13,6 +13,12 @@ import httpx
 from apps.ai.clients import OCRClient, TranscribeClient, WebpageClient, YoutubeClient
 from apps.bots.common import models
 from apps.bots.common.events import MessageEvent, media_source_message_id
+from apps.bots.common.library_ref import (
+    library_client_ref,
+    library_enabled,
+    library_source_url,
+    public_forward_from,
+)
 from apps.bots.common.link_router import (
     LinkKind,
     classify_url,
@@ -171,7 +177,7 @@ def toolkit_task_meta(
 
     # Carried with the task so progress edits keep the first message's estimate.
     estimate_line = processing_estimate_line(event.file, locale)
-    return stamp_meta({
+    meta = stamp_meta({
         **({"estimate_line": estimate_line} if estimate_line else {}),
         **({"eta_line": eta_line} if eta_line else {}),
         "platform": event.platform,
@@ -203,6 +209,28 @@ def toolkit_task_meta(
         ),
         **_audio_duration_meta(event),
     })
+    if not library_enabled(user_id):
+        return meta
+    if forward_from := public_forward_from(event.metadata.get("forward_from")):
+        meta["forward_from"] = forward_from
+    duration = meta.get("audio_duration_seconds")
+    if (
+        content_type in {"voice", "audio"}
+        and isinstance(duration, int | float)
+        and not isinstance(duration, bool)
+        and duration < 120
+        and not event.metadata.get("forwarded")
+    ):
+        meta["mode"] = "process_only"
+    # Best effort: the server library joins the file under this fixed id. A
+    # problem here is logged and the task goes on exactly as before.
+    # A link gets its own ref in submit_url (one message can hold several).
+    try:
+        if content_type != "url" and (ref := library_client_ref(event, bot_name)):
+            meta["client_ref"] = ref
+    except Exception:
+        logger.warning("library client_ref unavailable", exc_info=True)
+    return meta
 
 
 def detailed_source_type(
@@ -591,6 +619,10 @@ async def submit_url(
         caption_metadata=caption_metadata,
     )
     kind = classify_url(url)
+    if library_enabled(user_id) and (source_url := library_source_url(url)):
+        meta["source_url"] = source_url
+        if ref := library_client_ref(event, bot_name, url=source_url):
+            meta["client_ref"] = ref
 
     if kind == LinkKind.youtube:
         meta["source_type"] = "youtube"

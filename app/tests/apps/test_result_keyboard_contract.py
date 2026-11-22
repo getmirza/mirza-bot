@@ -68,6 +68,60 @@ def test_telegram_forward_is_marked_forwarded() -> None:
     assert sent_directly.metadata["forwarded"] is False
 
 
+def test_telegram_forward_keeps_channel_identity() -> None:
+    from apps.bots.telegram.normalizer import normalize_kurigram_message
+
+    origin = SimpleNamespace(
+        type=SimpleNamespace(value="channel"),
+        chat=SimpleNamespace(
+            id=-1007,
+            username="mirza_news",
+            title="Mirza News",
+        ),
+    )
+    event = normalize_kurigram_message(
+        _kurigram_message(forward_origin=origin), "bot"
+    )
+
+    assert event.metadata["forward_from"] == {
+        "kind": "channel",
+        "id": "-1007",
+        "username": "mirza_news",
+        "title": "Mirza News",
+    }
+
+
+def test_telegram_forward_from_a_person_keeps_no_identity() -> None:
+    from apps.bots.telegram.normalizer import normalize_kurigram_message
+
+    user = SimpleNamespace(
+        id=77,
+        username="author",
+        first_name="Hidden",
+        last_name="Author",
+    )
+    event = normalize_kurigram_message(
+        _kurigram_message(forward_origin=None, forward_from=user), "bot"
+    )
+
+    # A third person is never identified.
+    assert event.metadata["forward_from"] == {"kind": "user"}
+
+
+def test_telegram_forward_from_a_hidden_person_keeps_no_identity() -> None:
+    from apps.bots.telegram.normalizer import normalize_kurigram_message
+
+    origin = SimpleNamespace(
+        type=SimpleNamespace(value="hidden_user"),
+        sender_user_name="Hidden Author",
+    )
+    event = normalize_kurigram_message(
+        _kurigram_message(forward_origin=origin), "bot"
+    )
+
+    assert event.metadata["forward_from"] == {"kind": "hidden"}
+
+
 @pytest.mark.parametrize(
     "forward_field",
     ["forward_from_chat", "forward_from", "forward_origin", "forward_date"],
@@ -90,6 +144,23 @@ def test_bale_forward_is_marked_forwarded(forward_field: str) -> None:
 
     assert forwarded.metadata["forwarded"] is True
     assert sent_directly.metadata["forwarded"] is False
+
+
+def test_bale_forward_from_a_hidden_person_keeps_no_identity() -> None:
+    from apps.bots.bale.normalizer import normalize_bale_message
+
+    event = normalize_bale_message(
+        {
+            "chat": {"id": 1, "type": "private"},
+            "message_id": 2,
+            "from": {"id": 9},
+            "voice": {"file_id": "v1", "duration": 30},
+            "forward_sender_name": "Hidden Author",
+        },
+        "bot",
+    )
+
+    assert event.metadata["forward_from"] == {"kind": "hidden"}
 
 
 def _video_event(*, forwarded: bool, caption: str) -> MessageEvent:
@@ -412,3 +483,19 @@ async def test_cleanup_only_under_voice_minutes_only_under_speech(
     assert ("action:minutes" in buttons) is minutes
     # a note (جزوه) or any derived result can show its original text
     assert ("action:raw_transcript" in buttons) is (source_kind is not None)
+
+
+def test_bale_forward_from_a_person_keeps_no_identity() -> None:
+    from apps.bots.bale.normalizer import normalize_bale_message
+
+    event = normalize_bale_message(
+        {
+            "chat": {"id": 1, "type": "private"},
+            "message_id": 2,
+            "from": {"id": 9},
+            "voice": {"file_id": "v1", "duration": 30},
+            "forward_from": {"id": 5, "username": "x", "first_name": "A"},
+        },
+        "bot",
+    )
+    assert event.metadata["forward_from"] == {"kind": "user"}
