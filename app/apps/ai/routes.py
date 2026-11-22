@@ -1014,6 +1014,9 @@ async def _deliver_result(
                         payload.uid, token, RuntimeError("No confirmed final output")
                     )
             except Exception as exc:
+                # Handled here (the ledger retries), but the attempt still counts
+                # as a delivery error in the lifecycle metrics.
+                task_lifecycle.mark_errored()
                 await delivery_ledger.failed(payload.uid, token, exc)
                 logger.exception("Delivery attempt failed for %s", payload.uid)
 

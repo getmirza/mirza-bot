@@ -59,16 +59,12 @@ async def test_chat_completion_returns_context_limit_message() -> None:
             "apps.bots.common.context.CompletionClient.complete",
             AsyncMock(side_effect=ContextLimitExceededError()),
         ),
-        patch(
-            "apps.bots.common.settings.get_user_model",
-            AsyncMock(return_value=None),
-        ),
     ):
         result = await context.chat_completion(
             event, "follow up", locale="fa", usso_uid="u1"
         )
 
-    assert "طولانی" in result
+    assert "بلنده" in result
     assert "خطایی در ارتباط" not in result
 
 

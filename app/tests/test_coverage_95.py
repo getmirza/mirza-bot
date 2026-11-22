@@ -2225,9 +2225,11 @@ class TestMoreBranchesTo95:
         payload = TaskWebhookPayload(uid="t", task_status="completed", result="ok")
         with (
             patch(
-                "apps.ai.routes._claim_terminal_delivery_or_skip",
-                AsyncMock(return_value=True),
+                "apps.ai.pending_tasks.get",
+                AsyncMock(return_value={"task_type": "document", "meta_data": {}}),
             ),
+            patch("apps.ai.delivery_ledger.register", AsyncMock()),
+            patch("apps.ai.delivery_ledger.claim", AsyncMock(return_value="tok")),
             patch(
                 "apps.ai.routes._resolve_delivery_meta",
                 AsyncMock(

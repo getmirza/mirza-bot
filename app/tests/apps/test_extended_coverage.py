@@ -6,6 +6,7 @@ from __future__ import annotations
 import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -500,7 +501,11 @@ async def test_deliver_result_error_status() -> None:
         meta_data={"chat_id": 1, "bot_name": "b", "message_id": 2},
         error="boom",
     )
-    with patch("apps.ai.routes._notify_task_error", AsyncMock()) as notify:
+    record = {"task_type": "document", "user_id": "u1", "meta_data": payload.meta_data}
+    with (
+        patch("apps.ai.pending_tasks.get", AsyncMock(return_value=record)),
+        patch("apps.ai.routes._notify_task_error", AsyncMock()) as notify,
+    ):
         await _deliver_result(payload, "document")
     notify.assert_awaited_once()
 
@@ -690,13 +695,14 @@ async def test_deliver_result_skips_when_delivery_already_claimed() -> None:
         result="ocr text",
         meta_data={},
     )
+    record = {"task_type": "document", "user_id": "u1", "meta_data": {"bot_name": "bot-dup"}}
     with (
-        patch("apps.ai.pending_tasks.claim_delivery", AsyncMock(return_value=False)),
-        patch("apps.ai.pending_tasks.get", AsyncMock()) as mock_get,
+        patch("apps.ai.pending_tasks.get", AsyncMock(return_value=record)),
+        patch("apps.ai.delivery_ledger.register", AsyncMock()),
+        patch("apps.ai.delivery_ledger.claim", AsyncMock(return_value=None)),
     ):
         await _deliver_result(payload, "document")
 
-    mock_get.assert_not_awaited()
     renderer.send_inline_text.assert_not_awaited()
     renderer.send_document.assert_not_awaited()
 
@@ -715,13 +721,14 @@ async def test_deliver_result_error_status_also_respects_claim() -> None:
         task_report="insufficient_quota",
         meta_data={},
     )
+    record = {"task_type": "document", "user_id": "u1", "meta_data": {"bot_name": "bot-dup2"}}
     with (
-        patch("apps.ai.pending_tasks.claim_delivery", AsyncMock(return_value=False)),
-        patch("apps.ai.pending_tasks.get", AsyncMock()) as mock_get,
+        patch("apps.ai.pending_tasks.get", AsyncMock(return_value=record)),
+        patch("apps.ai.delivery_ledger.register", AsyncMock()),
+        patch("apps.ai.delivery_ledger.claim", AsyncMock(return_value=None)),
     ):
         await _deliver_result(payload, "document")
 
-    mock_get.assert_not_awaited()
     renderer.edit_message.assert_not_awaited()
 
 
@@ -745,6 +752,8 @@ async def test_deliver_result_routes_minutes_action_to_docx_first() -> None:
         "locale": "fa",
         "reply_to_message_id": 1,
         "action_name": "minutes",
+        # Word output is used only when the task asked for it.
+        "output_format": "docx",
     }
     payload = TaskWebhookPayload(
         uid="ok-minutes",
@@ -795,6 +804,7 @@ async def test_deliver_result_routes_long_ocr_with_docx_to_docx_first() -> None:
         "message_id": 2,
         "user_id": "u1",
         "locale": "fa",
+        "output_format": "docx",
     }
     payload = TaskWebhookPayload(
         uid="ok-ocr",
@@ -1380,7 +1390,13 @@ async def test_deliver_md_result_long_text_uploads_md_file() -> None:
     renderer = AsyncMock()
     renderer.platform = "telegram"
     renderer.send_document.return_value = MagicMock(id=100)
-    long_text = "x" * (media_flow.MD_FILE_THRESHOLD_CHARS + 1)
+    # Past the rich-message limit a Telegram result goes out as a file; below it
+    # it stays in the chat as a rich message.
+    from server.config import Settings
+
+    long_text = "x" * (
+        max(media_flow.MD_FILE_THRESHOLD_CHARS, Settings.telegram_rich_max_bytes) + 1
+    )
     with patch(
         "apps.bots.common.delivery.MediaClient.upload_with_id",
         AsyncMock(return_value=("https://media.test/r.md", "file-0")),
@@ -1654,6 +1670,19 @@ async def test_handler_promptic_action_callback() -> None:
             "apps.bots.common.callbacks.chat.actions.run_promptic_action",
             AsyncMock(return_value={"uid": "task1"}),
         ) as run_action,
+        # The content comes from the stored Artifact, never from the message text.
+        patch(
+            "apps.bots.common.context.get_artifact_by_platform_message",
+            AsyncMock(
+                return_value=SimpleNamespace(
+                    content="document content",
+                    base_name=None,
+                    original_name=None,
+                    meta_data={},
+                    source_type="document",
+                )
+            ),
+        ),
     ):
         await handle_callback_event(event, _ctx(renderer))
     run_action.assert_awaited_once()

@@ -84,6 +84,6 @@ async def test_wrong_language_youtube_transcript_gets_clear_message(locale):
     retry.assert_not_awaited()
     admin.assert_not_awaited()
     message = renderer.edit_message.await_args.args[2]
-    assert message == text("messages.youtube_transcript_language", locale=locale)
+    assert message == text("messages.youtube_transcript_language_mismatch", locale=locale)
     assert "transcript_language_mismatch" not in message
     assert event.await_args.kwargs["attributes"]["reason"] == "transcript_language_mismatch"

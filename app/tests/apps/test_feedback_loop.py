@@ -154,6 +154,11 @@ async def test_digest_has_feedback_bucket() -> None:
 
 async def test_digest_reports_spam_activity_and_cumulative() -> None:
     from apps.ai import user_needs_assurance as una
+    from apps.bots.common.models import BotUser
+
+    # The digest counts new users from the database, which earlier tests fill
+    # (the session database is shared): start from an empty user list.
+    await BotUser.delete_all()
 
     buckets = {
         k: [] for k in ("met", "unmet_stuck", "unmet_failed", "unmet_silence", "feedback")
