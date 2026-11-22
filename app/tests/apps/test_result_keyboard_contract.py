@@ -344,3 +344,30 @@ async def test_pointless_buttons_are_hidden() -> None:
     assert "action:raw_transcript" not in buttons
     assert "action:summarize" not in buttons
     assert "action:structure" in buttons
+
+
+def _rows(keyboard) -> list[list[str]]:
+    return [[b.callback_data for b in row] for row in keyboard.rows]
+
+
+def test_minutes_only_for_spoken_sources_and_convert_shares_row_with_save() -> None:
+    from apps.bots.common.keyboards import md_result_keyboard
+
+    text_rows = _rows(md_result_keyboard("promptic", minutes_button=False))
+    flat = [c for row in text_rows for c in row]
+    assert "action:minutes" not in flat
+    # convert and save are not text actions: one row, last
+    assert text_rows[-1] == ["convert:menu:promptic", "note:save"]
+
+    voice_rows = _rows(md_result_keyboard("voice"))
+    assert "action:minutes" in [c for row in voice_rows for c in row]
+    assert voice_rows[-1] == ["convert:menu:voice", "note:save"]
+
+
+def test_speech_sources() -> None:
+    from apps.bots.common.keyboards import is_speech_source
+
+    for kind in ("voice", "audio", "video", "youtube", "x_video"):
+        assert is_speech_source(kind)
+    for kind in ("document", "promptic", "url", "text", "", None):
+        assert not is_speech_source(kind)
