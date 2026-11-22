@@ -802,3 +802,14 @@ def test_bale_forward_from_a_person_keeps_no_identity() -> None:
         "bot",
     )
     assert event.metadata["forward_from"] == {"kind": "user"}
+
+
+def test_summary_ending_lines_are_separate_paragraphs() -> None:
+    from apps.ai.routes import separate_summary_ending
+
+    one_line = "متن\n\n- الف\n\nکلیدواژه‌ها: الف، ب ایدهٔ اصلی: فکر مهم"
+    out = separate_summary_ending(one_line)
+    assert out.endswith("کلیدواژه‌ها: الف، ب\n\nایدهٔ اصلی: فکر مهم")
+    bold = "x\n**کلیدواژه‌ها:** الف\n**ایدهٔ اصلی:** ب"
+    assert separate_summary_ending(bold).endswith("**کلیدواژه‌ها:** الف\n\n**ایدهٔ اصلی:** ب")
+    assert separate_summary_ending("بدون برچسب") == "بدون برچسب"
