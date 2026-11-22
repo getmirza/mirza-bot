@@ -764,7 +764,6 @@ def test_keyboard_guard_strips_impossible_buttons_and_counts_violations() -> Non
     assert set(violations) >= {
         "cleanup_on_non_voice",
         "minutes_on_non_speech",
-        "ask_ai_on_non_av",
         "audio_on_non_video",
         "subtitle_on_non_video",
         "quiz_on_non_study",
@@ -813,3 +812,11 @@ def test_summary_ending_lines_are_separate_paragraphs() -> None:
     bold = "x\n**کلیدواژه‌ها:** الف\n**ایدهٔ اصلی:** ب"
     assert separate_summary_ending(bold).endswith("**کلیدواژه‌ها:** الف\n\n**ایدهٔ اصلی:** ب")
     assert separate_summary_ending("بدون برچسب") == "بدون برچسب"
+
+
+@pytest.mark.parametrize("content_type", ["voice", "audio", "video", "youtube", "document", "promptic", "url"])
+def test_ask_ai_button_is_gone_everywhere(content_type: str) -> None:
+    from apps.bots.common.keyboards import md_result_keyboard
+
+    keyboard = md_result_keyboard(content_type, result="word " * 200)
+    assert "chat:voice" not in [b.callback_data for row in keyboard.rows for b in row]

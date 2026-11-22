@@ -22,7 +22,6 @@ NOTES_ACTIONS = frozenset({"structure", "format_notes"})
 NON_STUDY_ACTIONS = frozenset({"summarize", "translate", "minutes", "cleanup", "quiz"})
 VIDEO_SOURCE_EXTENSIONS = frozenset({"mp4", "mov", "mkv", "webm", "avi", "m4v", "video"})
 SOCIAL_VIDEO_SOURCES = frozenset({"x_video", "instagram_video"})
-AUDIO_VIDEO_CONTENT_TYPES = frozenset({"voice", "audio", "video"})
 
 # A spoken recording this long (or transcript this long) is treated as a
 # class/lecture that merits a quiz button even if auto-structure did not run.
@@ -32,7 +31,6 @@ CLASS_MIN_WORDS = 1200
 _VIOLATION_RULES = (
     "cleanup_on_non_voice",
     "minutes_on_non_speech",
-    "ask_ai_on_non_av",
     "audio_on_non_video",
     "subtitle_on_non_video",
     "quiz_on_non_study",
@@ -229,7 +227,6 @@ def audit_and_sanitize_keyboard(
     """Strip any button that violates deterministic origin invariants."""
     non_video_post = is_non_video_social_post(provider_meta)
     origin = (source_kind or content_type or "").strip().lower()
-    ct_lower = (content_type or "").strip().lower()
     short_text = bool(result) and len(result.split()) <= kb.SHORT_TEXT_WORDS
 
     disallowed: dict[str, str] = {}
@@ -237,8 +234,6 @@ def audit_and_sanitize_keyboard(
         disallowed["action:cleanup"] = "cleanup_on_non_voice"
     if non_video_post or not kb.is_speech_source(origin):
         disallowed["action:minutes"] = "minutes_on_non_speech"
-    if non_video_post or ct_lower not in AUDIO_VIDEO_CONTENT_TYPES:
-        disallowed["chat:voice"] = "ask_ai_on_non_av"
     if non_video_post or not audio_allowed:
         disallowed["audio:get"] = "audio_on_non_video"
     if non_video_post or not subtitle_allowed:

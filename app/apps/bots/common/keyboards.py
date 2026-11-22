@@ -159,8 +159,6 @@ def md_result_keyboard(
     "save" are not actions on the text, so they share the last row.
     """
     rows: list[list[InlineButton]] = []
-    if content_type in {"voice", "audio", "video"}:
-        rows.append([InlineButton(button("ask_ai"), callback_data="chat:voice")])
     first_row = []
     if has_original:
         first_row.append(
