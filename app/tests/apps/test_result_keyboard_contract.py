@@ -371,3 +371,44 @@ def test_speech_sources() -> None:
         assert is_speech_source(kind)
     for kind in ("document", "promptic", "url", "text", "", None):
         assert not is_speech_source(kind)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content_type", "source_kind", "cleanup", "minutes"),
+    [
+        ("voice", None, True, True),
+        ("audio", None, False, True),
+        ("video", None, False, True),
+        ("youtube", None, False, True),
+        ("document", None, False, False),
+        ("promptic", "voice", True, True),
+        ("promptic", "youtube", False, True),
+        ("promptic", "document", False, False),
+    ],
+)
+async def test_cleanup_only_under_voice_minutes_only_under_speech(
+    content_type: str, source_kind: str | None, cleanup: bool, minutes: bool
+) -> None:
+    renderer = _ChatRenderer()
+    with patch(
+        "apps.bots.common.delivery.MediaClient.upload_with_id",
+        AsyncMock(return_value=("https://m/x.md", "mf1")),
+    ):
+        await deliver_md_result(
+            renderer,
+            chat_id=47,
+            message_id=1,
+            result="سلام دنیا. " * 40,
+            content_type=content_type,
+            source_kind=source_kind,
+            derived=source_kind is not None,
+            user_id="u1",
+            workspace_id="u1",
+            include_actions=True,
+        )
+    buttons = _action_rows(renderer.sent[-1][1]["keyboard"])
+    assert ("action:cleanup" in buttons) is cleanup
+    assert ("action:minutes" in buttons) is minutes
+    # a note (جزوه) or any derived result can show its original text
+    assert ("action:raw_transcript" in buttons) is (source_kind is not None)
