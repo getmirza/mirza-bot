@@ -69,6 +69,12 @@ _ACTION_FILE_PREFIXES = {
 }
 
 
+def action_label(action_name: str, locale: str) -> str | None:
+    """Localized name of an action's result (خلاصه/جزوه/...), None if unknown."""
+    language = "fa" if locale.lower().startswith("fa") else "en"
+    return _ACTION_FILE_PREFIXES[language].get(action_name)
+
+
 def action_file_name_hint(
     action_name: str, source_name: str | None, locale: str
 ) -> str | None:

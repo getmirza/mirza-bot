@@ -574,6 +574,32 @@ async def _store_completed_delivery(
         )
 
 
+async def _with_action_title(
+    result: str,
+    *,
+    action_name: str,
+    locale: str,
+    user_id: str | None,
+    workspace_id: str | None,
+) -> str:
+    """
+    Put a title line first on a result made by an action (summary, notes...).
+
+    Owner's request (2026-11-22): a message without a file shows no sign of
+    what it is, so it opens with "<action>: <topic>". Never blocks delivery:
+    without a topic the title is just the action's name.
+    """
+    from apps.bots.common import actions, titles
+
+    label = actions.action_label(action_name, locale)
+    if not label or result.lstrip().startswith("#"):
+        return result
+    topic = await titles.suggest_result_title(
+        result, user_id=user_id, workspace_id=workspace_id
+    )
+    return f"# {label}: {topic}\n\n{result}" if topic else f"# {label}\n\n{result}"
+
+
 async def _deliver_completed_content(
     *,
     payload: TaskWebhookPayload,
@@ -687,12 +713,21 @@ async def _deliver_completed_content(
         await pending_tasks.remove(payload.uid)
         return
 
+    action_name = str(meta.get("action_name") or "")
+    result = await _with_action_title(
+        result,
+        action_name=action_name,
+        locale=str(locale),
+        user_id=str(user_id) if user_id else None,
+        workspace_id=str(meta.get("workspace_id") or "") or None,
+    )
     delivery = await deliver_md_result(
         renderer,
         chat_id=chat_id,
         message_id=target_id,
         result=result,
         content_type=content_type,
+        derived=bool(action_name or meta.get("auto_structured")),
         user_id=str(user_id) if user_id else None,
         workspace_id=str(meta.get("workspace_id") or "") or None,
         locale=str(locale),
