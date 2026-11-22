@@ -91,7 +91,7 @@ def test_telegram_forward_keeps_channel_identity() -> None:
     }
 
 
-def test_telegram_forward_keeps_legacy_user_identity() -> None:
+def test_telegram_forward_from_a_person_keeps_no_identity() -> None:
     from apps.bots.telegram.normalizer import normalize_kurigram_message
 
     user = SimpleNamespace(
@@ -104,12 +104,8 @@ def test_telegram_forward_keeps_legacy_user_identity() -> None:
         _kurigram_message(forward_origin=None, forward_from=user), "bot"
     )
 
-    assert event.metadata["forward_from"] == {
-        "kind": "user",
-        "id": "77",
-        "username": "author",
-        "title": "Hidden Author",
-    }
+    # A third person is never identified.
+    assert event.metadata["forward_from"] == {"kind": "user"}
 
 
 @pytest.mark.parametrize(
@@ -437,3 +433,19 @@ def test_speech_sources() -> None:
         assert is_speech_source(kind)
     for kind in ("document", "promptic", "url", "text", "", None):
         assert not is_speech_source(kind)
+
+
+def test_bale_forward_from_a_person_keeps_no_identity() -> None:
+    from apps.bots.bale.normalizer import normalize_bale_message
+
+    event = normalize_bale_message(
+        {
+            "chat": {"id": 1, "type": "private"},
+            "message_id": 2,
+            "from": {"id": 9},
+            "voice": {"file_id": "v1", "duration": 30},
+            "forward_from": {"id": 5, "username": "x", "first_name": "A"},
+        },
+        "bot",
+    )
+    assert event.metadata["forward_from"] == {"kind": "user"}

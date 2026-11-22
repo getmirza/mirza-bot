@@ -47,7 +47,9 @@ def test_ref_is_stable_for_the_same_chat_and_message() -> None:
 
 
 def test_ref_uses_the_documented_inbound_message_format() -> None:
-    assert library_client_ref(_event(), "ignored_bot_name") == "telegram:1234:7"
+    assert library_client_ref(_event(), "mirzbenevisabot") == (
+        "telegram:mirzbenevisabot:1234:7"
+    )
 
 
 def test_ref_differs_by_message_chat_platform_and_bot() -> None:
@@ -55,7 +57,10 @@ def test_ref_differs_by_message_chat_platform_and_bot() -> None:
     assert base != library_client_ref(_event(message_id=8), "bot_a")
     assert base != library_client_ref(_event(chat_id=99), "bot_a")
     assert base != library_client_ref(_event(platform="bale"), "bot_a")
-    assert base == library_client_ref(_event(), "bot_b")
+    assert base != library_client_ref(_event(), "bot_b")
+    assert library_client_ref(_event(), "mirzbenevisabot") != library_client_ref(
+        _event(), "mirzabenevisbot"
+    )
 
 
 def test_group_ids_with_a_minus_sign_are_valid() -> None:
@@ -67,19 +72,38 @@ def test_a_reply_to_a_voice_uses_the_message_that_holds_the_file() -> None:
     borrowed = FileRef("f", "a.ogg", metadata={"source_message_id": 3})
     replied = library_client_ref(_event(message_id=50, file=borrowed), "bot_a")
     original = library_client_ref(_event(message_id=3), "bot_a")
-    assert replied == original == "telegram:1234:3"
+    assert replied == original == "telegram:bot_a:1234:3"
 
 
-def test_bot_name_does_not_change_the_ref() -> None:
+def test_an_odd_or_long_bot_name_is_made_safe_and_still_fits() -> None:
     ref = library_client_ref(_event(), "bot name/with ünïcode " + "x" * 200)
-    assert ref == "telegram:1234:7"
+    assert ref is not None and PATTERN.match(ref)
     assert len(ref) <= MAX_LEN
+
+
+def test_message_id_zero_or_missing_gives_no_ref() -> None:
+    for bad in (0, "0", None, ""):
+        event = _event()
+        event.file = None
+        event.message_id = bad  # type: ignore[assignment]
+        assert library_client_ref(event, "bot_a") is None
+
+
+def test_each_link_of_one_message_has_its_own_ref() -> None:
+    event = _event()
+    event.file = None
+    a = library_client_ref(event, "bot_a", url="https://a.test/1")
+    b = library_client_ref(event, "bot_a", url="https://a.test/2")
+    assert a != b
+    assert a == library_client_ref(event, "bot_a", url="https://a.test/1")
+    assert a is not None and PATTERN.match(a)
+    assert a.startswith("telegram:bot_a:1234:7:")
 
 
 def test_no_file_still_has_a_ref_but_no_message_does_not() -> None:
     event = _event()
     event.file = None
-    assert library_client_ref(event, "bot_a") == "telegram:1234:7"
+    assert library_client_ref(event, "bot_a") == "telegram:bot_a:1234:7"
     event = _event()
     event.message_id = None  # type: ignore[assignment]
     assert library_client_ref(event, "bot_a") is None
@@ -140,7 +164,7 @@ def test_task_meta_has_a_ref_when_the_event_has_no_file() -> None:
         content_type="voice",
         user_id="u1",
     )
-    assert meta["client_ref"] == "telegram:1234:7"
+    assert meta["client_ref"] == "telegram:bot_a:1234:7"
 
 
 def test_a_failure_while_building_the_ref_never_breaks_the_task(

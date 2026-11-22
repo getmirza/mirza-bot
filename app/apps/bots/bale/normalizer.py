@@ -157,6 +157,9 @@ def _forward_entity(
     kind: str, entity: dict[str, Any] | None, title: str | None = None
 ) -> dict[str, object]:
     """Normalize one Bale forward source without keeping message content."""
+    if kind == "user":
+        # A third person: keep only that it came from a person.
+        return {"kind": kind}
     source = entity or {}
     name = " ".join(
         str(part) for part in (source.get("first_name"), source.get("last_name")) if part

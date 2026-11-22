@@ -1,14 +1,20 @@
-"""The legacy-link export is read-only and emits one row per inbound message."""
+"""The legacy-link export is read-only and emits one row per link of a text message."""
 
-from scripts.export_inbound_links import inbound_link_row
+from scripts.export_inbound_links import inbound_link_rows
+
+BASE = {
+    "direction": "inbound",
+    "content_type": "text",
+    "platform": "telegram",
+    "bot_name": "mirzbenevisabot",
+    "chat_id": "42",
+    "message_id": "7",
+}
 
 
-def test_inbound_link_row_extracts_http_link_and_forward_source() -> None:
-    row = inbound_link_row({
-        "direction": "inbound",
-        "platform": "telegram",
-        "chat_id": "42",
-        "message_id": "7",
+def test_text_link_row_has_bot_name_and_forward_source() -> None:
+    rows = inbound_link_rows({
+        **BASE,
         "content": "ببین https://example.com/post?s=19 لطفا",
         "forward_from": {
             "kind": "channel",
@@ -17,59 +23,56 @@ def test_inbound_link_row_extracts_http_link_and_forward_source() -> None:
             "title": "News",
         },
     })
-
-    assert row == {
-        "platform": "telegram",
-        "chat_id": "42",
-        "message_id": "7",
-        "url": "https://example.com/post?s=19",
-        "forward_from": {
-            "kind": "channel",
-            "id": "-1001",
-            "username": "news",
-            "title": "News",
-        },
-    }
-
-
-def test_inbound_link_row_rejects_outbound_and_non_link_rows() -> None:
-    base = {
-        "platform": "bale",
-        "chat_id": "4",
-        "message_id": "9",
-        "content": "plain text",
-    }
-    assert inbound_link_row({**base, "direction": "inbound"}) is None
-    assert (
-        inbound_link_row({**base, "direction": "outbound", "content": "https://x.test"})
-        is None
-    )
+    assert rows == [
+        {
+            "platform": "telegram",
+            "bot_name": "mirzbenevisabot",
+            "chat_id": "42",
+            "message_id": "7",
+            "url": "https://example.com/post?s=19",
+            "forward_from": {
+                "kind": "channel",
+                "id": "-1001",
+                "username": "news",
+                "title": "News",
+            },
+        }
+    ]
 
 
-def test_inbound_link_row_takes_the_first_link_and_trims_punctuation() -> None:
-    row = inbound_link_row({
-        "direction": "inbound",
-        "platform": "bale",
-        "chat_id": 4,
-        "message_id": 9,
-        "content": "(https://a.test/x), و https://b.test/y",
+def test_every_link_of_a_message_is_a_row_without_duplicates() -> None:
+    rows = inbound_link_rows({
+        **BASE,
+        "content": "(https://a.test/x), و https://b.test/y و https://a.test/x",
     })
-    assert row == {
-        "platform": "bale",
-        "chat_id": "4",
-        "message_id": "9",
-        "url": "https://a.test/x",
-    }
+    assert [r["url"] for r in rows] == ["https://a.test/x", "https://b.test/y"]
 
 
-def test_inbound_link_row_needs_a_message_id() -> None:
+def test_voice_or_video_with_a_link_in_its_caption_is_not_exported() -> None:
+    for kind in ("voice", "video", "document", "audio"):
+        assert (
+            inbound_link_rows({**BASE, "content_type": kind, "content": "https://a.test"})
+            == []
+        )
+
+
+def test_outbound_and_plain_text_rows_are_not_exported() -> None:
+    assert inbound_link_rows({**BASE, "content": "plain text"}) == []
     assert (
-        inbound_link_row({
-            "direction": "inbound",
-            "platform": "bale",
-            "chat_id": "4",
-            "message_id": None,
-            "content": "https://a.test/x",
-        })
-        is None
+        inbound_link_rows({**BASE, "direction": "outbound", "content": "https://x.test"})
+        == []
     )
+
+
+def test_a_forward_from_a_person_keeps_no_identity() -> None:
+    rows = inbound_link_rows({
+        **BASE,
+        "content": "https://a.test/x",
+        "forward_from": {"kind": "user", "id": "77", "username": "a", "title": "A B"},
+    })
+    assert rows[0]["forward_from"] == {"kind": "user"}
+
+
+def test_missing_message_or_bot_name_gives_no_row() -> None:
+    assert inbound_link_rows({**BASE, "message_id": None, "content": "https://a.test"}) == []
+    assert inbound_link_rows({**BASE, "bot_name": None, "content": "https://a.test"}) == []

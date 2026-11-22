@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from urllib.parse import urlsplit
 
@@ -10,6 +11,8 @@ from server.config import Settings
 
 MAX_LEN = 80
 SOURCE_URL_MAX_LEN = 2000
+BOT_PART_MAX = 24
+_UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
 _CLIENT_REF = re.compile(r"^[A-Za-z0-9._:-]{8,80}$")
 
 
@@ -20,19 +23,41 @@ def library_enabled(user_id: str | None) -> bool:
     return "*" in allowed or bool(user_id and str(user_id) in allowed)
 
 
-def library_client_ref(event: MessageEvent, bot_name: str) -> str | None:
+def _bot_part(bot_name: str) -> str:
+    """Make a bot name safe for the reference: [A-Za-z0-9._-], at most 24 chars."""
+    return _UNSAFE.sub("_", bot_name or "")[:BOT_PART_MAX]
+
+
+def url_suffix(url: str) -> str:
+    """Short stable id of one link, so each link of a message is its own source."""
+    return hashlib.sha1(url.encode(), usedforsecurity=False).hexdigest()[:8]
+
+
+def library_client_ref(
+    event: MessageEvent, bot_name: str, url: str | None = None
+) -> str | None:
     """
-    Return ``platform:chat_id:message_id`` when it is safe.
+    Return ``platform:bot_name:chat_id:message_id[:url_hash]`` when it is safe.
 
     The message is the inbound one, except that a reply to a voice or file uses
-    the message that holds the file, so the same file is one source.
+    the message that holds the file, so the same file is one source. The bot
+    name keeps two Mirza bots apart (their chat ids and message ids can meet).
+    A link adds the hash of its URL: one message can carry several links.
     """
-    del bot_name  # A user's source is independent of which Mirza bot handled it.
     message_id = media_source_message_id(event) or event.message_id
-    if message_id in (None, "", "None") or event.chat_id in (None, ""):
+    if message_id in (None, "", "None", 0, "0") or event.chat_id in (None, ""):
         return None
-    ref = f"{event.platform}:{event.chat_id}:{message_id}"
+    ref = f"{event.platform}:{_bot_part(bot_name)}:{event.chat_id}:{message_id}"
+    if url:
+        ref = f"{ref}:{url_suffix(url)}"
     return ref if _CLIENT_REF.fullmatch(ref) else None
+
+
+def public_forward_from(value: object) -> dict[str, object] | None:
+    """A forward source without a third person's identity (kind ``user``)."""
+    if not isinstance(value, dict):
+        return None
+    return {"kind": "user"} if value.get("kind") == "user" else value
 
 
 def library_source_url(value: str) -> str | None:

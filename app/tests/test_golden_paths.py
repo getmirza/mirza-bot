@@ -221,6 +221,13 @@ class TestSubmitUrlRouting:
             assert "mode" not in meta
         assert youtube.await_args.args[2]["source_url"] == "https://youtu.be/dQw4w9WgXcQ"
         assert transcribe.await_args.args[2]["source_url"] == "https://x.com/a/status/1"
+        # Two links of one message are two sources, and the ref names the bot.
+        refs = {
+            youtube.await_args.args[2]["client_ref"],
+            transcribe.await_args.args[2]["client_ref"],
+        }
+        assert len(refs) == 2
+        assert all(r.startswith("telegram:test-bot:") for r in refs)
 
     @pytest.mark.parametrize(
         "url",

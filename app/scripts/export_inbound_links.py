@@ -18,40 +18,50 @@ from pathlib import Path
 
 from pymongo import AsyncMongoClient
 
+from apps.bots.common.library_ref import public_forward_from
 from server.config import Settings
 
 _HTTP_LINK = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 _TRAILING_PUNCTUATION = ".,!?;:،؛)]}"
 
 
-def inbound_link_row(document: dict[str, object]) -> dict[str, object] | None:
-    """Parse one inbound MessageLog document into a backfill row."""
-    if document.get("direction") != "inbound":
-        return None
+def inbound_link_rows(document: dict[str, object]) -> list[dict[str, object]]:
+    """
+    Parse one inbound text MessageLog document into backfill rows.
+
+    One row for each distinct http(s) link, in the order written. Only plain
+    text messages: a voice or video with a link in its caption is not a link.
+    """
+    if document.get("direction") != "inbound" or document.get("content_type") != "text":
+        return []
     content = document.get("content")
     if not isinstance(content, str):
-        return None
-    match = _HTTP_LINK.search(content)
-    if match is None:
-        return None
-    url = match.group(0).rstrip(_TRAILING_PUNCTUATION)
+        return []
     required = (
         document.get("platform"),
+        document.get("bot_name"),
         document.get("chat_id"),
         document.get("message_id"),
     )
     if not all(value is not None and str(value) for value in required):
-        return None
-    row: dict[str, object] = {
-        "platform": str(required[0]),
-        "chat_id": str(required[1]),
-        "message_id": str(required[2]),
-        "url": url,
-    }
-    forward_from = document.get("forward_from")
-    if isinstance(forward_from, dict):
-        row["forward_from"] = forward_from
-    return row
+        return []
+    urls = dict.fromkeys(
+        m.group(0).rstrip(_TRAILING_PUNCTUATION) for m in _HTTP_LINK.finditer(content)
+    )
+    forward_from = public_forward_from(document.get("forward_from"))
+    rows: list[dict[str, object]] = []
+    for url in urls:
+        row: dict[str, object] = {
+            "platform": str(required[0]),
+            "bot_name": str(required[1]),
+            "chat_id": str(required[2]),
+            "message_id": str(required[3]),
+            "url": url,
+        }
+        if forward_from:
+            row["forward_from"] = forward_from
+        rows.append(row)
+    return rows
 
 
 async def _platform_user_ids(db: object, user_id: str) -> list[str]:
@@ -75,13 +85,14 @@ async def export_inbound_links(
     user_id: str | None = None,
     mongo_uri: str | None = None,
 ) -> int:
-    """Read inbound logs and write one JSON row for each message with a link."""
+    """Read inbound logs and write one JSON row for each link of each text message."""
     client = AsyncMongoClient(mongo_uri or Settings.mongo_uri)
     rows: list[dict[str, object]] = []
     try:
         db = client[database]
         query: dict[str, object] = {
             "direction": "inbound",
+            "content_type": "text",
             "content": {"$regex": r"https?://"},
         }
         if user_id:
@@ -94,6 +105,8 @@ async def export_inbound_links(
                     "_id": 0,
                     "direction": 1,
                     "platform": 1,
+                    "bot_name": 1,
+                    "content_type": 1,
                     "chat_id": 1,
                     "message_id": 1,
                     "content": 1,
@@ -103,8 +116,7 @@ async def export_inbound_links(
             .sort("created_at", 1)
         )
         async for document in cursor:
-            if row := inbound_link_row(document):
-                rows.append(row)
+            rows.extend(inbound_link_rows(document))
     finally:
         await client.close()
     output.write_text(

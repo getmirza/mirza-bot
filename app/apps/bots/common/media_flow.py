@@ -17,6 +17,7 @@ from apps.bots.common.library_ref import (
     library_client_ref,
     library_enabled,
     library_source_url,
+    public_forward_from,
 )
 from apps.bots.common.link_router import (
     LinkKind,
@@ -210,8 +211,7 @@ def toolkit_task_meta(
     })
     if not library_enabled(user_id):
         return meta
-    forward_from = event.metadata.get("forward_from")
-    if isinstance(forward_from, dict):
+    if forward_from := public_forward_from(event.metadata.get("forward_from")):
         meta["forward_from"] = forward_from
     duration = meta.get("audio_duration_seconds")
     if (
@@ -224,8 +224,9 @@ def toolkit_task_meta(
         meta["mode"] = "process_only"
     # Best effort: the server library joins the file under this fixed id. A
     # problem here is logged and the task goes on exactly as before.
+    # A link gets its own ref in submit_url (one message can hold several).
     try:
-        if ref := library_client_ref(event, bot_name):
+        if content_type != "url" and (ref := library_client_ref(event, bot_name)):
             meta["client_ref"] = ref
     except Exception:
         logger.warning("library client_ref unavailable", exc_info=True)
@@ -620,6 +621,8 @@ async def submit_url(
     kind = classify_url(url)
     if library_enabled(user_id) and (source_url := library_source_url(url)):
         meta["source_url"] = source_url
+        if ref := library_client_ref(event, bot_name, url=source_url):
+            meta["client_ref"] = ref
 
     if kind == LinkKind.youtube:
         meta["source_type"] = "youtube"
