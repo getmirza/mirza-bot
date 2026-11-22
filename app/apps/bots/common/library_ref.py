@@ -6,10 +6,18 @@ import re
 from urllib.parse import urlsplit
 
 from apps.bots.common.events import MessageEvent, media_source_message_id
+from server.config import Settings
 
 MAX_LEN = 80
 SOURCE_URL_MAX_LEN = 2000
 _CLIENT_REF = re.compile(r"^[A-Za-z0-9._:-]{8,80}$")
+
+
+def library_enabled(user_id: str | None) -> bool:
+    """True when ``LIBRARY_USERS`` is ``*`` or lists this user id."""
+    allowed = {u.strip() for u in (Settings.library_users or "").split(",")}
+    allowed.discard("")
+    return "*" in allowed or bool(user_id and str(user_id) in allowed)
 
 
 def library_client_ref(event: MessageEvent, bot_name: str) -> str | None:

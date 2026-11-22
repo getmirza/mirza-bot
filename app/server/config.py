@@ -41,6 +41,9 @@ class Settings(config.Settings):
     # Admin API key used when calling internal services on behalf of a user
     usso_api_key: str | None = os.getenv("USSO_API_KEY")
     admin_chat_id: str | None = os.getenv("ADMIN_CHAT_ID")
+    # Who gets the library fields (client_ref, source_url, forward_from, mode)
+    # on bot jobs: comma-separated USSO user ids, "*" = everyone, empty = nobody.
+    library_users: str = os.getenv("LIBRARY_USERS", "")
     bale_admin_chat_id: str | None = os.getenv("BALE_ADMIN_CHAT_ID", "2029068767")
     # Where support messages go: "telegram" (default) sends every user's
     # support message to ADMIN_CHAT_ID on Telegram; "same" sends Bale users'

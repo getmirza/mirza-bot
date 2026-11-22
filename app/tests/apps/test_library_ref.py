@@ -17,6 +17,11 @@ from apps.bots.common.media_flow import toolkit_task_meta
 PATTERN = re.compile(r"^[A-Za-z0-9._:-]{8,80}$")
 
 
+@pytest.fixture(autouse=True)
+def _library_for_everyone(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("server.config.Settings.library_users", "*")
+
+
 def _event(
     *,
     platform: str = "telegram",
@@ -167,3 +172,42 @@ def test_a_failure_while_building_the_ref_never_breaks_the_task(
 )
 def test_invalid_source_urls_are_rejected_without_raising(value: str) -> None:
     assert library_source_url(value) is None
+
+
+_LIB_FIELDS = {"client_ref", "source_url", "forward_from", "mode"}
+
+
+def _voice_meta(user_id: str) -> dict:
+    event = _event(file=FileRef("f", "a.ogg", metadata={"audio_duration_seconds": 30}))
+    event.metadata["forward_from"] = {"name": "x"}
+    return toolkit_task_meta(
+        event=event,
+        bot_name="bot_a",
+        response_message_id=9,
+        content_type="voice",
+        user_id=user_id,
+    )
+
+
+def test_listed_user_gets_the_library_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("server.config.Settings.library_users", " u1 , u2 ")
+    meta = _voice_meta("u2")
+    assert {"client_ref", "forward_from", "mode"} <= meta.keys()
+
+
+def test_unlisted_user_meta_has_no_library_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("server.config.Settings.library_users", "u1")
+    assert not _LIB_FIELDS & _voice_meta("u9").keys()
+
+
+def test_star_allows_everyone(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("server.config.Settings.library_users", "*")
+    assert "client_ref" in _voice_meta("anyone")
+
+
+@pytest.mark.parametrize("value", ["", "  ", ",", None])
+def test_empty_allows_nobody(monkeypatch: pytest.MonkeyPatch, value) -> None:
+    monkeypatch.setattr("server.config.Settings.library_users", value)
+    assert not _LIB_FIELDS & _voice_meta("u1").keys()

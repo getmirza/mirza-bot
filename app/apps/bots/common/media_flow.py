@@ -13,7 +13,11 @@ import httpx
 from apps.ai.clients import OCRClient, TranscribeClient, WebpageClient, YoutubeClient
 from apps.bots.common import models
 from apps.bots.common.events import MessageEvent, media_source_message_id
-from apps.bots.common.library_ref import library_client_ref, library_source_url
+from apps.bots.common.library_ref import (
+    library_client_ref,
+    library_enabled,
+    library_source_url,
+)
 from apps.bots.common.link_router import (
     LinkKind,
     classify_url,
@@ -204,6 +208,8 @@ def toolkit_task_meta(
         ),
         **_audio_duration_meta(event),
     })
+    if not library_enabled(user_id):
+        return meta
     forward_from = event.metadata.get("forward_from")
     if isinstance(forward_from, dict):
         meta["forward_from"] = forward_from
@@ -612,7 +618,7 @@ async def submit_url(
         caption_metadata=caption_metadata,
     )
     kind = classify_url(url)
-    if source_url := library_source_url(url):
+    if library_enabled(user_id) and (source_url := library_source_url(url)):
         meta["source_url"] = source_url
 
     if kind == LinkKind.youtube:

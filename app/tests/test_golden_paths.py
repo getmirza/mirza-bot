@@ -173,7 +173,10 @@ class TestSubmitUrlRouting:
         assert uid == "tr-1"
 
     @pytest.mark.asyncio
-    async def test_webpage_goes_to_webpage_submit(self) -> None:
+    async def test_webpage_goes_to_webpage_submit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("server.config.Settings.library_users", "u1")
         webpage = AsyncMock(return_value="web-1")
         with patch("apps.bots.common.media_flow.submit_webpage", webpage):
             uid = await submit_url(
@@ -188,7 +191,10 @@ class TestSubmitUrlRouting:
         assert uid == "web-1"
 
     @pytest.mark.asyncio
-    async def test_youtube_and_x_links_keep_the_original_link_and_ref(self) -> None:
+    async def test_youtube_and_x_links_keep_the_original_link_and_ref(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("server.config.Settings.library_users", "u1")
         youtube = AsyncMock(return_value="yt-1")
         transcribe = AsyncMock(return_value="x-1")
         with (
