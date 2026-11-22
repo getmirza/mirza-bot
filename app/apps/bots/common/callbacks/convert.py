@@ -313,12 +313,23 @@ async def handle_convert_callback(  # ruff: ignore[complex-structure]
         return True
 
     if data == "convert:back":
+        from apps.bots.common.keyboard_guard import (
+            audit_and_sanitize_keyboard,
+            wants_quiz_button,
+        )
+
         content_type = "document"
         metadata = await _result_metadata(event, user_id)
         content_type = metadata.get("content_type") or content_type
         media_url = metadata.get("media_url")
         docx_url = metadata.get("docx_url")
         source_kind = metadata.get("source_kind")
+        origin_content_type = metadata.get("origin_content_type")
+        action_name = metadata.get("action_name")
+        derived = content_type == "promptic"
+        auto_structured = False
+        duration_seconds = 0.0
+        result_text = ""
         try:
             artifact = await context.get_artifact_by_platform_message(
                 event.platform,
@@ -328,27 +339,74 @@ async def handle_convert_callback(  # ruff: ignore[complex-structure]
                 workspace_id=None,
             )
             if artifact:
+                art_meta = artifact.meta_data or {}
                 content_type = artifact.source_type or content_type
-                source_kind = source_kind or (artifact.meta_data or {}).get(
-                    "source_kind"
+                source_kind = source_kind or art_meta.get("source_kind")
+                origin_content_type = origin_content_type or art_meta.get(
+                    "origin_content_type"
                 )
+                action_name = action_name or art_meta.get("action_name")
+                if "derived" in art_meta:
+                    derived = bool(art_meta["derived"])
+                else:
+                    derived = content_type == "promptic" or bool(
+                        art_meta.get("auto_structured")
+                    )
+                auto_structured = bool(art_meta.get("auto_structured"))
+                raw_duration = art_meta.get("duration_seconds")
+                if isinstance(raw_duration, (int, float)) and not isinstance(
+                    raw_duration, bool
+                ):
+                    duration_seconds = float(raw_duration)
+                result_text = str(getattr(artifact, "content", "") or "")
                 media_url = media_url or artifact.media_url
-                docx_url = docx_url or (artifact.meta_data or {}).get("docx_url")
+                docx_url = docx_url or art_meta.get("docx_url")
         except Exception:
             logger.debug("Could not restore result metadata for %s", event.message_id)
-        # Same buttons as the delivered result: Back must not drop the audio
-        # or subtitle button of a video.
+        button_origin = (
+            origin_content_type
+            or (source_kind if content_type == "url" and source_kind else None)
+            or content_type
+        )
+        audio_ok = wants_audio_button(content_type, source_kind)
+        subtitle_ok = wants_subtitle_button(content_type, source_kind)
+        quiz_ok = wants_quiz_button(
+            content_type=content_type,
+            source_kind=button_origin,
+            action_name=action_name,
+            auto_structured=auto_structured,
+            duration_seconds=duration_seconds,
+            result=result_text,
+        )
+        # Same deterministic buttons as the delivered result: Back must neither
+        # drop valid video buttons nor resurrect hidden irrelevant buttons.
+        keyboard = kb.md_result_keyboard(
+            content_type,
+            media_url=media_url,
+            docx_url=docx_url,
+            audio_button=audio_ok,
+            subtitle_button=subtitle_ok,
+            result=result_text,
+            has_original=derived,
+            minutes_button=kb.is_speech_source(button_origin),
+            cleanup_button=str(button_origin).lower() == "voice",
+            quiz_button=quiz_ok,
+        )
+        keyboard, _ = audit_and_sanitize_keyboard(
+            keyboard,
+            content_type=content_type,
+            source_kind=button_origin,
+            result=result_text,
+            has_original=derived,
+            audio_allowed=audio_ok,
+            subtitle_allowed=subtitle_ok,
+            quiz_allowed=quiz_ok,
+        )
         await ctx.renderer.edit_message(
             event.chat_id,
             event.message_id,
             text=None,
-            inline_keyboard=kb.md_result_keyboard(
-                content_type,
-                media_url=media_url,
-                docx_url=docx_url,
-                audio_button=wants_audio_button(content_type, source_kind),
-                subtitle_button=wants_subtitle_button(content_type, source_kind),
-            ),
+            inline_keyboard=keyboard,
         )
         return True
 

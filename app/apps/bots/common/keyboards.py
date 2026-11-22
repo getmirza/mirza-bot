@@ -146,6 +146,7 @@ def md_result_keyboard(
     has_original: bool = True,
     minutes_button: bool = True,
     cleanup_button: bool = True,
+    quiz_button: bool = False,
 ) -> InlineKeyboard:
     """
     Build action buttons for OCR/transcribe results.
@@ -153,8 +154,9 @@ def md_result_keyboard(
     A button shows only when it can do something: "full raw text" needs an
     original the shown text was made from, "summarize" needs a text long
     enough to shorten (``result`` empty means unknown: show it), "minutes"
-    needs a spoken source and "clean the voice" needs a voice message. "Convert" and "save" are not actions on the text,
-    so they share the last row.
+    needs a spoken source, "clean the voice" needs a voice message, and
+    "quiz" is only for study notes (جزوه) or class recordings. "Convert" and
+    "save" are not actions on the text, so they share the last row.
     """
     rows: list[list[InlineButton]] = []
     if content_type in {"voice", "audio", "video"}:
@@ -182,7 +184,8 @@ def md_result_keyboard(
         actions.append(
             InlineButton(button("minutes"), callback_data="action:minutes")
         )
-    actions.append(InlineButton(button("quiz"), callback_data="action:quiz"))
+    if quiz_button:
+        actions.append(InlineButton(button("quiz"), callback_data="action:quiz"))
     rows.extend(actions[i : i + 2] for i in range(0, len(actions), 2))
     if audio_button:
         rows.append([InlineButton(button("get_audio"), callback_data="audio:get")])

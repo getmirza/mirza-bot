@@ -233,10 +233,16 @@ def _delivery_meta_from_artifact(artifact: models.Artifact) -> dict[str, str | N
         if is_meaningful_name(artifact.original_name)
         else artifact.base_name or artifact.original_name,
         "artifact_id": toolkit_id if isinstance(toolkit_id, str) else None,
-        # Where the result came from (youtube, mp4, ...); decides the audio and
-        # subtitle buttons when the result keyboard is rebuilt.
+        # Where the result came from (youtube, mp4, x_post...); decides result
+        # buttons when the keyboard is rebuilt on Convert → Back.
         "source_kind": meta.get("source_kind")
         if isinstance(meta.get("source_kind"), str)
+        else None,
+        "origin_content_type": meta.get("origin_content_type")
+        if isinstance(meta.get("origin_content_type"), str)
+        else None,
+        "action_name": meta.get("action_name")
+        if isinstance(meta.get("action_name"), str)
         else None,
     }
 

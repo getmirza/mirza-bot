@@ -485,6 +485,309 @@ async def test_cleanup_only_under_voice_minutes_only_under_speech(
     assert ("action:raw_transcript" in buttons) is (source_kind is not None)
 
 
+@pytest.mark.asyncio
+async def test_x_post_without_video_never_gets_voice_video_or_quiz_buttons() -> None:
+    """Regression: Hamidi's X text+photo tweet arrived via transcribe webhook."""
+    from apps.ai import routes
+
+    renderer = _ChatRenderer()
+    stored: list[dict] = []
+
+    async def _capture_store(**kw):
+        stored.append(kw)
+
+    with (
+        patch.object(routes, "_store_completed_delivery", _capture_store),
+        patch("apps.ai.pending_tasks.remove", AsyncMock()),
+        patch("apps.ai.delivery_ledger.note_receipt", AsyncMock()),
+        patch(
+            "apps.bots.common.delivery.MediaClient.upload_with_id",
+            AsyncMock(return_value=("https://m/x.md", "mf1")),
+        ),
+    ):
+        await routes._deliver_completed_content(
+            payload=TaskWebhookPayload(
+                uid="t-xpost",
+                task_status="completed",
+                provider_meta={
+                    "provider": "fxtwitter",
+                    "source": "x_post",
+                    "title": "the Persian diaspora",
+                    "has_video": False,
+                    "has_photos": True,
+                },
+            ),
+            content_type="voice",
+            meta={
+                "reply_to_message_id": 13352,
+                "content_type": "url",
+                "source_type": "x_video",
+                "social_platform": "x",
+            },
+            renderer=renderer,
+            chat_id=71390093,
+            response_message_id=13353,
+            result="word " * 80,
+            artifact_content="word " * 80,
+            user_id="u1",
+            locale="fa",
+            user_prompt="",
+        )
+
+    buttons = _action_rows(renderer.sent[-1][1]["keyboard"])
+    for forbidden in (
+        "chat:voice",
+        "action:cleanup",
+        "action:minutes",
+        "audio:get",
+        "subtitle:menu",
+        "action:quiz",
+        "action:raw_transcript",
+    ):
+        assert forbidden not in buttons, (forbidden, buttons)
+    for expected in ("action:summarize", "action:structure", "action:translate"):
+        assert expected in buttons
+    assert stored[0]["content_type"] == "url"
+    assert stored[0]["meta"]["source_type"] == "x_post"
+    assert stored[0]["meta"]["origin_content_type"] == "x_post"
+
+
+@pytest.mark.asyncio
+async def test_real_x_video_keeps_video_buttons_without_voice_cleanup() -> None:
+    from apps.ai import routes
+
+    renderer = _ChatRenderer()
+    with (
+        patch.object(routes, "_store_completed_delivery", AsyncMock()),
+        patch("apps.ai.pending_tasks.remove", AsyncMock()),
+        patch("apps.ai.delivery_ledger.note_receipt", AsyncMock()),
+        patch(
+            "apps.bots.common.delivery.MediaClient.upload_with_id",
+            AsyncMock(return_value=("https://m/x.md", "mf1")),
+        ),
+    ):
+        await routes._deliver_completed_content(
+            payload=TaskWebhookPayload(uid="t-xvid", task_status="completed"),
+            content_type="voice",
+            meta={
+                "reply_to_message_id": 10,
+                "content_type": "url",
+                "source_type": "x_video",
+            },
+            renderer=renderer,
+            chat_id=47,
+            response_message_id=11,
+            result="سلام دنیا. " * 40,
+            artifact_content="سلام دنیا. " * 40,
+            user_id="u1",
+            locale="fa",
+            user_prompt="",
+        )
+
+    buttons = _action_rows(renderer.sent[-1][1]["keyboard"])
+    assert "audio:get" in buttons
+    assert "subtitle:menu" in buttons
+    assert "action:minutes" in buttons
+    assert "action:cleanup" not in buttons
+    assert "chat:voice" not in buttons
+    assert "action:quiz" not in buttons
+
+
+@pytest.mark.asyncio
+async def test_docx_first_ocr_delivery_hides_voice_minutes_quiz_and_raw() -> None:
+    from apps.bots.common.delivery import deliver_docx_first_result
+
+    renderer = _ChatRenderer()
+    with (
+        patch(
+            "apps.bots.common.delivery.MediaClient.upload_with_id",
+            AsyncMock(return_value=("https://m/x.md", "mf1")),
+        ),
+        patch(
+            "utils.clients.toolkit.convert_markdown_to_docx",
+            AsyncMock(return_value=b"docx"),
+        ),
+    ):
+        await deliver_docx_first_result(
+            renderer,
+            chat_id=47,
+            message_id=1,
+            result="متن سند اسکن شده " * 40,
+            content_type="document",
+            user_id="u1",
+            workspace_id="u1",
+            include_actions=True,
+            derived=False,
+        )
+
+    buttons = _action_rows(renderer.sent[-1][1]["keyboard"])
+    assert "action:cleanup" not in buttons
+    assert "action:minutes" not in buttons
+    assert "action:quiz" not in buttons
+    assert "action:raw_transcript" not in buttons
+    assert "action:summarize" in buttons
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kwargs", "expect_quiz"),
+    [
+        ({"content_type": "document", "action_name": "structure", "derived": True}, True),
+        ({"content_type": "promptic", "source_kind": "document", "action_name": "structure", "derived": True}, True),
+        ({"content_type": "voice", "auto_structured": True, "derived": True}, True),
+        ({"content_type": "voice", "duration_seconds": 1200.0}, True),
+        ({"content_type": "voice", "duration_seconds": 120.0}, False),
+        ({"content_type": "document"}, False),
+        ({"content_type": "url", "source_kind": "x_post"}, False),
+        ({"content_type": "promptic", "source_kind": "voice", "action_name": "summarize", "derived": True}, False),
+        ({"content_type": "promptic", "source_kind": "document", "action_name": "translate", "derived": True}, False),
+    ],
+)
+async def test_quiz_button_only_for_notes_or_classes(
+    kwargs: dict, expect_quiz: bool
+) -> None:
+    renderer = _ChatRenderer()
+    with patch(
+        "apps.bots.common.delivery.MediaClient.upload_with_id",
+        AsyncMock(return_value=("https://m/x.md", "mf1")),
+    ):
+        await deliver_md_result(
+            renderer,
+            chat_id=47,
+            message_id=1,
+            result="سلام دنیا. " * 40,
+            user_id="u1",
+            workspace_id="u1",
+            include_actions=True,
+            **kwargs,
+        )
+    buttons = _action_rows(renderer.sent[-1][1]["keyboard"])
+    assert ("action:quiz" in buttons) is expect_quiz
+
+
+@pytest.mark.asyncio
+async def test_convert_back_preserves_hidden_buttons_on_ocr_and_x_post() -> None:
+    from apps.bots.common.callbacks import convert as convert_cb
+    from apps.bots.common.events import CallbackEvent
+    from apps.bots.common.handler_context import BotRuntimeContext, PlatformCapabilities
+
+    renderer = AsyncMock()
+    ctx = BotRuntimeContext(
+        bot_name="bot",
+        platform="telegram",
+        renderer=renderer,
+        capabilities=PlatformCapabilities(),
+    )
+    event = CallbackEvent(
+        platform="telegram",
+        chat_id=47,
+        message_id=99,
+        callback_id="cb1",
+        data="convert:back",
+        sender=Sender(id="47"),
+        metadata={},
+    )
+    artifact = SimpleNamespace(
+        source_type="url",
+        content="word " * 80,
+        media_url="https://m/x.md",
+        original_name="tweet",
+        base_name="tweet",
+        meta_data={
+            "source_kind": "x_post",
+            "origin_content_type": "x_post",
+            "derived": False,
+        },
+    )
+    with (
+        patch.object(
+            convert_cb.context,
+            "get_result_delivery_metadata",
+            AsyncMock(return_value={"content_type": "url", "source_kind": "x_post", "origin_content_type": "x_post"}),
+        ),
+        patch.object(
+            convert_cb.context,
+            "get_artifact_by_platform_message",
+            AsyncMock(return_value=artifact),
+        ),
+    ):
+        handled = await convert_cb.handle_convert_callback(
+            "convert:back", event, ctx, "fa", "u1"
+        )
+
+    assert handled is True
+    kb_sent = renderer.edit_message.await_args.kwargs["inline_keyboard"]
+    buttons = _action_rows(kb_sent)
+    for forbidden in (
+        "chat:voice",
+        "action:cleanup",
+        "action:minutes",
+        "audio:get",
+        "subtitle:menu",
+        "action:quiz",
+        "action:raw_transcript",
+    ):
+        assert forbidden not in buttons, (forbidden, buttons)
+
+
+def test_keyboard_guard_strips_impossible_buttons_and_counts_violations() -> None:
+    from apps.bots.common import keyboards as kb
+    from apps.bots.common.keyboard_guard import (
+        CONTENT_MEDIA_GAPS,
+        KEYBOARD_VIOLATIONS,
+        audit_and_sanitize_keyboard,
+        observe_provider_media_gaps,
+    )
+
+    bad = kb.md_result_keyboard(
+        "voice",
+        audio_button=True,
+        subtitle_button=True,
+        has_original=True,
+        minutes_button=True,
+        cleanup_button=True,
+        quiz_button=True,
+    )
+    before = KEYBOARD_VIOLATIONS.render()
+    cleaned, violations = audit_and_sanitize_keyboard(
+        bad,
+        content_type="url",
+        source_kind="x_post",
+        result="short text",
+        has_original=False,
+        audio_allowed=False,
+        subtitle_allowed=False,
+        quiz_allowed=False,
+        provider_meta={"source": "x_post", "has_video": False},
+        task_uid="t-guard",
+    )
+    assert set(violations) >= {
+        "cleanup_on_non_voice",
+        "minutes_on_non_speech",
+        "ask_ai_on_non_av",
+        "audio_on_non_video",
+        "subtitle_on_non_video",
+        "quiz_on_non_study",
+        "raw_without_original",
+        "summarize_on_short",
+    }
+    cleaned_buttons = _action_rows(cleaned)
+    assert "action:cleanup" not in cleaned_buttons
+    assert "audio:get" not in cleaned_buttons
+    assert "subtitle:menu" not in cleaned_buttons
+    assert "action:quiz" not in cleaned_buttons
+    assert KEYBOARD_VIOLATIONS.render() != before
+
+    gap_before = CONTENT_MEDIA_GAPS.render()
+    reasons = observe_provider_media_gaps(
+        {"source": "x_post", "photo_ocr_failed": 1, "dropped_media_types": ["poll"]},
+        task_uid="t-gap",
+        source_kind="x_post",
+    )
+    assert reasons == ["photo_ocr_failed", "unsupported_media_type"]
+    assert CONTENT_MEDIA_GAPS.render() != gap_before
+
+
 def test_bale_forward_from_a_person_keeps_no_identity() -> None:
     from apps.bots.bale.normalizer import normalize_bale_message
 
