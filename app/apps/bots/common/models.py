@@ -155,6 +155,8 @@ class MessageLog(BaseEntity):
     file_name: str | None = None
     file_id: str | None = None
     task_uid: str | None = None
+    # Original sender/channel for forwarded content; absent for direct messages.
+    forward_from: dict[str, object] | None = None
 
     class Settings:
         keep_nulls = False

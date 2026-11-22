@@ -70,6 +70,11 @@ async def log_inbound(
             or (event.content_type if own_file or not event.file else "text"),
             file_name=own_file.file_name if own_file else None,
             file_id=own_file.file_id if own_file else None,
+            forward_from=(
+                event.metadata.get("forward_from")
+                if isinstance(event.metadata.get("forward_from"), dict)
+                else None
+            ),
         ).save()
     except Exception:
         logger.exception("Failed to log inbound message for chat %s", event.chat_id)

@@ -57,6 +57,61 @@ def _build_sender(user: object | None) -> Sender | None:
     )
 
 
+_FORWARD_FIELDS = (
+    "forward_origin",
+    "forward_from_chat",
+    "forward_from",
+    "forward_sender_name",
+    "forward_date",
+)
+
+
+def _forward_entity(
+    kind: str, entity: object | None, title: str | None = None
+) -> dict[str, object]:
+    """Normalize one Telegram forward source without keeping message content."""
+    entity_id = getattr(entity, "id", None)
+    return {
+        "kind": kind,
+        "id": str(entity_id) if entity_id is not None else None,
+        "username": getattr(entity, "username", None),
+        "title": title
+        or getattr(entity, "title", None)
+        or " ".join(
+            part
+            for part in (
+                getattr(entity, "first_name", None),
+                getattr(entity, "last_name", None),
+            )
+            if part
+        )
+        or None,
+    }
+
+
+def _forward_from(message: Message) -> dict[str, object] | None:
+    """Extract modern or legacy Telegram forward identity fields."""
+    origin = getattr(message, "forward_origin", None)
+    origin_type = getattr(getattr(origin, "type", None), "value", None) or getattr(
+        getattr(origin, "type", None), "name", None
+    ) or getattr(origin, "type", None)
+    normalized_type = str(origin_type or "").lower()
+    channel = getattr(origin, "chat", None) or getattr(message, "forward_from_chat", None)
+    user = getattr(origin, "sender_user", None) or getattr(message, "forward_from", None)
+    hidden_name = getattr(origin, "sender_user_name", None) or getattr(
+        message, "forward_sender_name", None
+    )
+    if channel is not None or normalized_type in {"channel", "chat"}:
+        return _forward_entity("channel", channel)
+    if user is not None or normalized_type == "user":
+        return _forward_entity("user", user)
+    if hidden_name or normalized_type in {"hidden_user", "hidden"}:
+        return _forward_entity("hidden", None, str(hidden_name or ""))
+    if any(getattr(message, key, None) for key in _FORWARD_FIELDS):
+        return _forward_entity("hidden", None)
+    return None
+
+
 def _file_content(message: Message) -> tuple[str, str, str, str]:
     """Return content_type, file_name, mime_type, file_id."""
     if message.voice:
@@ -258,6 +313,7 @@ def normalize_kurigram_message(message: Message, bot_name: str) -> MessageEvent:
         chat.id if chat is not None and chat.id is not None else 0
     )
 
+    forward_from = _forward_from(message)
     return MessageEvent(
         platform="telegram",
         chat_id=resolved_chat_id,
@@ -279,7 +335,8 @@ def normalize_kurigram_message(message: Message, bot_name: str) -> MessageEvent:
             "message_thread_id": getattr(message, "message_thread_id", None),
             "bot_name": bot_name,
             # A forwarded post's caption is its author's text, not a request.
-            "forwarded": getattr(message, "forward_origin", None) is not None,
+            "forwarded": forward_from is not None,
+            **({"forward_from": forward_from} if forward_from else {}),
         },
         raw=message,
     )

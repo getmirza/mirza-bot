@@ -68,6 +68,50 @@ def test_telegram_forward_is_marked_forwarded() -> None:
     assert sent_directly.metadata["forwarded"] is False
 
 
+def test_telegram_forward_keeps_channel_identity() -> None:
+    from apps.bots.telegram.normalizer import normalize_kurigram_message
+
+    origin = SimpleNamespace(
+        type=SimpleNamespace(value="channel"),
+        chat=SimpleNamespace(
+            id=-1007,
+            username="mirza_news",
+            title="Mirza News",
+        ),
+    )
+    event = normalize_kurigram_message(
+        _kurigram_message(forward_origin=origin), "bot"
+    )
+
+    assert event.metadata["forward_from"] == {
+        "kind": "channel",
+        "id": "-1007",
+        "username": "mirza_news",
+        "title": "Mirza News",
+    }
+
+
+def test_telegram_forward_keeps_legacy_user_identity() -> None:
+    from apps.bots.telegram.normalizer import normalize_kurigram_message
+
+    user = SimpleNamespace(
+        id=77,
+        username="author",
+        first_name="Hidden",
+        last_name="Author",
+    )
+    event = normalize_kurigram_message(
+        _kurigram_message(forward_origin=None, forward_from=user), "bot"
+    )
+
+    assert event.metadata["forward_from"] == {
+        "kind": "user",
+        "id": "77",
+        "username": "author",
+        "title": "Hidden Author",
+    }
+
+
 @pytest.mark.parametrize(
     "forward_field",
     ["forward_from_chat", "forward_from", "forward_origin", "forward_date"],
@@ -90,6 +134,28 @@ def test_bale_forward_is_marked_forwarded(forward_field: str) -> None:
 
     assert forwarded.metadata["forwarded"] is True
     assert sent_directly.metadata["forwarded"] is False
+
+
+def test_bale_forward_keeps_hidden_sender_identity() -> None:
+    from apps.bots.bale.normalizer import normalize_bale_message
+
+    event = normalize_bale_message(
+        {
+            "chat": {"id": 1, "type": "private"},
+            "message_id": 2,
+            "from": {"id": 9},
+            "voice": {"file_id": "v1", "duration": 30},
+            "forward_sender_name": "Hidden Author",
+        },
+        "bot",
+    )
+
+    assert event.metadata["forward_from"] == {
+        "kind": "hidden",
+        "id": None,
+        "username": None,
+        "title": "Hidden Author",
+    }
 
 
 def _video_event(*, forwarded: bool, caption: str) -> MessageEvent:

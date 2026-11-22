@@ -7,7 +7,11 @@ import re
 import pytest
 
 from apps.bots.common.events import FileRef, MessageEvent, Sender
-from apps.bots.common.library_ref import MAX_LEN, library_client_ref
+from apps.bots.common.library_ref import (
+    MAX_LEN,
+    library_client_ref,
+    library_source_url,
+)
 from apps.bots.common.media_flow import toolkit_task_meta
 
 PATTERN = re.compile(r"^[A-Za-z0-9._:-]{8,80}$")
@@ -37,12 +41,16 @@ def test_ref_is_stable_for_the_same_chat_and_message() -> None:
     assert a is not None and PATTERN.match(a)
 
 
+def test_ref_uses_the_documented_inbound_message_format() -> None:
+    assert library_client_ref(_event(), "ignored_bot_name") == "telegram:1234:7"
+
+
 def test_ref_differs_by_message_chat_platform_and_bot() -> None:
     base = library_client_ref(_event(), "bot_a")
     assert base != library_client_ref(_event(message_id=8), "bot_a")
     assert base != library_client_ref(_event(chat_id=99), "bot_a")
     assert base != library_client_ref(_event(platform="bale"), "bot_a")
-    assert base != library_client_ref(_event(), "bot_b")
+    assert base == library_client_ref(_event(), "bot_b")
 
 
 def test_group_ids_with_a_minus_sign_are_valid() -> None:
@@ -54,18 +62,19 @@ def test_a_reply_to_a_voice_uses_the_message_that_holds_the_file() -> None:
     borrowed = FileRef("f", "a.ogg", metadata={"source_message_id": 3})
     replied = library_client_ref(_event(message_id=50, file=borrowed), "bot_a")
     original = library_client_ref(_event(message_id=3), "bot_a")
-    assert replied == original
+    assert replied == original == "telegram:1234:3"
 
 
-def test_odd_characters_are_replaced_and_long_names_are_shortened() -> None:
+def test_bot_name_does_not_change_the_ref() -> None:
     ref = library_client_ref(_event(), "bot name/with ünïcode " + "x" * 200)
-    assert ref is not None and PATTERN.match(ref) and len(ref) <= MAX_LEN
+    assert ref == "telegram:1234:7"
+    assert len(ref) <= MAX_LEN
 
 
-def test_no_file_or_no_message_gives_no_ref() -> None:
+def test_no_file_still_has_a_ref_but_no_message_does_not() -> None:
     event = _event()
     event.file = None
-    assert library_client_ref(event, "bot_a") is None
+    assert library_client_ref(event, "bot_a") == "telegram:1234:7"
     event = _event()
     event.message_id = None  # type: ignore[assignment]
     assert library_client_ref(event, "bot_a") is None
@@ -82,7 +91,41 @@ def test_task_meta_carries_the_ref() -> None:
     assert meta["client_ref"] == library_client_ref(_event(), "bot_a")
 
 
-def test_task_meta_has_no_ref_when_the_event_has_no_file() -> None:
+def test_short_personal_voice_is_process_only() -> None:
+    event = _event(file=FileRef("f", "a.ogg", metadata={"audio_duration_seconds": 30}))
+    meta = toolkit_task_meta(
+        event=event,
+        bot_name="bot_a",
+        response_message_id=9,
+        content_type="voice",
+        user_id="u1",
+    )
+    assert meta["mode"] == "process_only"
+
+
+def test_forwarded_short_voice_joins_the_library() -> None:
+    event = _event(file=FileRef("f", "a.ogg", metadata={"audio_duration_seconds": 30}))
+    event.metadata = {
+        "forwarded": True,
+        "forward_from": {
+            "kind": "channel",
+            "id": "-1001",
+            "username": "news",
+            "title": "News",
+        },
+    }
+    meta = toolkit_task_meta(
+        event=event,
+        bot_name="bot_a",
+        response_message_id=9,
+        content_type="voice",
+        user_id="u1",
+    )
+    assert "mode" not in meta
+    assert meta["forward_from"] == event.metadata["forward_from"]
+
+
+def test_task_meta_has_a_ref_when_the_event_has_no_file() -> None:
     event = _event()
     event.file = None
     meta = toolkit_task_meta(
@@ -92,7 +135,7 @@ def test_task_meta_has_no_ref_when_the_event_has_no_file() -> None:
         content_type="voice",
         user_id="u1",
     )
-    assert "client_ref" not in meta
+    assert meta["client_ref"] == "telegram:1234:7"
 
 
 def test_a_failure_while_building_the_ref_never_breaks_the_task(
@@ -116,3 +159,11 @@ def test_a_failure_while_building_the_ref_never_breaks_the_task(
     )
     assert "client_ref" not in meta
     assert meta["chat_id"] == 1234  # the rest of the meta is unchanged
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["ftp://example.com/file", "https://[broken", "https://example.com/" + "x" * 2000],
+)
+def test_invalid_source_urls_are_rejected_without_raising(value: str) -> None:
+    assert library_source_url(value) is None

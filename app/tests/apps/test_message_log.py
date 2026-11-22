@@ -47,6 +47,30 @@ async def test_log_inbound_persists_metadata(db: None) -> None:
 
 
 @pytest.mark.asyncio
+async def test_log_inbound_persists_forward_source(db: None) -> None:
+    forward_from = {
+        "kind": "channel",
+        "id": "-1007",
+        "username": "news",
+        "title": "News",
+    }
+    event = MessageEvent(
+        platform="telegram",
+        chat_id=43,
+        message_id=101,
+        text="https://example.com/story",
+        sender=Sender(id=8),
+        metadata={"forwarded": True, "forward_from": forward_from},
+    )
+
+    await log_inbound(event, bot_name="mirza_bot")
+
+    stored = await MessageLog.find_one({"direction": "inbound", "message_id": "101"})
+    assert stored is not None
+    assert stored.forward_from == forward_from
+
+
+@pytest.mark.asyncio
 async def test_log_inbound_persists_bot_sender_flag(db: None) -> None:
     event = MessageEvent(
         platform="telegram",
