@@ -30,19 +30,22 @@ _MAX_AUTO_TITLE_WORDS = 3
 
 # What the buttons under a result depend on: the delivered text and whether it
 # was derived from an original (summary, notes...) that the user can still ask for.
-_button_facts: ContextVar[tuple[str, bool, bool]] = ContextVar(
-    "button_facts", default=("", True, True)
+_button_facts: ContextVar[tuple[str, bool, str | None]] = ContextVar(
+    "button_facts", default=("", True, None)
 )
 
 
 def _actions_keyboard(content_type: str, **kwargs) -> kb.InlineKeyboard:
     """Result buttons that make sense for the text being delivered."""
-    result, derived, minutes = _button_facts.get()
+    result, derived, source = _button_facts.get()
+    kind = source or content_type
     return kb.md_result_keyboard(
         content_type,
         result=result,
         has_original=derived,
-        minutes_button=minutes,
+        # Minutes need a spoken source; "clean the voice" needs a voice message.
+        minutes_button=source is None or kb.is_speech_source(kind),
+        cleanup_button=source is None or kind == "voice",
         **kwargs,
     )
 
@@ -577,9 +580,7 @@ async def deliver_result(
     - processing_message_id is deleted after successful delivery.
     """
     result = strip_wrapping_separators(result)
-    _button_facts.set(
-        (result, derived, kb.is_speech_source(source_kind or content_type))
-    )
+    _button_facts.set((result, derived, source_kind or content_type))
     generated_name: str | None = None
     # Owner's rule (2026-10-31): every file has a real title. A file that
     # gets a name (a result with actions, or one too long for a message)
