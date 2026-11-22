@@ -65,12 +65,16 @@ def test_outbound_and_plain_text_rows_are_not_exported() -> None:
 
 
 def test_a_forward_from_a_person_keeps_no_identity() -> None:
-    rows = inbound_link_rows({
-        **BASE,
-        "content": "https://a.test/x",
-        "forward_from": {"kind": "user", "id": "77", "username": "a", "title": "A B"},
-    })
-    assert rows[0]["forward_from"] == {"kind": "user"}
+    for raw in (
+        {"kind": "user", "id": "77", "username": "a", "title": "A B"},
+        {"kind": "hidden", "id": None, "username": None, "title": "Hidden Author"},
+    ):
+        rows = inbound_link_rows({
+            **BASE,
+            "content": "https://a.test/x",
+            "forward_from": raw,
+        })
+        assert rows[0]["forward_from"] == {"kind": raw["kind"]}
 
 
 def test_missing_message_or_bot_name_gives_no_row() -> None:

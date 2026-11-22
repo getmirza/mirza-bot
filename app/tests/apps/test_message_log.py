@@ -190,18 +190,21 @@ async def test_failed_contact_request_is_not_logged(db: None) -> None:
 
 @pytest.mark.asyncio
 async def test_log_inbound_drops_a_third_persons_identity(db: None) -> None:
-    event = MessageEvent(
-        platform="telegram",
-        chat_id=43,
-        message_id=102,
-        text="hello",
-        sender=Sender(id=8),
-        metadata={
-            "forwarded": True,
-            "forward_from": {"kind": "user", "id": "5", "username": "u", "title": "T"},
-        },
-    )
-    await log_inbound(event, bot_name="mirza_bot")
-    stored = await MessageLog.find_one({"direction": "inbound", "message_id": "102"})
-    assert stored is not None
-    assert stored.forward_from == {"kind": "user"}
+    for msg_id, raw in (
+        (102, {"kind": "user", "id": "5", "username": "u", "title": "T"}),
+        (103, {"kind": "hidden", "id": None, "username": None, "title": "Hidden Name"}),
+    ):
+        event = MessageEvent(
+            platform="telegram",
+            chat_id=43,
+            message_id=msg_id,
+            text="hello",
+            sender=Sender(id=8),
+            metadata={"forwarded": True, "forward_from": raw},
+        )
+        await log_inbound(event, bot_name="mirza_bot")
+        stored = await MessageLog.find_one(
+            {"direction": "inbound", "message_id": str(msg_id)}
+        )
+        assert stored is not None
+        assert stored.forward_from == {"kind": raw["kind"]}

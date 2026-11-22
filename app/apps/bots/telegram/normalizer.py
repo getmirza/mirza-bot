@@ -70,8 +70,8 @@ def _forward_entity(
     kind: str, entity: object | None, title: str | None = None
 ) -> dict[str, object]:
     """Normalize one Telegram forward source without keeping message content."""
-    if kind == "user":
-        # A third person: keep only that it came from a person.
+    if kind in {"user", "hidden"}:
+        # A third person (visible or privacy-hidden): keep only the kind.
         return {"kind": kind}
     entity_id = getattr(entity, "id", None)
     return {

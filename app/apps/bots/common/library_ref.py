@@ -54,10 +54,11 @@ def library_client_ref(
 
 
 def public_forward_from(value: object) -> dict[str, object] | None:
-    """A forward source without a third person's identity (kind ``user``)."""
+    """Return a forward source without a third person's identity."""
     if not isinstance(value, dict):
         return None
-    return {"kind": "user"} if value.get("kind") == "user" else value
+    kind = value.get("kind")
+    return {"kind": kind} if kind in {"user", "hidden"} else value
 
 
 def library_source_url(value: str) -> str | None:

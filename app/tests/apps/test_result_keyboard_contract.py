@@ -108,6 +108,20 @@ def test_telegram_forward_from_a_person_keeps_no_identity() -> None:
     assert event.metadata["forward_from"] == {"kind": "user"}
 
 
+def test_telegram_forward_from_a_hidden_person_keeps_no_identity() -> None:
+    from apps.bots.telegram.normalizer import normalize_kurigram_message
+
+    origin = SimpleNamespace(
+        type=SimpleNamespace(value="hidden_user"),
+        sender_user_name="Hidden Author",
+    )
+    event = normalize_kurigram_message(
+        _kurigram_message(forward_origin=origin), "bot"
+    )
+
+    assert event.metadata["forward_from"] == {"kind": "hidden"}
+
+
 @pytest.mark.parametrize(
     "forward_field",
     ["forward_from_chat", "forward_from", "forward_origin", "forward_date"],
@@ -132,7 +146,7 @@ def test_bale_forward_is_marked_forwarded(forward_field: str) -> None:
     assert sent_directly.metadata["forwarded"] is False
 
 
-def test_bale_forward_keeps_hidden_sender_identity() -> None:
+def test_bale_forward_from_a_hidden_person_keeps_no_identity() -> None:
     from apps.bots.bale.normalizer import normalize_bale_message
 
     event = normalize_bale_message(
@@ -146,12 +160,7 @@ def test_bale_forward_keeps_hidden_sender_identity() -> None:
         "bot",
     )
 
-    assert event.metadata["forward_from"] == {
-        "kind": "hidden",
-        "id": None,
-        "username": None,
-        "title": "Hidden Author",
-    }
+    assert event.metadata["forward_from"] == {"kind": "hidden"}
 
 
 def _video_event(*, forwarded: bool, caption: str) -> MessageEvent:
