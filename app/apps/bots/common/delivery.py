@@ -6,10 +6,16 @@ import logging
 import re
 from collections.abc import Iterator
 from contextvars import ContextVar
+from dataclasses import dataclass
 from html import escape
+from typing import Any
 
 from apps.bots.common import keyboards as kb
 from apps.bots.common.delivery_types import DeliveryOutcome
+from apps.bots.common.keyboard_guard import (
+    audit_and_sanitize_keyboard,
+    wants_quiz_button,
+)
 from apps.bots.common.meaningful_name import is_meaningful_name
 from apps.bots.common.renderer_registry import BotRenderer
 from apps.bots.common.text_limits import SAFE_SPLIT_LIMIT, split_for_limit, utf16_len
@@ -28,26 +34,91 @@ _UNSAFE_DISPLAY_NAME_RE = re.compile(r"[\\/\x00-\x1f\x7f]+")
 
 _MAX_AUTO_TITLE_WORDS = 3
 
-# What the buttons under a result depend on: the delivered text and whether it
-# was derived from an original (summary, notes...) that the user can still ask for.
-_button_facts: ContextVar[tuple[str, bool, str | None]] = ContextVar(
-    "button_facts", default=("", True, None)
+@dataclass(frozen=True, slots=True)
+class _ButtonFacts:
+    result: str = ""
+    derived: bool = False
+    source: str | None = None
+    quiz_button: bool = False
+    provider_meta: dict[str, Any] | None = None
+    task_uid: str | None = None
+
+
+# What the buttons under a result depend on: the delivered text, its origin,
+# whether it was derived from an original (summary, notes...), and study-mode
+# eligibility.
+_button_facts: ContextVar[_ButtonFacts] = ContextVar(
+    "button_facts", default=_ButtonFacts()
 )
+
+
+def _set_button_facts(
+    *,
+    result: str,
+    content_type: str,
+    derived: bool,
+    source_kind: str | None,
+    quiz_button: bool | None,
+    action_name: str | None,
+    auto_structured: bool,
+    duration_seconds: float,
+    provider_meta: dict[str, Any] | None,
+    task_uid: str | None,
+) -> None:
+    resolved_quiz = (
+        quiz_button
+        if quiz_button is not None
+        else wants_quiz_button(
+            content_type=content_type,
+            source_kind=source_kind,
+            action_name=action_name,
+            auto_structured=auto_structured,
+            duration_seconds=duration_seconds,
+            result=result,
+        )
+    )
+    _button_facts.set(
+        _ButtonFacts(
+            result=result,
+            derived=derived,
+            source=source_kind or content_type,
+            quiz_button=resolved_quiz,
+            provider_meta=provider_meta,
+            task_uid=task_uid,
+        )
+    )
 
 
 def _actions_keyboard(content_type: str, **kwargs) -> kb.InlineKeyboard:
     """Result buttons that make sense for the text being delivered."""
-    result, derived, source = _button_facts.get()
-    kind = source or content_type
-    return kb.md_result_keyboard(
+    facts = _button_facts.get()
+    kind = (facts.source or content_type or "").strip()
+    audio_button = bool(kwargs.get("audio_button", False))
+    subtitle_button = bool(kwargs.get("subtitle_button", False))
+    keyboard = kb.md_result_keyboard(
         content_type,
-        result=result,
-        has_original=derived,
-        # Minutes need a spoken source; "clean the voice" needs a voice message.
-        minutes_button=source is None or kb.is_speech_source(kind),
-        cleanup_button=source is None or kind == "voice",
+        result=facts.result,
+        has_original=facts.derived,
+        # Minutes need a spoken source; "clean the voice" needs a voice message;
+        # quiz is only for notes (جزوه) or class recordings.
+        minutes_button=kb.is_speech_source(kind),
+        cleanup_button=kind.lower() == "voice",
+        quiz_button=facts.quiz_button,
         **kwargs,
     )
+    sanitized, _ = audit_and_sanitize_keyboard(
+        keyboard,
+        content_type=content_type,
+        source_kind=facts.source,
+        result=facts.result,
+        has_original=facts.derived,
+        audio_allowed=audio_button,
+        subtitle_allowed=subtitle_button,
+        quiz_allowed=facts.quiz_button,
+        provider_meta=facts.provider_meta,
+        task_uid=facts.task_uid,
+    )
+    return sanitized
 
 
 def strip_wrapping_separators(result: str) -> str:
@@ -568,6 +639,12 @@ async def deliver_result(
     subtitle_button: bool = False,
     derived: bool = False,
     source_kind: str | None = None,
+    quiz_button: bool | None = None,
+    action_name: str | None = None,
+    auto_structured: bool = False,
+    duration_seconds: float = 0.0,
+    provider_meta: dict[str, Any] | None = None,
+    task_uid: str | None = None,
 ) -> DeliveryOutcome:
     """
     Send AI result — always as reply to the original user message.
@@ -580,7 +657,18 @@ async def deliver_result(
     - processing_message_id is deleted after successful delivery.
     """
     result = strip_wrapping_separators(result)
-    _button_facts.set((result, derived, source_kind or content_type))
+    _set_button_facts(
+        result=result,
+        content_type=content_type,
+        derived=derived,
+        source_kind=source_kind,
+        quiz_button=quiz_button,
+        action_name=action_name,
+        auto_structured=auto_structured,
+        duration_seconds=duration_seconds,
+        provider_meta=provider_meta,
+        task_uid=task_uid,
+    )
     generated_name: str | None = None
     # Owner's rule (2026-10-31): every file has a real title. A file that
     # gets a name (a result with actions, or one too long for a message)
@@ -671,6 +759,14 @@ async def deliver_result(
             free_fallback=free_fallback,
             audio_button=audio_button,
             subtitle_button=subtitle_button,
+            derived=derived,
+            source_kind=source_kind,
+            quiz_button=quiz_button,
+            action_name=action_name,
+            auto_structured=auto_structured,
+            duration_seconds=duration_seconds,
+            provider_meta=provider_meta,
+            task_uid=task_uid,
         )
         outcome.base_name = outcome.base_name or generated_name
         return outcome
@@ -847,6 +943,14 @@ async def deliver_docx_first_result(
     audio_button: bool = False,
     subtitle_button: bool = False,
     free_fallback: bool = False,
+    derived: bool = False,
+    source_kind: str | None = None,
+    quiz_button: bool | None = None,
+    action_name: str | None = None,
+    auto_structured: bool = False,
+    duration_seconds: float = 0.0,
+    provider_meta: dict[str, Any] | None = None,
+    task_uid: str | None = None,
 ) -> DeliveryOutcome:
     """
     Deliver a result as a .docx file by default instead of Markdown text.
@@ -866,6 +970,18 @@ async def deliver_docx_first_result(
     back to the normal Markdown delivery if fetching/conversion fails, so
     a toolkit hiccup never means the user gets nothing.
     """
+    _set_button_facts(
+        result=result,
+        content_type=content_type,
+        derived=derived,
+        source_kind=source_kind,
+        quiz_button=quiz_button,
+        action_name=action_name,
+        auto_structured=auto_structured,
+        duration_seconds=duration_seconds,
+        provider_meta=provider_meta,
+        task_uid=task_uid,
+    )
     docx_bytes: bytes | None = None
     if docx_url:
         try:
@@ -913,6 +1029,14 @@ async def deliver_docx_first_result(
                 free_fallback=free_fallback,
                 audio_button=audio_button,
                 subtitle_button=subtitle_button,
+                derived=derived,
+                source_kind=source_kind,
+                quiz_button=quiz_button,
+                action_name=action_name,
+                auto_structured=auto_structured,
+                duration_seconds=duration_seconds,
+                provider_meta=provider_meta,
+                task_uid=task_uid,
             )
 
     base_name = _result_name(content_type, user_id, file_name_hint, content=result)
@@ -998,6 +1122,12 @@ async def deliver_md_result(
     subtitle_button: bool = False,
     derived: bool = False,
     source_kind: str | None = None,
+    quiz_button: bool | None = None,
+    action_name: str | None = None,
+    auto_structured: bool = False,
+    duration_seconds: float = 0.0,
+    provider_meta: dict[str, Any] | None = None,
+    task_uid: str | None = None,
 ) -> DeliveryOutcome:
     """Legacy wrapper; delegates to deliver_result."""
     return await deliver_result(
@@ -1019,6 +1149,12 @@ async def deliver_md_result(
         subtitle_button=subtitle_button,
         derived=derived,
         source_kind=source_kind,
+        quiz_button=quiz_button,
+        action_name=action_name,
+        auto_structured=auto_structured,
+        duration_seconds=duration_seconds,
+        provider_meta=provider_meta,
+        task_uid=task_uid,
     )
 
 

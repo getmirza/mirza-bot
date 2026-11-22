@@ -391,10 +391,21 @@ async def _maybe_deliver_auto_structure(
     )
     await original.save()
 
+    from apps.bots.common.keyboard_guard import resolve_delivered_origin
+
+    resolved_ct, resolved_src = resolve_delivered_origin(
+        content_type, meta, provider_meta
+    )
+    origin_ct = (
+        resolved_src
+        if resolved_ct == "url" and resolved_src
+        else resolved_ct
+    )
     promptic_meta = {
         **meta,
         "action_name": STRUCTURE_PROMPT_NAME,
         "file_name_hint": meta.get("file_name_hint"),
+        "origin_content_type": meta.get("origin_content_type") or origin_ct,
         "auto_structure_source_uid": payload.uid,
         "raw_transcript_artifact_id": str(original.id),
     }
@@ -519,6 +530,11 @@ async def _store_completed_delivery(
             or meta.get("task_uid"),
             "trace_id": meta.get("trace_id"),
             "source_kind": meta.get("source_type"),
+            "origin_content_type": meta.get("origin_content_type") or content_type,
+            "action_name": meta.get("action_name"),
+            "derived": bool(meta.get("derived")),
+            "auto_structured": bool(meta.get("auto_structured")),
+            "duration_seconds": meta.get("duration_seconds"),
             "media_message_id": meta.get("media_message_id"),
             "platform_file_id": meta.get("platform_file_id"),
             "caption_metadata": meta.get("caption_metadata"),
@@ -615,8 +631,39 @@ async def _deliver_completed_content(
     user_prompt: str,
 ) -> None:
     from apps.ai import pending_tasks
+    from apps.bots.common.auto_structure import audio_duration_seconds
+    from apps.bots.common.keyboard_guard import (
+        observe_provider_media_gaps,
+        resolve_delivered_origin,
+    )
 
     provider_meta = payload.provider_meta or {}
+    content_type, effective_source_type = resolve_delivered_origin(
+        content_type, meta, provider_meta
+    )
+    if effective_source_type:
+        meta["source_type"] = effective_source_type
+    observe_provider_media_gaps(
+        provider_meta, task_uid=payload.uid, source_kind=effective_source_type
+    )
+    action_name = str(meta.get("action_name") or "")
+    auto_structured = bool(meta.get("auto_structured"))
+    derived = bool(action_name or auto_structured)
+    duration_seconds = audio_duration_seconds(provider_meta=provider_meta, meta=meta)
+    button_source_kind = (
+        str(meta.get("origin_content_type") or "") or None
+        if content_type == "promptic"
+        else (
+            effective_source_type
+            if content_type == "url" and effective_source_type
+            else None
+        )
+    )
+    meta["origin_content_type"] = button_source_kind or content_type
+    meta["derived"] = derived
+    if duration_seconds > 0:
+        meta["duration_seconds"] = duration_seconds
+
     ocr_docx_url = provider_meta.get("docx_url")
     artifact_id = provider_meta.get("artifact_id")
     # Word-first delivery is only for long documents (more than one page) --
@@ -645,6 +692,13 @@ async def _deliver_completed_content(
             docx_title=text("buttons.minutes", locale=str(locale)),
             artifact_id=str(artifact_id) if artifact_id else None,
             free_fallback=payload.ran_on_free_fallback,
+            derived=derived,
+            source_kind=button_source_kind,
+            action_name=action_name,
+            auto_structured=auto_structured,
+            duration_seconds=duration_seconds,
+            provider_meta=provider_meta,
+            task_uid=payload.uid,
         )
         if delivery:
             task_lifecycle.mark_accepted()
@@ -693,6 +747,13 @@ async def _deliver_completed_content(
             docx_url=str(ocr_docx_url) if ocr_docx_url else None,
             artifact_id=str(artifact_id) if artifact_id else None,
             free_fallback=payload.ran_on_free_fallback,
+            derived=derived,
+            source_kind=button_source_kind,
+            action_name=action_name,
+            auto_structured=auto_structured,
+            duration_seconds=duration_seconds,
+            provider_meta=provider_meta,
+            task_uid=payload.uid,
         )
         if delivery:
             task_lifecycle.mark_accepted()
@@ -713,7 +774,6 @@ async def _deliver_completed_content(
         await pending_tasks.remove(payload.uid)
         return
 
-    action_name = str(meta.get("action_name") or "")
     result = await _with_action_title(
         result,
         action_name=action_name,
@@ -727,8 +787,13 @@ async def _deliver_completed_content(
         message_id=target_id,
         result=result,
         content_type=content_type,
-        derived=bool(action_name or meta.get("auto_structured")),
-        source_kind=str(meta.get("origin_content_type") or "") or None,
+        derived=derived,
+        source_kind=button_source_kind,
+        action_name=action_name,
+        auto_structured=auto_structured,
+        duration_seconds=duration_seconds,
+        provider_meta=provider_meta,
+        task_uid=payload.uid,
         user_id=str(user_id) if user_id else None,
         workspace_id=str(meta.get("workspace_id") or "") or None,
         locale=str(locale),

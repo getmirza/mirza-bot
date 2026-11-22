@@ -113,6 +113,10 @@ async def request_subtitles(
             response.raise_for_status()
             body = response.json()
     except httpx.HTTPStatusError as exc:
+        from apps.bots.common.keyboard_guard import record_button_refused
+
+        if exc.response.status_code in {404, 422}:
+            record_button_refused("subtitle", exc.response.status_code)
         logger.warning("subtitle export refused: %s", exc.response.status_code)
         raise SubtitleExportError(_failure_key(exc.response.status_code)) from exc
     except (httpx.HTTPError, ValueError) as exc:

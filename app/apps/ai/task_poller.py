@@ -44,7 +44,7 @@ def _fallback_fields(data: dict | None) -> dict:
 
 
 async def _fetch_fallback_fields(task: dict) -> dict:
-    """Best-effort read of the grace markers when only the result text was fetched."""
+    """Best-effort read of grace markers and provider_meta when only text was fetched."""
     from utils.clients.toolkit import toolkit_client
 
     mapped = _FETCH_MAP.get(task["task_type"])
@@ -58,7 +58,10 @@ async def _fetch_fallback_fields(task: dict) -> dict:
     except Exception:
         logger.debug("Poller: fallback markers unavailable for %s", task["task_uid"])
         return _fallback_fields(None)
-    return _fallback_fields(data if isinstance(data, dict) else None)
+    fields = _fallback_fields(data if isinstance(data, dict) else None)
+    if isinstance(data, dict) and isinstance(data.get("provider_meta"), dict):
+        fields["provider_meta"] = data["provider_meta"]
+    return fields
 
 
 async def _handle_completed_task(task: dict) -> None:

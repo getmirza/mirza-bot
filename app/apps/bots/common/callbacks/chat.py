@@ -253,9 +253,13 @@ async def _submit_promptic_action(
             action_name, source_name, name_locale
         ),
         "target_language": target_lang,
-        # What the text came from (voice, video, document...): decides whether
-        # the result offers "minutes", which only a spoken source can have.
-        "origin_content_type": getattr(artifact, "source_type", "") or "",
+        # What the text came from (voice, video, document, x_post...): decides
+        # whether follow-up results offer "minutes" or "clean the voice".
+        "origin_content_type": (
+            (getattr(artifact, "meta_data", None) or {}).get("origin_content_type")
+            or getattr(artifact, "source_type", "")
+            or ""
+        ),
         **await _parent_trace(artifact),
     }
     await _run_promptic_action(

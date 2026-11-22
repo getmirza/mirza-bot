@@ -74,6 +74,10 @@ async def request_audio(task_type: str, task_uid: str, user_id: str) -> dict[str
             response.raise_for_status()
             return response.json()
     except httpx.HTTPStatusError as exc:
+        from apps.bots.common.keyboard_guard import record_button_refused
+
+        if exc.response.status_code in {404, 422}:
+            record_button_refused("audio", exc.response.status_code)
         logger.warning("audio export refused: %s", exc.response.status_code)
         raise AudioExportError(_failure_key(exc.response.status_code)) from exc
     except (httpx.HTTPError, ValueError) as exc:
