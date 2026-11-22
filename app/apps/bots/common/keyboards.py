@@ -121,19 +121,36 @@ def settings_stt_keyboard(current_engine: str) -> InlineKeyboard:
     return InlineKeyboard(rows=rows)
 
 
+# A text this short (about three sentences) cannot be summarized further.
+SHORT_TEXT_WORDS = 60
+
+
 def md_result_keyboard(
     content_type: str,
     media_url: str | None = None,
     docx_url: str | None = None,
     audio_button: bool = False,
     subtitle_button: bool = False,
+    result: str = "",
+    has_original: bool = True,
 ) -> InlineKeyboard:
-    """Build action buttons for OCR/transcribe results."""
+    """
+    Build action buttons for OCR/transcribe results.
+
+    A button shows only when it can do something: "full raw text" needs an
+    original the shown text was made from, and "summarize" needs a text long
+    enough to shorten (``result`` empty means unknown: show it).
+    """
+    first_row = []
+    if has_original:
+        first_row.append(
+            InlineButton(button("raw_transcript"), callback_data="action:raw_transcript")
+        )
+    if not result or len(result.split()) > SHORT_TEXT_WORDS:
+        first_row.append(
+            InlineButton(button("summarize"), callback_data="action:summarize")
+        )
     rows = [
-        [
-            InlineButton(button("raw_transcript"), callback_data="action:raw_transcript"),
-            InlineButton(button("summarize"), callback_data="action:summarize"),
-        ],
         [
             InlineButton(button("format_notes"), callback_data="action:structure"),
             InlineButton(button("cleanup"), callback_data="action:cleanup"),
@@ -149,6 +166,8 @@ def md_result_keyboard(
             ),
         ],
     ]
+    if first_row:
+        rows.insert(0, first_row)
     if content_type in {"voice", "audio", "video"}:
         rows.insert(
             0,

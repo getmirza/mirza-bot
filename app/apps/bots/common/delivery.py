@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Iterator
+from contextvars import ContextVar
 from html import escape
 
 from apps.bots.common import keyboards as kb
@@ -26,6 +27,20 @@ _UNSAFE_DISPLAY_NAME_RE = re.compile(r"[\\/\x00-\x1f\x7f]+")
 
 
 _MAX_AUTO_TITLE_WORDS = 3
+
+# What the buttons under a result depend on: the delivered text and whether it
+# was derived from an original (summary, notes...) that the user can still ask for.
+_button_facts: ContextVar[tuple[str, bool]] = ContextVar(
+    "button_facts", default=("", True)
+)
+
+
+def _actions_keyboard(content_type: str, **kwargs) -> kb.InlineKeyboard:
+    """Result buttons that make sense for the text being delivered."""
+    result, derived = _button_facts.get()
+    return kb.md_result_keyboard(
+        content_type, result=result, has_original=derived, **kwargs
+    )
 
 
 def strip_wrapping_separators(result: str) -> str:
@@ -274,7 +289,7 @@ async def _deliver_rich(
 ) -> DeliveryOutcome | None:
     """Send ``result`` as a rich message; None means "use the normal path"."""
     keyboard = _result_keyboard(
-        kb.md_result_keyboard(
+        _actions_keyboard(
             content_type,
             audio_button=audio_button,
             subtitle_button=subtitle_button,
@@ -430,7 +445,7 @@ async def _deliver_chat_chunks(
     confirmed = await confirmed_parts(len(chunks))
     ids: list[int | str] = []
     keyboard = _result_keyboard(
-        kb.md_result_keyboard(
+        _actions_keyboard(
             content_type,
             audio_button=audio_button,
             subtitle_button=subtitle_button,
@@ -544,6 +559,7 @@ async def deliver_result(
     free_fallback: bool = False,
     audio_button: bool = False,
     subtitle_button: bool = False,
+    derived: bool = False,
 ) -> DeliveryOutcome:
     """
     Send AI result — always as reply to the original user message.
@@ -556,6 +572,7 @@ async def deliver_result(
     - processing_message_id is deleted after successful delivery.
     """
     result = strip_wrapping_separators(result)
+    _button_facts.set((result, derived))
     generated_name: str | None = None
     # Owner's rule (2026-10-31): every file has a real title. A file that
     # gets a name (a result with actions, or one too long for a message)
@@ -651,7 +668,7 @@ async def deliver_result(
         return outcome
 
     keyboard = _result_keyboard(
-        kb.md_result_keyboard(
+        _actions_keyboard(
             content_type,
             audio_button=audio_button,
             subtitle_button=subtitle_button,
@@ -763,7 +780,7 @@ async def _deliver_as_file(
         logger.exception("Failed to upload MD result")
 
     keyboard = _result_keyboard(
-        kb.md_result_keyboard(
+        _actions_keyboard(
             content_type,
             media_url=media_url,
             docx_url=docx_url,
@@ -901,7 +918,7 @@ async def deliver_docx_first_result(
     # problem -- reuse it here instead of a second, buggy implementation.
     file_name = _named_file(base_name, ".docx")
     keyboard = _result_keyboard(
-        kb.md_result_keyboard(
+        _actions_keyboard(
             content_type,
             audio_button=audio_button,
             subtitle_button=subtitle_button,
@@ -971,6 +988,7 @@ async def deliver_md_result(
     free_fallback: bool = False,
     audio_button: bool = False,
     subtitle_button: bool = False,
+    derived: bool = False,
 ) -> DeliveryOutcome:
     """Legacy wrapper; delegates to deliver_result."""
     return await deliver_result(
@@ -990,6 +1008,7 @@ async def deliver_md_result(
         free_fallback=free_fallback,
         audio_button=audio_button,
         subtitle_button=subtitle_button,
+        derived=derived,
     )
 
 
