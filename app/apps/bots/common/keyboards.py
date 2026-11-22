@@ -125,6 +125,17 @@ def settings_stt_keyboard(current_engine: str) -> InlineKeyboard:
 SHORT_TEXT_WORDS = 60
 
 
+# Sources a meeting minutes can be made from: speech (a recording, a video,
+# a YouTube or social video). A written text or a document is not a meeting.
+SPEECH_SOURCES = frozenset({"voice", "audio", "video", "youtube"})
+
+
+def is_speech_source(kind: str | None) -> bool:
+    """True when ``kind`` names a spoken source (recording, video, video link)."""
+    value = (kind or "").lower()
+    return value in SPEECH_SOURCES or value.endswith("_video")
+
+
 def md_result_keyboard(
     content_type: str,
     media_url: str | None = None,
@@ -133,14 +144,20 @@ def md_result_keyboard(
     subtitle_button: bool = False,
     result: str = "",
     has_original: bool = True,
+    minutes_button: bool = True,
 ) -> InlineKeyboard:
     """
     Build action buttons for OCR/transcribe results.
 
     A button shows only when it can do something: "full raw text" needs an
-    original the shown text was made from, and "summarize" needs a text long
-    enough to shorten (``result`` empty means unknown: show it).
+    original the shown text was made from, "summarize" needs a text long
+    enough to shorten (``result`` empty means unknown: show it) and "minutes"
+    needs a spoken source. "Convert" and "save" are not actions on the text,
+    so they share the last row.
     """
+    rows: list[list[InlineButton]] = []
+    if content_type in {"voice", "audio", "video"}:
+        rows.append([InlineButton(button("ask_ai"), callback_data="chat:voice")])
     first_row = []
     if has_original:
         first_row.append(
@@ -150,46 +167,32 @@ def md_result_keyboard(
         first_row.append(
             InlineButton(button("summarize"), callback_data="action:summarize")
         )
-    rows = [
-        [
-            InlineButton(button("format_notes"), callback_data="action:structure"),
-            InlineButton(button("cleanup"), callback_data="action:cleanup"),
-        ],
-        [
-            InlineButton(button("translate"), callback_data="action:translate"),
-            InlineButton(button("minutes"), callback_data="action:minutes"),
-        ],
-        [
-            InlineButton(button("quiz"), callback_data="action:quiz"),
-            InlineButton(
-                button("convert"), callback_data=f"convert:menu:{content_type}"
-            ),
-        ],
-    ]
     if first_row:
-        rows.insert(0, first_row)
-    if content_type in {"voice", "audio", "video"}:
-        rows.insert(
-            0,
-            [
-                InlineButton(
-                    button("ask_ai"),
-                    callback_data="chat:voice",
-                ),
-            ],
+        rows.append(first_row)
+    actions = [
+        InlineButton(button("format_notes"), callback_data="action:structure"),
+        InlineButton(button("cleanup"), callback_data="action:cleanup"),
+        InlineButton(button("translate"), callback_data="action:translate"),
+    ]
+    if minutes_button:
+        actions.append(
+            InlineButton(button("minutes"), callback_data="action:minutes")
         )
+    actions.append(InlineButton(button("quiz"), callback_data="action:quiz"))
+    rows.extend(actions[i : i + 2] for i in range(0, len(actions), 2))
     if audio_button:
         rows.append([InlineButton(button("get_audio"), callback_data="audio:get")])
     if subtitle_button:
         rows.append([
             InlineButton(button("get_subtitles"), callback_data="subtitle:menu")
         ])
-    rows.append([InlineButton(button("save_note"), callback_data="note:save")])
     public_docx_url = public_media_link(docx_url)
     if public_docx_url:
-        rows.append([
-            InlineButton("📄 Word (DOCX)", url=public_docx_url),
-        ])
+        rows.append([InlineButton("📄 Word (DOCX)", url=public_docx_url)])
+    rows.append([
+        InlineButton(button("convert"), callback_data=f"convert:menu:{content_type}"),
+        InlineButton(button("save_note"), callback_data="note:save"),
+    ])
     return InlineKeyboard(rows=rows)
 
 

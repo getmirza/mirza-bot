@@ -728,6 +728,7 @@ async def _deliver_completed_content(
         result=result,
         content_type=content_type,
         derived=bool(action_name or meta.get("auto_structured")),
+        source_kind=str(meta.get("origin_content_type") or "") or None,
         user_id=str(user_id) if user_id else None,
         workspace_id=str(meta.get("workspace_id") or "") or None,
         locale=str(locale),
