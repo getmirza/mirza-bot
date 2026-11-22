@@ -590,6 +590,26 @@ async def _store_completed_delivery(
         )
 
 
+_ENDING_LABELS = ("کلیدواژه‌ها:", "ایدهٔ اصلی:", "Keywords:", "Central idea:")
+
+
+def separate_summary_ending(result: str) -> str:
+    """
+    Put the summary's keywords and central idea on their own paragraphs.
+
+    A model sometimes writes both labels on one line (owner, 2026-11-22), so
+    the layout is fixed here, not left to the prompt alone. Bold markers
+    around a label are kept.
+    """
+    for label in _ENDING_LABELS:
+        result = re.sub(
+            rf"[ \t]*\n?[ \t]*(\*\*)?{re.escape(label)}",
+            lambda m: f"\n\n{m.group(1) or ''}{label}",
+            result,
+        )
+    return re.sub(r"\n{3,}", "\n\n", result).lstrip("\n")
+
+
 async def _with_action_title(
     result: str,
     *,
@@ -608,6 +628,8 @@ async def _with_action_title(
     from apps.bots.common import actions, titles
 
     label = actions.action_label(action_name, locale)
+    if action_name == "summarize":
+        result = separate_summary_ending(result)
     if not label or result.lstrip().startswith("#"):
         return result
     topic = await titles.suggest_result_title(
