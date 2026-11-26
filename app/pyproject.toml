@@ -1,6 +1,6 @@
 [project]
 name = "mirza-bot"
-version = "0.2.77"
+version = "0.2.77.1"
 description = "Mirza Bot — multi-messenger AI bot gateway (Telegram/Bale) with OCR, transcription, chat, webpage extraction, and credit-based billing"
 readme = "README.md"
 requires-python = ">=3.13"
@@ -8,6 +8,8 @@ dependencies = [
     "aiocache>=0.12.3",
     "fastapi>=0.139.0",
     "fastapi-mongo-base[sentry]>=1.8.8",
+    # sentry-sdk 3 renamed integration arguments; init_sentry targets 2.x.
+    "sentry-sdk>=2.75,<3",
     "httpx>=0.28.1",
     "python-dotenv>=1.2.2",
     "pyyaml>=6.0.3",
