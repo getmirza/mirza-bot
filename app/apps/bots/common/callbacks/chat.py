@@ -20,6 +20,18 @@ from utils.tracing import get_trace_id, sanitize_trace_id
 logger = logging.getLogger(__name__)
 
 
+def _timed_source(artifact: object | None) -> dict:
+    """
+    Name the transcript a notes (جزوه) task is made from.
+
+    AI Toolkit uses it to add the time of each section, after it checks that
+    the text is still that transcript.
+    """
+    meta = (getattr(artifact, "meta_data", None) or {}) if artifact else {}
+    uid = meta.get("source_task_uid") or meta.get("task_uid")
+    return {"timed_source_uid": str(uid)} if uid else {}
+
+
 async def _parent_trace(artifact: object | None) -> dict:
     """
     Link a button's task to the request that produced the result it acts on.
@@ -261,6 +273,7 @@ async def _submit_promptic_action(
             or ""
         ),
         **await _parent_trace(artifact),
+        **_timed_source(artifact),
     }
     await _run_promptic_action(
         event=event,
