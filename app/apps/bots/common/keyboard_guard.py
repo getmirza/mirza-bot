@@ -36,6 +36,7 @@ _VIOLATION_RULES = (
     "quiz_on_non_study",
     "raw_without_original",
     "summarize_on_short",
+    "outline_on_non_speech",
 )
 
 KEYBOARD_VIOLATIONS = REGISTRY.register(
@@ -242,6 +243,8 @@ def audit_and_sanitize_keyboard(
         disallowed["action:quiz"] = "quiz_on_non_study"
     if not has_original:
         disallowed["action:raw_transcript"] = "raw_without_original"
+    if non_video_post or has_original or not kb.is_speech_source(origin):
+        disallowed["action:outline"] = "outline_on_non_speech"
     if short_text:
         disallowed["action:summarize"] = "summarize_on_short"
 
