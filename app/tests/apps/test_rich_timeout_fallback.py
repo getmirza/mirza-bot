@@ -95,17 +95,9 @@ async def test_short_text_still_goes_rich():
     assert outcome.message_id == 777
 
 
-async def test_text_over_the_rich_limit_goes_as_several_rich_messages():
+async def test_text_over_the_rich_limit_goes_as_a_file_without_trying_rich():
     renderer = Renderer()
-    body = "س" * 15001  # 30,002 UTF-8 bytes: two messages, not a file
-    await deliver(renderer, body)
-    assert len(renderer.rich) == 2
-    assert renderer.documents == []
-
-
-async def test_text_far_over_the_rich_limit_goes_as_a_file_without_trying_rich():
-    renderer = Renderer()
-    body = "س" * 150000  # more than the allowed number of messages
+    body = "س" * 15001  # 30,002 UTF-8 bytes
     outcome = await deliver(renderer, body)
     assert renderer.rich == []
     assert renderer.documents[0]["file_data"] == body.encode("utf-8")
