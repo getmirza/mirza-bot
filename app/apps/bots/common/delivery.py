@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections.abc import Iterator
@@ -859,6 +860,28 @@ async def deliver_result(
     return outcome
 
 
+async def _result_as_pdf(
+    result: str, base_name: str, user_id: str | None, workspace_id: str | None
+) -> bytes | None:
+    """Convert a long result to PDF through AI Toolkit; None when it fails."""
+    try:
+        from utils.clients.toolkit import convert_markdown_to_format
+
+        return await asyncio.wait_for(
+            convert_markdown_to_format(
+                result,
+                "pdf",
+                title=base_name,
+                user_id=user_id,
+                workspace_id=workspace_id,
+            ),
+            timeout=120,
+        )
+    except Exception:
+        logger.warning("PDF for a long result failed; sending Markdown", exc_info=True)
+        return None
+
+
 async def _deliver_as_file(
     renderer: BotRenderer,
     *,
@@ -907,11 +930,18 @@ async def _deliver_as_file(
         free_fallback,
         locale,
     )
+    send_bytes, send_name = file_bytes, file_name
+    if getattr(renderer, "platform", None) == "telegram":
+        # A phone has no app for .md; a PDF opens everywhere (owner, 27 Nov
+        # 2026). Any failure keeps the Markdown file, as before.
+        pdf = await _result_as_pdf(result, base_name, user_id, workspace_id)
+        if pdf is not None:
+            send_bytes, send_name = pdf, _named_file(base_name, ".pdf")
     try:
         sent = await renderer.send_document(
             chat_id=chat_id,
-            file_data=file_bytes,
-            file_name=file_name,
+            file_data=send_bytes,
+            file_name=send_name,
             caption=_document_caption(locale, free_fallback),
             inline_keyboard=keyboard,
             reply_to=message_id,

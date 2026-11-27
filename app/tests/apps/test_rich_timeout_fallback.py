@@ -224,3 +224,21 @@ async def test_rows_that_already_fell_back_are_not_retried():
     await recover()
     for uid in ("fell-back", "other-failure", "no-cache"):
         assert (await ledger.get(uid))["delivery_state"] == "escalated"
+
+
+async def test_long_result_goes_as_a_pdf_a_phone_can_open():
+    renderer = Renderer()
+    body = "س" * 150000
+    with patch.object(delivery, "_result_as_pdf", AsyncMock(return_value=b"%PDF-1")):
+        await deliver(renderer, body)
+    assert renderer.documents[0]["file_data"] == b"%PDF-1"
+    assert renderer.documents[0]["file_name"].endswith(".pdf")
+
+
+async def test_long_result_keeps_markdown_when_pdf_fails():
+    renderer = Renderer()
+    body = "س" * 150000
+    with patch.object(delivery, "_result_as_pdf", AsyncMock(return_value=None)):
+        await deliver(renderer, body)
+    assert renderer.documents[0]["file_data"] == body.encode("utf-8")
+    assert renderer.documents[0]["file_name"].endswith(".md")
