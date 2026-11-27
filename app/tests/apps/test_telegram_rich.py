@@ -96,7 +96,7 @@ def test_rtl_detection() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("suffix", ["", "a"])
-async def test_utf8_boundary_selects_rich_or_one_markdown_file(suffix):
+async def test_utf8_boundary_selects_one_or_two_rich_messages(suffix):
     renderer = RichRenderer()
     body = "س" * 15000 + suffix
     with _on(), patch.object(
@@ -108,11 +108,11 @@ async def test_utf8_boundary_selects_rich_or_one_markdown_file(suffix):
         )
     assert renderer.inline == []
     if suffix:
-        assert renderer.rich == []
-        assert renderer.document["file_data"] == body.encode("utf-8")
-        assert renderer.document["file_name"].endswith(".md")
-        assert renderer.document["reply_to"] == 9
-        assert outcome.message_id == 888
+        # Just over one message: two rich messages, never a file (27 Nov 2026).
+        assert len(renderer.rich) == 2
+        assert "".join(r["md"] for r in renderer.rich) == body
+        assert not hasattr(renderer, "document")
+        assert len(outcome.message_ids) == 2
     else:
         assert renderer.rich[0]["md"] == body
         assert outcome.message_id == 777
@@ -208,3 +208,41 @@ async def test_logging_proxy_audits_rich_sends_only_on_success() -> None:
     with patch("apps.bots.common.message_log.log_outbound", AsyncMock()) as audit, pytest.raises(RuntimeError):
         await failing.send_rich_text(1, "hello", reply_to=9)
     audit.assert_not_awaited()
+
+
+# --- long results: a few messages, not a file ---------------------------------
+
+
+def _long_text(paragraphs: int) -> str:
+    return "\n\n".join(f"## عنوان {i}\nسلام دنیا " * 40 for i in range(paragraphs))
+
+
+@pytest.mark.asyncio
+async def test_long_result_goes_as_several_rich_messages_not_a_file() -> None:
+    renderer = RichRenderer()
+    text = _long_text(30)  # about 42k bytes
+    assert 30000 < len(text.encode()) < 90000
+    with _on():
+        outcome = await delivery.deliver_result(
+            renderer, chat_id=1, message_id=9, result=text,
+            content_type="voice", include_actions=False,
+        )
+    assert len(renderer.rich) >= 2
+    assert not hasattr(renderer, "document")
+    assert all(len(r["md"].encode()) <= 30000 for r in renderer.rich)
+    assert "".join(r["md"] for r in renderer.rich) == text
+    assert all(r["reply_to"] == 9 for r in renderer.rich)
+    assert len(outcome.message_ids) == len(renderer.rich)
+
+
+@pytest.mark.asyncio
+async def test_huge_result_still_goes_as_a_file() -> None:
+    renderer = RichRenderer()
+    text = _long_text(2000)  # far more than six messages
+    with _on():
+        await delivery.deliver_result(
+            renderer, chat_id=1, message_id=9, result=text,
+            content_type="voice", include_actions=False,
+        )
+    assert renderer.rich == []
+    assert hasattr(renderer, "document")
