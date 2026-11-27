@@ -255,15 +255,17 @@ def _telegram_like_client() -> tuple[AsyncMock, list[SimpleNamespace]]:
 @pytest.mark.asyncio
 async def test_raw_transcript_reaches_telegram_in_full() -> None:
     client, sent = _telegram_like_client()
-    client.send_document.return_value = SimpleNamespace(id=9)
+    client.send_rich_message.return_value = SimpleNamespace(id=9)
 
     await _press_raw_transcript(KurigramEventRenderer(client, "bot"), TRANSCRIPT)
 
+    # 27 Nov 2026: a transcript a bit over one rich message arrives as a few
+    # rich messages, in order and complete, not as a file.
     assert sent == []
-    client.send_document.assert_awaited_once()
-    assert client.send_document.await_args.kwargs[
-        "document"
-    ].getvalue() == TRANSCRIPT.encode("utf-8")
+    client.send_document.assert_not_awaited()
+    parts = [call.args[1].markdown for call in client.send_rich_message.await_args_list]
+    assert len(parts) >= 2
+    assert "".join(parts) == TRANSCRIPT
 
 
 def _bale_markdown_bot() -> tuple[BaleBot, list[SimpleNamespace]]:

@@ -25,6 +25,7 @@ from utils.i18n import text
 from utils.markdown_html import markdown_to_telegram_html
 
 from apps.bots.common.unreachable import note_send_failure  # noqa: E402
+
 logger = logging.getLogger(__name__)
 
 TEXT_CHUNK_LIMIT = 4096
@@ -33,6 +34,7 @@ _UNSAFE_DISPLAY_NAME_RE = re.compile(r"[\\/\x00-\x1f\x7f]+")
 
 
 _MAX_AUTO_TITLE_WORDS = 3
+
 
 @dataclass(frozen=True, slots=True)
 class _ButtonFacts:
@@ -321,6 +323,42 @@ async def _try_delete(
         logger.debug("Failed to delete message %s in chat %s", msg_id, chat_id)
 
 
+# A result up to this many rich messages is sent as messages, not as a file.
+MAX_RICH_PARTS = 6
+
+
+def rich_parts(
+    renderer: object, result: str, *, free_fallback: bool = False
+) -> list[str] | None:
+    """
+    Split a result longer than one rich message into a few rich messages.
+
+    Owner, 27 Nov 2026: long voices came back as a file; the notes' time links
+    only work inside a message. Returns ``None`` when the result fits one
+    message (or cannot go rich), or is so long a file is kinder than a wall
+    of messages. Never splits a code point; prefers line breaks.
+    """
+    if rich_eligible(renderer, result, free_fallback=free_fallback):
+        return None
+    if not (
+        Settings.telegram_rich_enabled
+        and getattr(renderer, "platform", None) == "telegram"
+        and not free_fallback
+        and callable(getattr(renderer, "send_rich_text", None))
+    ):
+        return None
+    # Persian is 2 UTF-8 bytes per UTF-16 unit, other BMP text at most 3.
+    limit = max(1000, Settings.telegram_rich_max_bytes // 3)
+    parts = split_for_limit(result, limit)
+    if len(parts) < 2 or len(parts) > MAX_RICH_PARTS:
+        return None
+    if any(
+        len(part.encode("utf-8")) > Settings.telegram_rich_max_bytes for part in parts
+    ):
+        return None
+    return parts
+
+
 def rich_eligible(
     renderer: object, result: str, *, free_fallback: bool = False
 ) -> bool:
@@ -364,8 +402,16 @@ async def _deliver_rich(
     artifact_id: str | None,
     audio_button: bool = False,
     subtitle_button: bool = False,
+    lead_parts: list[str] | None = None,
 ) -> DeliveryOutcome | None:
-    """Send ``result`` as a rich message; None means "use the normal path"."""
+    """
+    Send ``result`` as a rich message; None means "use the normal path".
+
+    ``lead_parts`` are earlier pieces of a long result, sent first without
+    buttons; ``result`` is then the last piece.
+    """
+    full_text = "".join([*(lead_parts or []), result])
+    lead_ids: list[int | str] = []
     keyboard = _result_keyboard(
         _actions_keyboard(
             content_type,
@@ -378,6 +424,20 @@ async def _deliver_rich(
         "fa",
     )
     try:
+        for lead in lead_parts or []:
+            lead_sent = await renderer.send_rich_text(  # type: ignore[attr-defined]
+                chat_id,
+                lead,
+                reply_to=message_id,
+                inline_keyboard=None,
+                is_rtl=is_mostly_rtl(lead),
+            )
+            lead_id = getattr(lead_sent, "id", None) or getattr(
+                lead_sent, "message_id", None
+            )
+            if lead_id is None:
+                raise RuntimeError("Rich send returned no receipt")
+            lead_ids.append(lead_id)
         sent = await renderer.send_rich_text(  # type: ignore[attr-defined]
             chat_id,
             result,
@@ -417,10 +477,10 @@ async def _deliver_rich(
     if include_actions and user_id:
         try:
             base_name = _result_name(
-                content_type, user_id, file_name_hint, content=result
+                content_type, user_id, file_name_hint, content=full_text
             )
             media_url, media_file_id = await MediaClient.upload_with_id(
-                result.encode("utf-8"),
+                full_text.encode("utf-8"),
                 _markdown_file_name(base_name),
                 user_id=user_id,
                 workspace_id=workspace_id,
@@ -435,9 +495,9 @@ async def _deliver_rich(
         current_format="md",
         toolkit_artifact_id=artifact_id,
         base_name=_result_name(
-            content_type, user_id or "", file_name_hint, content=result
+            content_type, user_id or "", file_name_hint, content=full_text
         ),
-        message_ids=[sent_id],
+        message_ids=[*lead_ids, sent_id],
     )
 
 
@@ -459,8 +519,28 @@ async def _deliver_rich_if_eligible(
     subtitle_button: bool = False,
 ) -> DeliveryOutcome | None:
     """Try rich delivery only when this renderer and result support it."""
-    if not rich_eligible(renderer, result, free_fallback=free_fallback):
+    parts = rich_parts(renderer, result, free_fallback=free_fallback)
+    if parts is None and not rich_eligible(
+        renderer, result, free_fallback=free_fallback
+    ):
         return None
+    if parts is not None:
+        return await _deliver_rich(
+            renderer,
+            chat_id=chat_id,
+            message_id=message_id,
+            result=parts[-1],
+            content_type=content_type,
+            user_id=user_id,
+            workspace_id=workspace_id,
+            file_name_hint=file_name_hint,
+            include_actions=include_actions,
+            processing_message_id=processing_message_id,
+            artifact_id=artifact_id,
+            audio_button=audio_button,
+            subtitle_button=subtitle_button,
+            lead_parts=parts[:-1],
+        )
     return await _deliver_rich(
         renderer,
         chat_id=chat_id,
@@ -906,9 +986,7 @@ async def _deliver_as_file(
             reply_to=message_id,
         )
     except Exception as exc:
-        await note_send_failure(
-            logger, "Failed to send result document", exc, chat_id
-        )
+        await note_send_failure(logger, "Failed to send result document", exc, chat_id)
         return DeliveryOutcome()
 
     await _try_delete(renderer, chat_id, processing_message_id)
