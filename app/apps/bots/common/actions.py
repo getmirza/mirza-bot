@@ -57,7 +57,7 @@ _ACTION_FILE_PREFIXES = {
         "cleanup": "پاک‌نویس",
         "minutes": "صورت‌جلسه",
         "quiz": "آزمون",
-        "outline": "فصل‌بندی",
+        "outline": "سرفصل‌ها",
     },
     "en": {
         "summarize": "summary",
