@@ -1394,9 +1394,8 @@ async def test_deliver_md_result_long_text_uploads_md_file() -> None:
     # it stays in the chat as a rich message.
     from server.config import Settings
 
-    # Well past the few messages a long result may use (27 Nov 2026).
     long_text = "x" * (
-        max(media_flow.MD_FILE_THRESHOLD_CHARS, Settings.telegram_rich_max_bytes) * 10
+        max(media_flow.MD_FILE_THRESHOLD_CHARS, Settings.telegram_rich_max_bytes) + 1
     )
     with patch(
         "apps.bots.common.delivery.MediaClient.upload_with_id",
