@@ -42,6 +42,7 @@ class _ButtonFacts:
     quiz_button: bool = False
     provider_meta: dict[str, Any] | None = None
     task_uid: str | None = None
+    platform: str | None = None
 
 
 # What the buttons under a result depend on: the delivered text, its origin,
@@ -64,6 +65,7 @@ def _set_button_facts(
     duration_seconds: float,
     provider_meta: dict[str, Any] | None,
     task_uid: str | None,
+    platform: str | None = None,
 ) -> None:
     resolved_quiz = (
         quiz_button
@@ -85,6 +87,7 @@ def _set_button_facts(
             quiz_button=resolved_quiz,
             provider_meta=provider_meta,
             task_uid=task_uid,
+            platform=platform,
         )
     )
 
@@ -104,6 +107,13 @@ def _actions_keyboard(content_type: str, **kwargs) -> kb.InlineKeyboard:
         minutes_button=kb.is_speech_source(kind),
         cleanup_button=kind.lower() == "voice",
         quiz_button=facts.quiz_button,
+        # Chapters with times: only under a spoken source's own transcript, and
+        # for now only where a time in a reply plays the voice (Telegram).
+        outline_button=(
+            kb.is_speech_source(kind)
+            and not facts.derived
+            and facts.platform == "telegram"
+        ),
         **kwargs,
     )
     sanitized, _ = audit_and_sanitize_keyboard(
@@ -668,6 +678,7 @@ async def deliver_result(
         duration_seconds=duration_seconds,
         provider_meta=provider_meta,
         task_uid=task_uid,
+        platform=getattr(renderer, "platform", None),
     )
     generated_name: str | None = None
     # Owner's rule (2026-10-31): every file has a real title. A file that
@@ -981,6 +992,7 @@ async def deliver_docx_first_result(
         duration_seconds=duration_seconds,
         provider_meta=provider_meta,
         task_uid=task_uid,
+        platform=getattr(renderer, "platform", None),
     )
     docx_bytes: bytes | None = None
     if docx_url:

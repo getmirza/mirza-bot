@@ -208,3 +208,27 @@ async def test_logging_proxy_audits_rich_sends_only_on_success() -> None:
     with patch("apps.bots.common.message_log.log_outbound", AsyncMock()) as audit, pytest.raises(RuntimeError):
         await failing.send_rich_text(1, "hello", reply_to=9)
     audit.assert_not_awaited()
+
+
+# --- audio chapters button ----------------------------------------------------
+
+
+def _buttons(platform: str, source: str, derived: bool) -> list[str]:
+    renderer = RichRenderer()
+    renderer.platform = platform
+    delivery._set_button_facts(
+        result="سلام " * 200, content_type="voice", derived=derived,
+        source_kind=source, quiz_button=False, action_name=None,
+        auto_structured=False, duration_seconds=0.0, provider_meta=None,
+        task_uid=None, platform=renderer.platform,
+    )
+    keyboard = delivery._actions_keyboard("voice")
+    return [b.callback_data for row in keyboard.rows for b in row]
+
+
+def test_chapters_button_only_under_a_voice_transcript_on_telegram() -> None:
+    assert "action:outline" in _buttons("telegram", "voice", derived=False)
+    assert "action:outline" in _buttons("telegram", "audio", derived=False)
+    assert "action:outline" not in _buttons("bale", "voice", derived=False)
+    assert "action:outline" not in _buttons("telegram", "voice", derived=True)
+    assert "action:outline" not in _buttons("telegram", "pdf", derived=False)

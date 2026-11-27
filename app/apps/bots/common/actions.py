@@ -19,6 +19,7 @@ ACTION_PROMPTS = {
     "cleanup": "cleanup",
     "minutes": "minutes",
     "quiz": "quiz",
+    "outline": "outline",
 }
 
 # Letters used to decide whether source content is Persian/Arabic-script.
@@ -56,6 +57,7 @@ _ACTION_FILE_PREFIXES = {
         "cleanup": "پاک‌نویس",
         "minutes": "صورت‌جلسه",
         "quiz": "آزمون",
+        "outline": "فصل‌بندی",
     },
     "en": {
         "summarize": "summary",
@@ -65,6 +67,7 @@ _ACTION_FILE_PREFIXES = {
         "cleanup": "cleaned",
         "minutes": "minutes",
         "quiz": "quiz",
+        "outline": "chapters",
     },
 }
 
