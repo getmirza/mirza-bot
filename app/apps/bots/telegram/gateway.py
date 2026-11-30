@@ -563,9 +563,21 @@ class KurigramGateway:
         async def deferred() -> None:  # ruff: ignore[unused-async] - replaces save()
             return None
 
+        # Kurigram saves a channel row with only ``qts`` (pts=None) for a
+        # qts-only channel update, e.g. the bot added to a channel. Its
+        # recover_gaps then sends GetChannelDifference(pts=None), which fails
+        # on every attempt and aborts the whole catch-up. Such a row has no
+        # position to recover from, so it is skipped (left in the session).
+        ids = [
+            state.id
+            for state in await storage.get_update_states()
+            if state.pts is not None or state.id >= 0
+        ]
+        if not ids:  # recover_gaps(ids=[]) would recover every row
+            return (0, 0)
         storage.save = deferred  # type: ignore[method-assign]
         try:
-            return await client.recover_gaps()
+            return await client.recover_gaps(ids)
         finally:
             storage.save = commit  # type: ignore[method-assign]
 
