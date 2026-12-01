@@ -28,6 +28,35 @@ def looks_like_decoded_binary(text: str) -> bool:
     return "\ufffd" in text[:200]
 
 
+async def get_original_content(
+    event: CallbackEvent,
+    ctx: BotRuntimeContext,
+    *,
+    user_id: str | None = None,
+) -> str:
+    """
+    Get the original text the callback's result was made from.
+
+    For "full raw text" under a summary this is the transcript, not the
+    summary again. Empty when the original is not stored for this account.
+    """
+    sender_id = user_id or (str(event.sender.id) if event.sender else None)
+    if not event.message_id or sender_id is None:
+        return ""
+    try:
+        artifact = await context.get_original_artifact(
+            event.platform,
+            str(event.chat_id),
+            str(event.message_id),
+            user_id=sender_id,
+            workspace_id=None,
+        )
+    except Exception:
+        logger.debug("Original lookup failed for message %s", event.message_id)
+        return ""
+    return artifact.content if artifact and artifact.content else ""
+
+
 async def get_content(
     event: CallbackEvent,
     ctx: BotRuntimeContext,

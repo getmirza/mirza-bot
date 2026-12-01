@@ -26,6 +26,7 @@ from apps.bots.common.link_router import (
     is_audio_video_url,
     social_platform_for_url,
 )
+from apps.bots.common.source_line import origin_url_for
 from server.config import Settings
 from utils.clients.media import MediaClient
 from utils.tracing import stamp_meta
@@ -619,6 +620,10 @@ async def submit_url(
         caption_metadata=caption_metadata,
     )
     kind = classify_url(url)
+    if origin_url := origin_url_for(url):
+        # Shown on summaries and used for chapter links; not the library's
+        # source_url (that one is only set when the library is on).
+        meta["origin_url"] = origin_url
     if library_enabled(user_id) and (source_url := library_source_url(url)):
         meta["source_url"] = source_url
         if ref := library_client_ref(event, bot_name, url=source_url):

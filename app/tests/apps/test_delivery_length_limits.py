@@ -181,7 +181,7 @@ async def _press_raw_transcript(
             AsyncMock(return_value=("usso-1", bot_user)),
         ),
         patch(
-            "apps.bots.common.callbacks.chat.get_content",
+            "apps.bots.common.callbacks.chat.get_original_content",
             AsyncMock(return_value=content),
         ),
         patch.object(

@@ -148,6 +148,7 @@ def md_result_keyboard(
     cleanup_button: bool = True,
     quiz_button: bool = False,
     outline_button: bool = False,
+    highlights_button: bool = False,
 ) -> InlineKeyboard:
     """
     Build action buttons for OCR/transcribe results.
@@ -188,6 +189,10 @@ def md_result_keyboard(
     if outline_button:
         actions.append(
             InlineButton(button("outline"), callback_data="action:outline")
+        )
+    if highlights_button:
+        actions.append(
+            InlineButton(button("highlights"), callback_data="action:highlights")
         )
     rows.extend(actions[i : i + 2] for i in range(0, len(actions), 2))
     if audio_button:

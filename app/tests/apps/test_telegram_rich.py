@@ -232,3 +232,16 @@ def test_chapters_button_only_under_a_voice_transcript_on_telegram() -> None:
     assert "action:outline" not in _buttons("bale", "voice", derived=False)
     assert "action:outline" not in _buttons("telegram", "voice", derived=True)
     assert "action:outline" not in _buttons("telegram", "pdf", derived=False)
+
+
+def test_key_moments_button_follows_the_chapters_button() -> None:
+    for platform, kind, derived in [
+        ("telegram", "voice", False),
+        ("telegram", "audio", False),
+        ("bale", "voice", False),
+        ("telegram", "voice", True),
+        ("telegram", "pdf", False),
+    ]:
+        buttons = _buttons(platform, kind, derived=derived)
+        assert ("action:highlights" in buttons) == ("action:outline" in buttons)
+    assert "action:highlights" in _buttons("telegram", "voice", derived=False)

@@ -22,6 +22,7 @@ from apps.bots.common.delivery import (
 )
 from apps.bots.common.delivery_types import DeliveryOutcome
 from apps.bots.common.renderer_registry import BotRenderer, get_renderer
+from apps.bots.common.source_line import link_chapter_times, source_line
 from apps.bots.common.subtitle_export import wants_subtitle_button
 from server.config import Settings
 from utils.i18n import text
@@ -535,6 +536,12 @@ async def _store_completed_delivery(
             "derived": bool(meta.get("derived")),
             "auto_structured": bool(meta.get("auto_structured")),
             "duration_seconds": meta.get("duration_seconds"),
+            # Where a result came from: the stored original it was made from,
+            # its public address and its length (source line, raw text button).
+            "source_artifact_id": meta.get("source_artifact_id")
+            or meta.get("raw_transcript_artifact_id"),
+            "origin_url": meta.get("origin_url"),
+            "source_duration_seconds": meta.get("source_duration_seconds"),
             "media_message_id": meta.get("media_message_id"),
             "platform_file_id": meta.get("platform_file_id"),
             "caption_metadata": meta.get("caption_metadata"),
@@ -617,6 +624,7 @@ async def _with_action_title(
     locale: str,
     user_id: str | None,
     workspace_id: str | None,
+    meta: dict | None = None,
 ) -> str:
     """
     Put a title line first on a result made by an action (summary, notes...).
@@ -628,14 +636,28 @@ async def _with_action_title(
     from apps.bots.common import actions, titles
 
     label = actions.action_label(action_name, locale)
+    meta = meta or {}
     if action_name == "summarize":
         result = separate_summary_ending(result)
+    if action_name in {"outline", "highlights"}:
+        result = link_chapter_times(result, meta.get("origin_url"))
     if not label or result.lstrip().startswith("#"):
         return result
     topic = await titles.suggest_result_title(
         result, user_id=user_id, workspace_id=workspace_id
     )
-    return f"# {label}: {topic}\n\n{result}" if topic else f"# {label}\n\n{result}"
+    title = f"# {label}: {topic}" if topic else f"# {label}"
+    line = (
+        source_line(
+            meta.get("origin_content_type"),
+            url=meta.get("origin_url"),
+            duration_seconds=meta.get("source_duration_seconds"),
+            locale=locale,
+        )
+        if action_name == "summarize"
+        else None
+    )
+    return f"{title}\n{line}\n\n{result}" if line else f"{title}\n\n{result}"
 
 
 async def _deliver_completed_content(
@@ -802,6 +824,7 @@ async def _deliver_completed_content(
         locale=str(locale),
         user_id=str(user_id) if user_id else None,
         workspace_id=str(meta.get("workspace_id") or "") or None,
+        meta=meta,
     )
     delivery = await deliver_md_result(
         renderer,
