@@ -19,7 +19,7 @@ from apps.bots.common.highlight_clip import (
 )
 from server.config import Settings
 
-MOMENTS = "- شروع بحث (0:10)\n- تصمیم قیمت (1:05)\n- جمع‌بندی (1:02:03)"
+MOMENTS = "- شروع بحث (0:10 – 0:28)\n- تصمیم قیمت (1:05 – 1:40)\n- جمع‌بندی (1:02:03)"
 
 
 def _ctx(renderer: AsyncMock) -> BotRuntimeContext:
@@ -65,12 +65,16 @@ def _patches(artifact: object | None):
 
 
 class TestTimes:
-    def test_times_come_from_the_end_of_each_line(self) -> None:
-        assert moment_times(MOMENTS) == [10.0, 65.0, 3723.0]
+    def test_each_moment_has_its_start_and_its_end(self) -> None:
+        assert moment_times(MOMENTS) == [
+            {"start": 10.0, "end": 28.0},
+            {"start": 65.0, "end": 100.0},
+            {"start": 3723.0, "end": None},  # an old result: one time only
+        ]
 
     def test_a_time_inside_a_sentence_is_not_a_moment(self) -> None:
         assert moment_times("- سوره (3:16) را خواند و گفت (4:00)\n- بدون زمان") == [
-            240.0
+            {"start": 240.0, "end": None}
         ]
 
     def test_no_times_no_moments(self) -> None:
@@ -156,17 +160,24 @@ class TestCallback:
             patch.object(
                 highlight_clip,
                 "request_clip",
-                AsyncMock(return_value={"url": "http://m/f", "filename": "h.mp4"}),
+                AsyncMock(
+                    return_value={
+                        "url": "http://m/f",
+                        "filename": "h.mp4",
+                        "usage_amount": 1.2,
+                    }
+                ),
             ) as request,
             patch.object(highlight_clip, "fetch_audio", AsyncMock(return_value=b"mp4")),
         ):
             assert await handle_clip_callback(
                 "clip:highlights", _event(), _ctx(renderer), "fa"
             )
-        request.assert_awaited_once_with("tr-1", [10.0, 65.0, 3723.0], "u1")
+        request.assert_awaited_once_with("tr-1", moment_times(MOMENTS), "u1")
         args = renderer.send_video.await_args
         assert args.args[:3] == (1, b"mp4", "h.mp4")
         assert args.kwargs["reply_to"] == 2
+        assert "1.2" in args.kwargs["caption"]  # the price is told after the work
 
     async def test_a_second_tap_while_it_runs_is_told_to_wait(self, _claims) -> None:
         _claims.return_value = False
@@ -201,7 +212,7 @@ class TestCallback:
     async def test_a_video_over_the_cap_is_answered_without_a_request(self) -> None:
         renderer = AsyncMock()
         long_video = _artifact()
-        long_video.meta_data["source_duration_seconds"] = 1900
+        long_video.meta_data["source_duration_seconds"] = 4 * 3600
         verified, artifact = _patches(long_video)
         with (
             verified,
@@ -263,6 +274,7 @@ class TestRequest:
         ("status", "key"),
         [
             (403, "messages.clip_not_available"),
+            (402, "messages.clip_no_credit"),
             (429, "messages.clip_rate_limited"),
             (422, "messages.clip_unsuitable"),
             (500, "messages.clip_failed"),
@@ -279,7 +291,7 @@ class TestRequest:
             patch.object(highlight_clip, "toolkit_client", return_value=manager),
             pytest.raises(HighlightClipError) as err,
         ):
-            await highlight_clip.request_clip("tr-1", [1.0], "u1")
+            await highlight_clip.request_clip("tr-1", [{"start": 1.0, "end": 9.0}], "u1")
         assert err.value.key == key
 
 

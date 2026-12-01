@@ -33,9 +33,13 @@ CALLBACK_DATA = "clip:highlights"
 # The toolkit cuts one video at a time (up to 15 min of ffmpeg), so a request
 # may also wait its turn: allow both.
 EXPORT_TIMEOUT_SECONDS = 1800.0
-MAX_MOMENTS = 32
-MAX_SOURCE_SECONDS = 600
-_TIME = re.compile(r"\((\d{1,2}(?::\d{2}){1,2})\)\s*$", re.MULTILINE)
+MAX_MOMENTS = 60
+MAX_SOURCE_SECONDS = 3 * 3600  # the toolkit's cap
+_CLOCK = r"\d{1,2}(?::\d{2}){1,2}"
+# "(0:10)" or "(0:10 – 0:28)" at the end of a line.
+_SPAN = re.compile(
+    rf"\(({_CLOCK})(?:\s*[–-]\s*({_CLOCK}))?\)\s*$", re.MULTILINE
+)
 
 
 class HighlightClipError(RuntimeError):
@@ -54,15 +58,24 @@ def highlight_clip_allowed(user_id: str | None) -> bool:
     return "*" in allowed or bool(user_id and str(user_id) in allowed)
 
 
-def moment_times(result: str) -> list[float]:
-    """Return the start second of each moment in a key-moments text."""
-    seconds: list[float] = []
-    for clock in _TIME.findall(result or ""):
-        total = 0
-        for part in clock.split(":"):
-            total = total * 60 + int(part)
-        seconds.append(float(total))
-    return seconds
+def _seconds(clock: str) -> float:
+    total = 0
+    for part in clock.split(":"):
+        total = total * 60 + int(part)
+    return float(total)
+
+
+def moment_times(result: str) -> list[dict[str, float | None]]:
+    """
+    Return each moment of a key-moments text as ``{"start", "end"}`` seconds.
+
+    The end is None for a moment written with one time only (a result made
+    before moments had ends).
+    """
+    return [
+        {"start": _seconds(start), "end": _seconds(end) if end else None}
+        for start, end in _SPAN.findall(result or "")
+    ]
 
 
 def wants_clip_button(
@@ -80,6 +93,8 @@ def wants_clip_button(
 def _failure_key(status_code: int) -> str:
     if status_code == 403:
         return "messages.clip_not_available"
+    if status_code == 402:
+        return "messages.clip_no_credit"
     if status_code == 429:
         return "messages.clip_rate_limited"
     if status_code == 422:
@@ -87,13 +102,19 @@ def _failure_key(status_code: int) -> str:
     return "messages.clip_failed"
 
 
-async def request_clip(task_uid: str, times: list[float], user_id: str) -> dict[str, Any]:
+async def request_clip(
+    task_uid: str, moments: list[dict[str, float | None]], user_id: str
+) -> dict[str, Any]:
     """Ask AI Toolkit for the highlight video of a transcribe task."""
     try:
         async with toolkit_client(request_timeout=EXPORT_TIMEOUT_SECONDS) as client:
             response = await client.post(
                 "/highlight-clips",
-                json={"task_uid": task_uid, "times": times[:MAX_MOMENTS], "user_id": user_id},
+                json={
+                    "task_uid": task_uid,
+                    "moments": moments[:MAX_MOMENTS],
+                    "user_id": user_id,
+                },
             )
             response.raise_for_status()
             return response.json()
@@ -178,7 +199,7 @@ async def _make_clip(
     ui_locale: str,
     usso_uid: str,
     task_uid: str,
-    times: list[float],
+    times: list[dict[str, float | None]],
     source_seconds: object,
 ) -> bool:
     """Ask for the cut, wait for it and send it; every failure gets a reply."""
@@ -198,13 +219,19 @@ async def _make_clip(
             event.chat_id, text(key, locale=ui_locale), reply_to=event.message_id
         )
         return True
+    amount = export.get("usage_amount")
+    caption = text("messages.clip_caption", locale=ui_locale)
+    if isinstance(amount, int | float) and amount > 0:
+        caption += "\n" + text(
+            "messages.clip_cost", locale=ui_locale, amount=f"{amount:g}"
+        )
     send_video = getattr(ctx.renderer, "send_video", None)
     if send_video is not None:
         await send_video(
             event.chat_id,
             video,
             str(export.get("filename") or "highlights.mp4"),
-            caption=text("messages.clip_caption", locale=ui_locale),
+            caption=caption,
             reply_to=event.message_id,
             duration=export.get("duration_s"),
         )
@@ -213,7 +240,7 @@ async def _make_clip(
             event.chat_id,
             video,
             str(export.get("filename") or "highlights.mp4"),
-            caption=text("messages.clip_caption", locale=ui_locale),
+            caption=caption,
             reply_to=event.message_id,
         )
     return True

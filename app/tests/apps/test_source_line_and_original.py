@@ -73,6 +73,9 @@ def test_chapter_times_link_to_the_moment_for_youtube_only() -> None:
     assert f"[(1:02:03)]({YT}?t=3723)" in linked
     assert link_chapter_times(text, "https://x.com/a/status/1") == text
     assert link_chapter_times(text, None) == text
+    # A key moment's span links to where it starts.
+    span = link_chapter_times("- نکته (2:12 – 5:24)", YT)
+    assert span == f"- نکته [(2:12 – 5:24)]({YT}?t=132)"
     # A time inside a sentence is not the item's own time.
     inside = "- He cites John (3:16) twice (10:30)\n- Next (4:00)"
     linked = link_chapter_times(inside, YT)
