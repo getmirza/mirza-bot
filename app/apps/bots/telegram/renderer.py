@@ -412,6 +412,7 @@ class KurigramEventRenderer:
             kwargs["parse_mode"] = ParseMode.HTML
         if inline_keyboard is not None:
             kwargs["reply_markup"] = _inline_markup(inline_keyboard)
+        kwargs.update(thread_kwargs(to_chat_id))
         return await self.client.copy_message(
             chat_id=_peer_id(to_chat_id),
             from_chat_id=_peer_id(from_chat_id),

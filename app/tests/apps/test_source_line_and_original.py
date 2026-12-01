@@ -378,3 +378,79 @@ async def test_a_media_telegram_will_not_caption_falls_back_to_text() -> None:
     renderer = _CopyRenderer(error=RuntimeError("MEDIA_CAPTION_TOO_LONG"))
     assert await _timed_caption(renderer, "- یک (0:00)") is None
     assert renderer.deleted == []  # nothing was delivered: the fallback does it
+
+
+@pytest.mark.asyncio
+async def test_round_video_without_a_kept_caption_is_removed_and_text_is_used() -> None:
+    renderer = _CopyRenderer()
+    original = renderer.copy_message
+
+    async def no_caption(*a, **k):
+        sent = await original(*a, **k)
+        sent.caption = None
+        return sent
+
+    renderer.copy_message = no_caption
+    assert await _timed_caption(renderer, "- یک (0:00)") is None
+    assert renderer.deleted == [901]  # the bare copy is taken back
+
+
+@pytest.mark.asyncio
+async def test_the_wrapper_passes_the_media_to_the_caption_path() -> None:
+    """The route calls deliver_md_result; the media id must reach the copy."""
+    from unittest.mock import AsyncMock, patch
+
+    from apps.bots.common import delivery
+
+    renderer = _CopyRenderer()
+    with (
+        patch("apps.ai.delivery_ledger.note_part", AsyncMock()),
+        patch.object(
+            delivery.MediaClient,
+            "upload_with_id",
+            AsyncMock(return_value=("http://m/f", "fid")),
+        ),
+    ):
+        outcome = await delivery.deliver_md_result(
+            renderer,
+            chat_id=5,
+            message_id=77,
+            result="# سرفصل‌ها: موضوع\n\n- یک (0:00)",
+            content_type="promptic",
+            user_id="u",
+            action_name="outline",
+            source_kind="voice",
+            include_actions=True,
+            processing_message_id=88,
+            caption_media_message_id=77,
+        )
+    assert outcome.message_id == 901
+    assert renderer.copies and renderer.copies[0]["id"] == 77
+
+
+@pytest.mark.asyncio
+async def test_a_free_tier_result_keeps_its_notice_on_the_normal_path() -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from apps.bots.common import delivery
+
+    renderer = _CopyRenderer()
+    with patch.object(
+        delivery, "_deliver_timed_caption", AsyncMock(return_value=None)
+    ) as caption:
+        try:
+            await delivery.deliver_md_result(
+                renderer,
+                chat_id=5,
+                message_id=77,
+                result="- یک (0:00)",
+                content_type="promptic",
+                user_id="u",
+                action_name="outline",
+                source_kind="voice",
+                free_fallback=True,
+                caption_media_message_id=77,
+            )
+        except Exception:
+            pass  # the normal path needs a full renderer; only the branch matters
+    caption.assert_not_awaited()

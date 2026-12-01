@@ -549,6 +549,11 @@ async def _deliver_timed_caption(
     sent_id = getattr(sent, "id", None) or getattr(sent, "message_id", None)
     if sent_id is None:
         return None
+    if not getattr(sent, "caption", True):
+        # Telegram took the copy but kept no caption (a round video has none):
+        # the chapters would be lost, so remove the copy and reply with text.
+        await _try_delete(renderer, chat_id, sent_id)
+        return None
     from apps.ai.delivery_ledger import note_part
 
     await note_part(0, 1, sent_id)
@@ -776,7 +781,13 @@ async def deliver_result(
         task_uid=task_uid,
         platform=getattr(renderer, "platform", None),
     )
-    if caption_media_message_id and action_name in TIMED_ACTIONS and include_actions:
+    # A free-tier notice and its top-up button ride on the normal path.
+    if (
+        caption_media_message_id
+        and action_name in TIMED_ACTIONS
+        and include_actions
+        and not free_fallback
+    ):
         captioned = await _deliver_timed_caption(
             renderer,
             chat_id=chat_id,
@@ -1251,6 +1262,7 @@ async def deliver_md_result(
     duration_seconds: float = 0.0,
     provider_meta: dict[str, Any] | None = None,
     task_uid: str | None = None,
+    caption_media_message_id: int | str | None = None,
 ) -> DeliveryOutcome:
     """Legacy wrapper; delegates to deliver_result."""
     return await deliver_result(
@@ -1278,6 +1290,7 @@ async def deliver_md_result(
         duration_seconds=duration_seconds,
         provider_meta=provider_meta,
         task_uid=task_uid,
+        caption_media_message_id=caption_media_message_id,
     )
 
 
