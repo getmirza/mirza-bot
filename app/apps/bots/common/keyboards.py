@@ -149,6 +149,7 @@ def md_result_keyboard(
     quiz_button: bool = False,
     outline_button: bool = False,
     highlights_button: bool = False,
+    clip_button: bool = False,
 ) -> InlineKeyboard:
     """
     Build action buttons for OCR/transcribe results.
@@ -161,6 +162,11 @@ def md_result_keyboard(
     "save" are not actions on the text, so they share the last row.
     """
     rows: list[list[InlineButton]] = []
+    if clip_button:
+        # The one thing to do with a key-moments result of a video: first.
+        rows.append(
+            [InlineButton(button("highlight_clip"), callback_data="clip:highlights")]
+        )
     first_row = []
     if has_original:
         first_row.append(

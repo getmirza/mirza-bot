@@ -6,6 +6,7 @@ import re
 
 from apps.bots.common import actions, settings
 from apps.bots.common.audio_export import handle_audio_callback
+from apps.bots.common.highlight_clip import handle_clip_callback
 from apps.bots.common.callbacks.billing import handle_billing_callback
 from apps.bots.common.callbacks.chat import handle_action_callback, handle_chat_callback
 from apps.bots.common.callbacks.free_choice import handle_free_choice_callback
@@ -120,6 +121,8 @@ async def _handle_callback_event(
         if await handle_convert_callback(data, event, ctx, locale, lookup_user_id):
             return
         if await handle_audio_callback(data, event, ctx, locale):
+            return
+        if await handle_clip_callback(data, event, ctx, locale):
             return
         if await handle_subtitle_callback(data, event, ctx, locale):
             return

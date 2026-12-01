@@ -440,6 +440,26 @@ class KurigramEventRenderer:
         data = await self.client.download_media(message, in_memory=True)
         return _in_memory_bytes(data)
 
+    async def send_video(
+        self,
+        chat_id: int | str,
+        file_data: bytes,
+        file_name: str,
+        caption: str | None = None,
+        reply_to: int | str | None = None,
+    ) -> object | None:
+        """Send a video the user can play in the chat (not as a file)."""
+        video = BytesIO(file_data)
+        video.name = file_name
+        return await self.client.send_video(
+            _peer_id(chat_id),
+            video=video,
+            caption=caption or "",
+            supports_streaming=True,
+            reply_to_message_id=int(reply_to) if reply_to else None,
+            **thread_kwargs(chat_id),
+        )
+
     async def send_document(
         self,
         chat_id: int | str,

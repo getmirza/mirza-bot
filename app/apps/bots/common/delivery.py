@@ -12,6 +12,7 @@ from typing import Any
 
 from apps.bots.common import keyboards as kb
 from apps.bots.common.delivery_types import DeliveryOutcome
+from apps.bots.common.highlight_clip import wants_clip_button
 from apps.bots.common.keyboard_guard import (
     audit_and_sanitize_keyboard,
     wants_quiz_button,
@@ -48,6 +49,7 @@ class _ButtonFacts:
     provider_meta: dict[str, Any] | None = None
     task_uid: str | None = None
     platform: str | None = None
+    clip_button: bool = False
 
 
 # What the buttons under a result depend on: the delivered text, its origin,
@@ -71,6 +73,7 @@ def _set_button_facts(
     provider_meta: dict[str, Any] | None,
     task_uid: str | None,
     platform: str | None = None,
+    user_id: str | None = None,
 ) -> None:
     resolved_quiz = (
         quiz_button
@@ -93,6 +96,12 @@ def _set_button_facts(
             provider_meta=provider_meta,
             task_uid=task_uid,
             platform=platform,
+            clip_button=wants_clip_button(
+                action_name=action_name,
+                source_kind=source_kind or content_type,
+                result=result,
+                user_id=user_id,
+            ),
         )
     )
 
@@ -121,6 +130,7 @@ def _actions_keyboard(content_type: str, **kwargs) -> kb.InlineKeyboard:
         quiz_button=facts.quiz_button,
         outline_button=timed_buttons,
         highlights_button=timed_buttons,
+        clip_button=facts.clip_button,
         **kwargs,
     )
     sanitized, _ = audit_and_sanitize_keyboard(
@@ -780,6 +790,7 @@ async def deliver_result(
         provider_meta=provider_meta,
         task_uid=task_uid,
         platform=getattr(renderer, "platform", None),
+        user_id=user_id,
     )
     # A free-tier notice and its top-up button ride on the normal path.
     if (
@@ -1115,6 +1126,7 @@ async def deliver_docx_first_result(
         provider_meta=provider_meta,
         task_uid=task_uid,
         platform=getattr(renderer, "platform", None),
+        user_id=user_id,
     )
     docx_bytes: bytes | None = None
     if docx_url:
