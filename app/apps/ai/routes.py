@@ -538,6 +538,8 @@ async def _store_completed_delivery(
             "duration_seconds": meta.get("duration_seconds"),
             # Where a result came from: the stored original it was made from,
             # its public address and its length (source line, raw text button).
+            # The transcript a timed result was made from (the highlight video).
+            "timed_source_uid": meta.get("timed_source_uid"),
             "source_artifact_id": meta.get("source_artifact_id")
             or meta.get("raw_transcript_artifact_id"),
             "origin_url": meta.get("origin_url"),

@@ -378,6 +378,20 @@ async def handle_convert_callback(  # ruff: ignore[complex-structure]
             duration_seconds=duration_seconds,
             result=result_text,
         )
+        from apps.bots.common.highlight_clip import wants_clip_button
+
+        # Chapters, key moments and the highlight video come back with Back too.
+        timed_ok = (
+            kb.is_speech_source(button_origin)
+            and not derived
+            and event.platform == "telegram"
+        )
+        clip_ok = wants_clip_button(
+            action_name=action_name,
+            source_kind=button_origin,
+            result=result_text,
+            user_id=user_id,
+        )
         # Same deterministic buttons as the delivered result: Back must neither
         # drop valid video buttons nor resurrect hidden irrelevant buttons.
         keyboard = kb.md_result_keyboard(
@@ -391,6 +405,9 @@ async def handle_convert_callback(  # ruff: ignore[complex-structure]
             minutes_button=kb.is_speech_source(button_origin),
             cleanup_button=str(button_origin).lower() == "voice",
             quiz_button=quiz_ok,
+            outline_button=timed_ok,
+            highlights_button=timed_ok,
+            clip_button=clip_ok,
         )
         keyboard, _ = audit_and_sanitize_keyboard(
             keyboard,

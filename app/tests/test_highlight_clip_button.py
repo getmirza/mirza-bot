@@ -1,0 +1,313 @@
+"""Tests for the "highlight video" button under a video's key moments."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+import pytest
+
+from apps.bots.common import highlight_clip, keyboards
+from apps.bots.common.events import CallbackEvent, Sender
+from apps.bots.common.handler_context import BotRuntimeContext, PlatformCapabilities
+from apps.bots.common.highlight_clip import (
+    HighlightClipError,
+    handle_clip_callback,
+    moment_times,
+    wants_clip_button,
+)
+from server.config import Settings
+
+MOMENTS = "- شروع بحث (0:10)\n- تصمیم قیمت (1:05)\n- جمع‌بندی (1:02:03)"
+
+
+def _ctx(renderer: AsyncMock) -> BotRuntimeContext:
+    return BotRuntimeContext(
+        bot_name="test-bot",
+        platform="telegram",
+        renderer=renderer,
+        capabilities=PlatformCapabilities(),
+    )
+
+
+def _event(data: str = "clip:highlights") -> CallbackEvent:
+    return CallbackEvent(
+        platform="telegram",
+        chat_id=1,
+        message_id=2,
+        callback_id="cb1",
+        data=data,
+        sender=Sender(id=9),
+        metadata={},
+    )
+
+
+def _artifact(content: str = MOMENTS, uid: str | None = "tr-1") -> SimpleNamespace:
+    meta = {"timed_source_uid": uid} if uid else {}
+    return SimpleNamespace(content=content, meta_data=meta)
+
+
+def _patches(artifact: object | None):
+    bot_user = MagicMock(preferred_language="fa", telegram_workspace_id="ws1")
+    return (
+        patch.object(
+            highlight_clip,
+            "require_verified_callback",
+            AsyncMock(return_value=("u1", bot_user)),
+        ),
+        patch.object(
+            highlight_clip,
+            "get_artifact_by_platform_message",
+            AsyncMock(return_value=artifact),
+        ),
+    )
+
+
+class TestTimes:
+    def test_times_come_from_the_end_of_each_line(self) -> None:
+        assert moment_times(MOMENTS) == [10.0, 65.0, 3723.0]
+
+    def test_a_time_inside_a_sentence_is_not_a_moment(self) -> None:
+        assert moment_times("- سوره (3:16) را خواند و گفت (4:00)\n- بدون زمان") == [
+            240.0
+        ]
+
+    def test_no_times_no_moments(self) -> None:
+        assert moment_times("") == []
+        assert moment_times("- یک\n- دو") == []
+
+
+class TestWhoGetsTheButton:
+    def _wants(self, **kw: object) -> bool:
+        base = {
+            "action_name": "highlights",
+            "source_kind": "video",
+            "result": MOMENTS,
+            "user_id": "u1",
+        }
+        with patch.object(Settings, "highlight_clip_users", "u1,u2"):
+            return wants_clip_button(**{**base, **kw})  # type: ignore[arg-type]
+
+    def test_listed_user_with_timed_moments_of_a_video(self) -> None:
+        assert self._wants()
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            {"user_id": "u9"},
+            {"user_id": None},
+            {"action_name": "outline"},
+            {"action_name": "summarize"},
+            {"source_kind": "voice"},
+            {"source_kind": "youtube"},
+            {"source_kind": "x_video"},
+            {"result": "- بدون زمان"},
+        ],
+    )
+    def test_everyone_else_does_not(self, change: dict) -> None:
+        assert not self._wants(**change)
+
+    def test_nobody_until_the_list_is_set(self) -> None:
+        with patch.object(Settings, "highlight_clip_users", ""):
+            assert not wants_clip_button(
+                action_name="highlights",
+                source_kind="video",
+                result=MOMENTS,
+                user_id="u1",
+            )
+
+
+class TestKeyboard:
+    def test_the_button_leads_the_keyboard_when_asked(self) -> None:
+        rows = keyboards.md_result_keyboard("promptic", clip_button=True).rows
+        assert rows[0][0].callback_data == "clip:highlights"
+
+    def test_it_is_absent_by_default(self) -> None:
+        rows = keyboards.md_result_keyboard("promptic").rows
+        assert all(b.callback_data != "clip:highlights" for r in rows for b in r)
+
+
+@pytest.fixture(autouse=True)
+def _claims():
+    from apps.bots.common import action_requests
+
+    with (
+        patch.object(action_requests, "claim", AsyncMock(return_value=True)) as claim,
+        patch.object(action_requests, "release", AsyncMock()) as release,
+    ):
+        claim.release = release  # type: ignore[attr-defined]
+        yield claim
+
+
+class TestCallback:
+    async def test_other_callbacks_are_ignored(self) -> None:
+        assert not await handle_clip_callback(
+            "audio:get", _event("audio:get"), _ctx(AsyncMock()), "fa"
+        )
+
+    async def test_sends_the_cut_as_a_playable_video(self) -> None:
+        renderer = AsyncMock()
+        verified, artifact = _patches(_artifact())
+        with (
+            verified,
+            artifact,
+            patch.object(Settings, "highlight_clip_users", "u1"),
+            patch.object(
+                highlight_clip,
+                "request_clip",
+                AsyncMock(return_value={"url": "http://m/f", "filename": "h.mp4"}),
+            ) as request,
+            patch.object(highlight_clip, "fetch_audio", AsyncMock(return_value=b"mp4")),
+        ):
+            assert await handle_clip_callback(
+                "clip:highlights", _event(), _ctx(renderer), "fa"
+            )
+        request.assert_awaited_once_with("tr-1", [10.0, 65.0, 3723.0], "u1")
+        args = renderer.send_video.await_args
+        assert args.args[:3] == (1, b"mp4", "h.mp4")
+        assert args.kwargs["reply_to"] == 2
+
+    async def test_a_second_tap_while_it_runs_is_told_to_wait(self, _claims) -> None:
+        _claims.return_value = False
+        renderer = AsyncMock()
+        verified, artifact = _patches(_artifact())
+        with (
+            verified,
+            artifact,
+            patch.object(Settings, "highlight_clip_users", "u1"),
+            patch.object(highlight_clip, "request_clip", AsyncMock()) as request,
+        ):
+            await handle_clip_callback("clip:highlights", _event(), _ctx(renderer), "fa")
+        request.assert_not_awaited()
+        renderer.send_text.assert_awaited_once()
+
+    async def test_the_claim_is_released_even_when_the_cut_fails(self, _claims) -> None:
+        renderer = AsyncMock()
+        verified, artifact = _patches(_artifact())
+        with (
+            verified,
+            artifact,
+            patch.object(Settings, "highlight_clip_users", "u1"),
+            patch.object(
+                highlight_clip,
+                "request_clip",
+                AsyncMock(side_effect=RuntimeError("boom")),
+            ),
+        ):
+            await handle_clip_callback("clip:highlights", _event(), _ctx(renderer), "fa")
+        _claims.release.assert_awaited_once()
+
+    async def test_a_video_over_the_cap_is_answered_without_a_request(self) -> None:
+        renderer = AsyncMock()
+        long_video = _artifact()
+        long_video.meta_data["source_duration_seconds"] = 1900
+        verified, artifact = _patches(long_video)
+        with (
+            verified,
+            artifact,
+            patch.object(Settings, "highlight_clip_users", "u1"),
+            patch.object(highlight_clip, "request_clip", AsyncMock()) as request,
+        ):
+            await handle_clip_callback("clip:highlights", _event(), _ctx(renderer), "fa")
+        request.assert_not_awaited()
+
+    async def test_a_user_not_listed_gets_a_clear_answer_and_no_request(self) -> None:
+        renderer = AsyncMock()
+        verified, artifact = _patches(_artifact())
+        with (
+            verified,
+            artifact,
+            patch.object(Settings, "highlight_clip_users", "someone-else"),
+            patch.object(highlight_clip, "request_clip", AsyncMock()) as request,
+        ):
+            await handle_clip_callback("clip:highlights", _event(), _ctx(renderer), "fa")
+        request.assert_not_awaited()
+        renderer.send_video.assert_not_awaited()
+        assert renderer.send_text.await_count == 1
+
+    async def test_an_old_result_without_its_source_is_answered_not_cut(self) -> None:
+        renderer = AsyncMock()
+        verified, artifact = _patches(_artifact(uid=None))
+        with (
+            verified,
+            artifact,
+            patch.object(Settings, "highlight_clip_users", "u1"),
+            patch.object(highlight_clip, "request_clip", AsyncMock()) as request,
+        ):
+            await handle_clip_callback("clip:highlights", _event(), _ctx(renderer), "fa")
+        request.assert_not_awaited()
+        renderer.send_text.assert_awaited_once()
+
+    async def test_a_toolkit_refusal_is_told_to_the_user(self) -> None:
+        renderer = AsyncMock()
+        verified, artifact = _patches(_artifact())
+        with (
+            verified,
+            artifact,
+            patch.object(Settings, "highlight_clip_users", "u1"),
+            patch.object(
+                highlight_clip,
+                "request_clip",
+                AsyncMock(side_effect=HighlightClipError("messages.clip_unsuitable")),
+            ),
+        ):
+            await handle_clip_callback("clip:highlights", _event(), _ctx(renderer), "fa")
+        renderer.send_video.assert_not_awaited()
+        sent = [c.args[1] for c in renderer.send_text.await_args_list]
+        assert any("مناسب نیست" in s for s in sent)
+
+
+class TestRequest:
+    @pytest.mark.parametrize(
+        ("status", "key"),
+        [
+            (403, "messages.clip_not_available"),
+            (429, "messages.clip_rate_limited"),
+            (422, "messages.clip_unsuitable"),
+            (500, "messages.clip_failed"),
+        ],
+    )
+    async def test_status_maps_to_a_message(self, status: int, key: str) -> None:
+        response = httpx.Response(status, request=httpx.Request("POST", "http://t"))
+        client = MagicMock()
+        client.post = AsyncMock(return_value=response)
+        manager = MagicMock()
+        manager.__aenter__ = AsyncMock(return_value=client)
+        manager.__aexit__ = AsyncMock(return_value=False)
+        with (
+            patch.object(highlight_clip, "toolkit_client", return_value=manager),
+            pytest.raises(HighlightClipError) as err,
+        ):
+            await highlight_clip.request_clip("tr-1", [1.0], "u1")
+        assert err.value.key == key
+
+
+class TestDeliveredKeyboard:
+    def _buttons(self, *, user: str, kind: str = "video") -> list[str | None]:
+        from apps.bots.common import delivery
+
+        with patch.object(Settings, "highlight_clip_users", "u1"):
+            delivery._set_button_facts(
+                result=MOMENTS,
+                content_type="promptic",
+                derived=False,
+                source_kind=kind,
+                quiz_button=False,
+                action_name="highlights",
+                auto_structured=False,
+                duration_seconds=100.0,
+                provider_meta=None,
+                task_uid="t1",
+                platform="telegram",
+                user_id=user,
+            )
+            keyboard = delivery._actions_keyboard("promptic")
+        return [b.callback_data for row in keyboard.rows for b in row]
+
+    def test_listed_user_sees_the_button_through_the_guard(self) -> None:
+        assert self._buttons(user="u1")[0] == "clip:highlights"
+
+    def test_others_do_not(self) -> None:
+        assert "clip:highlights" not in self._buttons(user="u2")
+        assert "clip:highlights" not in self._buttons(user="u1", kind="voice")

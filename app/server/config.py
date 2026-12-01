@@ -44,6 +44,9 @@ class Settings(config.Settings):
     # Who gets the library fields (client_ref, source_url, forward_from, mode)
     # on bot jobs: comma-separated USSO user ids, "*" = everyone, empty = nobody.
     library_users: str = os.getenv("LIBRARY_USERS", "")
+    # Who gets the "highlight video" button: USSO user ids, "*" = everyone,
+    # empty = nobody. AI Toolkit checks the same list.
+    highlight_clip_users: str = os.getenv("HIGHLIGHT_CLIP_USERS", "")
     bale_admin_chat_id: str | None = os.getenv("BALE_ADMIN_CHAT_ID", "2029068767")
     # Where support messages go: "telegram" (default) sends every user's
     # support message to ADMIN_CHAT_ID on Telegram; "same" sends Bale users'
