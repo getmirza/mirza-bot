@@ -32,6 +32,25 @@ def _timed_source(artifact: object | None) -> dict:
     return {"timed_source_uid": str(uid)} if uid else {}
 
 
+# Times in these results jump to that moment of the media they reply to.
+_TIMED_ACTIONS = frozenset({"outline", "highlights"})
+
+
+def _media_reply_target(artifact: object | None, action_name: str) -> str | None:
+    """
+    Return the message of the voice or video a timed result must reply to.
+
+    Telegram makes a time ("1:23") tappable only when the message replies to
+    the media itself, not to the text made from it (owner's test, 2026-12-01).
+    None when the media is not a message in this chat (a link), so the result
+    replies where it did.
+    """
+    if action_name not in _TIMED_ACTIONS or artifact is None:
+        return None
+    media_id = (getattr(artifact, "meta_data", None) or {}).get("media_message_id")
+    return str(media_id) if media_id else None
+
+
 def _source_facts(artifact: object | None) -> dict:
     """
     Name the original a result is made from, and what to say about it.
@@ -299,6 +318,8 @@ async def _submit_promptic_action(
         **_timed_source(artifact),
         **_source_facts(artifact),
     }
+    if reply_to_media := _media_reply_target(artifact, action_name):
+        meta["reply_to_message_id"] = reply_to_media
     await _run_promptic_action(
         event=event,
         ctx=ctx,

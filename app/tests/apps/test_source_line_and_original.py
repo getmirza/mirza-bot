@@ -280,3 +280,13 @@ async def test_reply_chain_finds_messages_stored_without_a_workspace(
         "telegram", "1", "2", user_id="u", workspace_id=None
     )
     assert found.content == "متن کامل"
+
+
+def test_timed_results_reply_to_the_media_so_times_are_tappable() -> None:
+    voice = _artifact(media_message_id="77")
+    assert chat_callbacks._media_reply_target(voice, "outline") == "77"
+    assert chat_callbacks._media_reply_target(voice, "highlights") == "77"
+    # Other results and link sources reply where they did.
+    assert chat_callbacks._media_reply_target(voice, "summarize") is None
+    assert chat_callbacks._media_reply_target(_artifact(), "outline") is None
+    assert chat_callbacks._media_reply_target(None, "outline") is None
