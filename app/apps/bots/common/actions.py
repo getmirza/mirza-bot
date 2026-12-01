@@ -20,6 +20,7 @@ ACTION_PROMPTS = {
     "minutes": "minutes",
     "quiz": "quiz",
     "outline": "outline",
+    "highlights": "highlights",
 }
 
 # Letters used to decide whether source content is Persian/Arabic-script.
@@ -58,6 +59,7 @@ _ACTION_FILE_PREFIXES = {
         "minutes": "صورت‌جلسه",
         "quiz": "آزمون",
         "outline": "سرفصل‌ها",
+        "highlights": "لحظه‌های مهم",
     },
     "en": {
         "summarize": "summary",
@@ -68,6 +70,7 @@ _ACTION_FILE_PREFIXES = {
         "minutes": "minutes",
         "quiz": "quiz",
         "outline": "chapters",
+        "highlights": "highlights",
     },
 }
 

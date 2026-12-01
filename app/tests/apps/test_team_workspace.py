@@ -685,11 +685,17 @@ async def test_start_with_invite_token_stashes_for_unverified_user() -> None:
             "apps.bots.common.handlers.messages.team_invites.stash_pending_invite",
             AsyncMock(),
         ) as mock_stash,
+        # What the unverified user is then asked or signed up with depends on
+        # live state (USSO, Mongo); the test only owns the stash and the hand-off.
+        patch(
+            "apps.bots.common.handlers.messages.onboard_or_prompt",
+            AsyncMock(),
+        ) as mock_onboard,
     ):
         await handle_message_event(_message_event("/start join_tok2"), _ctx(renderer))
 
     mock_stash.assert_awaited_once_with("telegram", "tg1", "tok2")
-    assert renderer.sent  # contact request prompt was sent
+    mock_onboard.assert_awaited_once()  # the contact request / signup was started
 
 
 @pytest.mark.asyncio

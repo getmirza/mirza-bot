@@ -210,6 +210,75 @@ async def get_artifact_by_platform_message(
     return artifact
 
 
+_ORIGINAL_MAX_HOPS = 5
+
+
+async def get_original_artifact(
+    platform: str,
+    platform_chat_id: str,
+    platform_message_id: str,
+    *,
+    user_id: str,
+    workspace_id: str | None,
+) -> models.Artifact | None:
+    """
+    Return the stored original a delivered result was made from.
+
+    A summary, notes or a translation point to the artifact they came from
+    (``source_artifact_id``). A result delivered before that was recorded is
+    followed through the message it replied to. A source that is not a result
+    is its own original. None when the original cannot be found in scope:
+    never the result itself, which is what "full raw text" must not show.
+    """
+    effective_workspace_id = workspace_id or user_id
+    artifact = await get_artifact_by_platform_message(
+        platform,
+        platform_chat_id,
+        platform_message_id,
+        user_id=user_id,
+        workspace_id=workspace_id,
+    )
+    message_id: str | None = str(platform_message_id)
+    for _ in range(_ORIGINAL_MAX_HOPS):
+        if artifact is None:
+            return None
+        meta = artifact.meta_data or {}
+        # Auto-made notes are "derived" yet hold the transcript itself.
+        if not meta.get("derived") or meta.get("auto_structured"):
+            return artifact
+        parent = None
+        source_id = meta.get("source_artifact_id")
+        if source_id:
+            candidate = await models.Artifact.get(str(source_id))
+            if (
+                candidate
+                and candidate.user_id == artifact.user_id
+                and candidate.workspace_id == artifact.workspace_id
+            ):
+                parent = candidate
+        if parent is None and message_id:
+            message = await get_message_by_platform_id(
+                platform,
+                platform_chat_id,
+                message_id,
+                workspace_id=effective_workspace_id,
+            ) or await get_message_by_platform_id(
+                platform, platform_chat_id, message_id, user_id=user_id
+            )
+            reply_id = getattr(message, "reply_to_platform_message_id", None)
+            message_id = str(reply_id) if reply_id else None
+            if message_id:
+                parent = await get_artifact_by_platform_message(
+                    platform,
+                    platform_chat_id,
+                    message_id,
+                    user_id=user_id,
+                    workspace_id=workspace_id,
+                )
+        artifact = parent
+    return None
+
+
 def _delivery_meta_from_artifact(artifact: models.Artifact) -> dict[str, str | None]:
     """Build Convert-menu metadata from a persisted workspace Artifact."""
     meta = artifact.meta_data or {}

@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 
 from apps.bots.common import actions
-from apps.bots.common.callbacks.content import get_content
+from apps.bots.common.callbacks.content import get_content, get_original_content
 from apps.bots.common.delivery import deliver_md_result, deliver_plain_text
 from apps.bots.common.events import CallbackEvent, MessageEvent, MessageRef
 from apps.bots.common.handler_context import (
@@ -30,6 +30,29 @@ def _timed_source(artifact: object | None) -> dict:
     meta = (getattr(artifact, "meta_data", None) or {}) if artifact else {}
     uid = meta.get("source_task_uid") or meta.get("task_uid")
     return {"timed_source_uid": str(uid)} if uid else {}
+
+
+def _source_facts(artifact: object | None) -> dict:
+    """
+    Name the original a result is made from, and what to say about it.
+
+    The original is the artifact itself, or the one it was made from when it
+    is already a result (a summary of a summary). Its address and length go on
+    the new result, so a forwarded message still shows its source.
+    """
+    if artifact is None:
+        return {}
+    meta = getattr(artifact, "meta_data", None) or {}
+    source_id = meta.get("source_artifact_id") or (
+        None if meta.get("derived") else str(getattr(artifact, "id", "") or "")
+    )
+    facts = {
+        "source_artifact_id": source_id,
+        "origin_url": meta.get("origin_url"),
+        "source_duration_seconds": meta.get("source_duration_seconds")
+        or meta.get("duration_seconds"),
+    }
+    return {key: value for key, value in facts.items() if value}
 
 
 async def _parent_trace(artifact: object | None) -> dict:
@@ -144,7 +167,7 @@ async def _send_raw_transcript(
     Transcripts are often longer than one message (MIRZA-BOT-7): send the
     escaped text in parts, never as raw HTML in a single message.
     """
-    content = await get_content(event, ctx, user_id=user_id)
+    content = await get_original_content(event, ctx, user_id=user_id)
     if not content or not content.strip():
         await ctx.renderer.send_text(
             event.chat_id,
@@ -274,6 +297,7 @@ async def _submit_promptic_action(
         ),
         **await _parent_trace(artifact),
         **_timed_source(artifact),
+        **_source_facts(artifact),
     }
     await _run_promptic_action(
         event=event,

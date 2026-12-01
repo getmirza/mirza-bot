@@ -98,6 +98,13 @@ def _actions_keyboard(content_type: str, **kwargs) -> kb.InlineKeyboard:
     kind = (facts.source or content_type or "").strip()
     audio_button = bool(kwargs.get("audio_button", False))
     subtitle_button = bool(kwargs.get("subtitle_button", False))
+    # Chapters and key moments carry times: only under a spoken source's own
+    # transcript, and for now only where a time in a reply plays the media.
+    timed_buttons = (
+        kb.is_speech_source(kind)
+        and not facts.derived
+        and facts.platform == "telegram"
+    )
     keyboard = kb.md_result_keyboard(
         content_type,
         result=facts.result,
@@ -107,13 +114,8 @@ def _actions_keyboard(content_type: str, **kwargs) -> kb.InlineKeyboard:
         minutes_button=kb.is_speech_source(kind),
         cleanup_button=kind.lower() == "voice",
         quiz_button=facts.quiz_button,
-        # Chapters with times: only under a spoken source's own transcript, and
-        # for now only where a time in a reply plays the voice (Telegram).
-        outline_button=(
-            kb.is_speech_source(kind)
-            and not facts.derived
-            and facts.platform == "telegram"
-        ),
+        outline_button=timed_buttons,
+        highlights_button=timed_buttons,
         **kwargs,
     )
     sanitized, _ = audit_and_sanitize_keyboard(
