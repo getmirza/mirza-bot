@@ -26,6 +26,10 @@ def test_origin_url_drops_tracking_query_and_unknown_schemes() -> None:
     )
     assert origin_url_for("https://x.com/a/status/1?s=20") == "https://x.com/a/status/1"
     assert origin_url_for("ftp://x/y") is None
+    # Private or tokened links are never shown on a forwardable message.
+    assert origin_url_for("https://drive.google.com/uc?id=1&token=s") is None
+    assert origin_url_for("https://user:pw@example.com/a.mp3") is None
+    assert origin_url_for("https://x.com/a/status/1(2)") == "https://x.com/a/status/1%282%29"
     assert origin_url_for(None) is None
 
 
@@ -52,6 +56,11 @@ def test_source_line_for_link_voice_and_unknown_source() -> None:
         == f"Source: [YouTube]({YT})"
     )
     # Text, photos and unknown kinds say nothing about a source.
+    # A file kind never links, even when an address was recorded.
+    assert (
+        source_line("audio", url="https://x.com/a/status/1", duration_seconds=60, locale="fa")
+        == "منبع: فایل صوتی · ۱ دقیقه"
+    )
     assert source_line("text", url=None, duration_seconds=5, locale="fa") is None
     assert source_line(None, url=None, duration_seconds=5, locale="fa") is None
 
@@ -64,6 +73,12 @@ def test_chapter_times_link_to_the_moment_for_youtube_only() -> None:
     assert f"[(1:02:03)]({YT}?t=3723)" in linked
     assert link_chapter_times(text, "https://x.com/a/status/1") == text
     assert link_chapter_times(text, None) == text
+    # A time inside a sentence is not the item's own time.
+    inside = "- He cites John (3:16) twice (10:30)\n- Next (4:00)"
+    linked = link_chapter_times(inside, YT)
+    assert "[(3:16)]" not in linked
+    assert f"[(10:30)]({YT}?t=630)" in linked
+    assert f"[(4:00)]({YT}?t=240)" in linked
 
 
 @pytest.mark.asyncio
@@ -223,3 +238,45 @@ def test_action_facts_name_the_original_and_carry_its_address() -> None:
     old_summary = _artifact(derived=True)
     assert "source_artifact_id" not in chat_callbacks._source_facts(old_summary)
     assert chat_callbacks._source_facts(None) == {}
+
+
+@pytest.mark.asyncio
+async def test_original_of_auto_made_notes_is_the_notes_artifact(monkeypatch) -> None:
+    notes = _artifact(derived=True, auto_structured=True, content="متن کامل")
+
+    async def artifact_for(*_a, **_k):
+        return notes
+
+    monkeypatch.setattr(context, "get_artifact_by_platform_message", artifact_for)
+    found = await context.get_original_artifact(
+        "telegram", "1", "9", user_id="u", workspace_id=None
+    )
+    assert found is notes
+
+
+@pytest.mark.asyncio
+async def test_reply_chain_finds_messages_stored_without_a_workspace(
+    monkeypatch,
+) -> None:
+    by_id = {
+        "2": _artifact(derived=True, content="خلاصه"),
+        "1": _artifact(content="متن کامل"),
+    }
+
+    async def artifact_for(_p, _c, message_id, **_k):
+        return by_id.get(message_id)
+
+    async def message_for(_p, _c, message_id, **kwargs):
+        # Stored under the user, not under a workspace id.
+        if "workspace_id" in kwargs:
+            return None
+        return SimpleNamespace(
+            reply_to_platform_message_id={"2": "1"}.get(message_id)
+        )
+
+    monkeypatch.setattr(context, "get_artifact_by_platform_message", artifact_for)
+    monkeypatch.setattr(context, "get_message_by_platform_id", message_for)
+    found = await context.get_original_artifact(
+        "telegram", "1", "2", user_id="u", workspace_id=None
+    )
+    assert found.content == "متن کامل"

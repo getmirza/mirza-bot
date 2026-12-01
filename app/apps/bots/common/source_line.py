@@ -39,7 +39,17 @@ _KIND_LABELS = {
         "document": "Document",
     },
 }
-_TIME = re.compile(r"\((\d{1,2}(?::\d{2}){1,2})\)")
+# A time is a chapter's or moment's own only at the end of its line.
+_TIME = re.compile(r"\((\d{1,2}(?::\d{2}){1,2})\)[ \t]*$", re.MULTILINE)
+# Only these sources have a public address worth showing on a forwarded
+# summary; a file or Drive link may be private or carry a token.
+_LINK_KINDS = {"youtube", "x_video", "instagram_video"}
+_PUBLIC_HOSTS = {
+    "x.com",
+    "twitter.com",
+    "mobile.twitter.com",
+    "instagram.com",
+}
 
 
 def origin_url_for(url: str | None) -> str | None:
@@ -51,11 +61,13 @@ def origin_url_for(url: str | None) -> str | None:
         return f"https://youtu.be/{video_id}"
     try:
         parsed = urlsplit(url)
+        host = (parsed.hostname or "").lower().removeprefix("www.")
     except ValueError:
         return None
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+    if parsed.scheme not in {"http", "https"} or host not in _PUBLIC_HOSTS:
         return None
-    return f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+    path = parsed.path.replace("(", "%28").replace(")", "%29")
+    return f"https://{host}{path}"
 
 
 def duration_text(seconds: object, locale: str) -> str | None:
@@ -102,7 +114,7 @@ def source_line(
     if length:
         shown = f"{label} · {length}"
     prefix = "منبع" if language == "fa" else "Source"
-    link = origin_url_for(url)
+    link = origin_url_for(url) if (kind or "").lower() in _LINK_KINDS else None
     if link:
         return f"{prefix}: [{shown}]({link})"
     return f"{prefix}: {shown}"

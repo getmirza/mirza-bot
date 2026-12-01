@@ -243,7 +243,8 @@ async def get_original_artifact(
         if artifact is None:
             return None
         meta = artifact.meta_data or {}
-        if not meta.get("derived"):
+        # Auto-made notes are "derived" yet hold the transcript itself.
+        if not meta.get("derived") or meta.get("auto_structured"):
             return artifact
         parent = None
         source_id = meta.get("source_artifact_id")
@@ -261,6 +262,8 @@ async def get_original_artifact(
                 platform_chat_id,
                 message_id,
                 workspace_id=effective_workspace_id,
+            ) or await get_message_by_platform_id(
+                platform, platform_chat_id, message_id, user_id=user_id
             )
             reply_id = getattr(message, "reply_to_platform_message_id", None)
             message_id = str(reply_id) if reply_id else None

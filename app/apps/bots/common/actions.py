@@ -59,7 +59,7 @@ _ACTION_FILE_PREFIXES = {
         "minutes": "صورت‌جلسه",
         "quiz": "آزمون",
         "outline": "سرفصل‌ها",
-        "highlights": "لحظه‌های-مهم",
+        "highlights": "لحظه‌های مهم",
     },
     "en": {
         "summarize": "summary",
