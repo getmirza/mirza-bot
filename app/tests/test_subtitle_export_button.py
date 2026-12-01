@@ -323,6 +323,33 @@ class TestConvertMenu:
         assert "subtitle:menu" in data
         assert "audio:get" in data
 
+    async def test_back_keeps_chapters_and_key_moments_of_a_voice_transcript(
+        self,
+    ) -> None:
+        data = await self._run(
+            "convert:back",
+            {},
+            _artifact(
+                "voice", source_kind=None, origin_content_type="voice", derived=False
+            ),
+        )
+        assert "action:outline" in data
+        assert "action:highlights" in data
+
+    async def test_back_on_a_summary_does_not_offer_them(self) -> None:
+        data = await self._run(
+            "convert:back",
+            {},
+            _artifact(
+                "promptic",
+                source_kind=None,
+                origin_content_type="voice",
+                derived=True,
+            ),
+        )
+        assert "action:outline" not in data
+        assert "action:highlights" not in data
+
     async def test_back_on_a_document_adds_neither(self) -> None:
         data = await self._run(
             "convert:back", {}, _artifact("document", source_kind="pdf")

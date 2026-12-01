@@ -125,6 +125,7 @@ messages:
   audio_rate_limited: "You requested audio several times already; please try again later."
   clip_preparing: "🎬 Making the highlight video; this may take a few minutes..."
   clip_caption: "🎬 Highlight video: the key moments of this video, one after another"
+  clip_already: "The highlight video is being made right now; no need to tap again."
   clip_failed: "I could not make the highlight video. Please try again in a moment."
   clip_unsuitable: "This video does not fit the highlight video: it must be a video you sent yourself, up to 10 minutes."
   clip_rate_limited: "You made several highlight videos already; please try again later."

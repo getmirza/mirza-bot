@@ -128,6 +128,18 @@ class TestKeyboard:
         assert all(b.callback_data != "clip:highlights" for r in rows for b in r)
 
 
+@pytest.fixture(autouse=True)
+def _claims():
+    from apps.bots.common import action_requests
+
+    with (
+        patch.object(action_requests, "claim", AsyncMock(return_value=True)) as claim,
+        patch.object(action_requests, "release", AsyncMock()) as release,
+    ):
+        claim.release = release  # type: ignore[attr-defined]
+        yield claim
+
+
 class TestCallback:
     async def test_other_callbacks_are_ignored(self) -> None:
         assert not await handle_clip_callback(
@@ -155,6 +167,50 @@ class TestCallback:
         args = renderer.send_video.await_args
         assert args.args[:3] == (1, b"mp4", "h.mp4")
         assert args.kwargs["reply_to"] == 2
+
+    async def test_a_second_tap_while_it_runs_is_told_to_wait(self, _claims) -> None:
+        _claims.return_value = False
+        renderer = AsyncMock()
+        verified, artifact = _patches(_artifact())
+        with (
+            verified,
+            artifact,
+            patch.object(Settings, "highlight_clip_users", "u1"),
+            patch.object(highlight_clip, "request_clip", AsyncMock()) as request,
+        ):
+            await handle_clip_callback("clip:highlights", _event(), _ctx(renderer), "fa")
+        request.assert_not_awaited()
+        renderer.send_text.assert_awaited_once()
+
+    async def test_the_claim_is_released_even_when_the_cut_fails(self, _claims) -> None:
+        renderer = AsyncMock()
+        verified, artifact = _patches(_artifact())
+        with (
+            verified,
+            artifact,
+            patch.object(Settings, "highlight_clip_users", "u1"),
+            patch.object(
+                highlight_clip,
+                "request_clip",
+                AsyncMock(side_effect=RuntimeError("boom")),
+            ),
+        ):
+            await handle_clip_callback("clip:highlights", _event(), _ctx(renderer), "fa")
+        _claims.release.assert_awaited_once()
+
+    async def test_a_video_over_the_cap_is_answered_without_a_request(self) -> None:
+        renderer = AsyncMock()
+        long_video = _artifact()
+        long_video.meta_data["source_duration_seconds"] = 1900
+        verified, artifact = _patches(long_video)
+        with (
+            verified,
+            artifact,
+            patch.object(Settings, "highlight_clip_users", "u1"),
+            patch.object(highlight_clip, "request_clip", AsyncMock()) as request,
+        ):
+            await handle_clip_callback("clip:highlights", _event(), _ctx(renderer), "fa")
+        request.assert_not_awaited()
 
     async def test_a_user_not_listed_gets_a_clear_answer_and_no_request(self) -> None:
         renderer = AsyncMock()

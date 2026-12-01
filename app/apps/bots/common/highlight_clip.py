@@ -30,7 +30,11 @@ from utils.i18n import text
 logger = logging.getLogger(__name__)
 
 CALLBACK_DATA = "clip:highlights"
-EXPORT_TIMEOUT_SECONDS = 900.0
+# The toolkit cuts one video at a time (up to 15 min of ffmpeg), so a request
+# may also wait its turn: allow both.
+EXPORT_TIMEOUT_SECONDS = 1800.0
+MAX_MOMENTS = 32
+MAX_SOURCE_SECONDS = 600
 _TIME = re.compile(r"\((\d{1,2}(?::\d{2}){1,2})\)\s*$", re.MULTILINE)
 
 
@@ -89,7 +93,7 @@ async def request_clip(task_uid: str, times: list[float], user_id: str) -> dict[
         async with toolkit_client(request_timeout=EXPORT_TIMEOUT_SECONDS) as client:
             response = await client.post(
                 "/highlight-clips",
-                json={"task_uid": task_uid, "times": times, "user_id": user_id},
+                json={"task_uid": task_uid, "times": times[:MAX_MOMENTS], "user_id": user_id},
             )
             response.raise_for_status()
             return response.json()
@@ -139,6 +143,45 @@ async def handle_clip_callback(
             reply_to=event.message_id,
         )
         return True
+    source_seconds = meta.get("source_duration_seconds") or meta.get("duration_seconds")
+    if isinstance(source_seconds, int | float) and source_seconds > MAX_SOURCE_SECONDS:
+        # Known to be refused: say so without using the user's hourly quota.
+        await ctx.renderer.send_text(
+            event.chat_id,
+            text("messages.clip_unsuitable", locale=ui_locale),
+            reply_to=event.message_id,
+        )
+        return True
+    from apps.bots.common import action_requests
+
+    action_key = action_requests.key(
+        event.platform, ctx.bot_name, event.chat_id, event.message_id, usso_uid, "clip"
+    )
+    if not await action_requests.claim(action_key):
+        await ctx.renderer.send_text(
+            event.chat_id,
+            text("messages.clip_already", locale=ui_locale),
+            reply_to=event.message_id,
+        )
+        return True
+    try:
+        return await _make_clip(
+            event, ctx, ui_locale, usso_uid, task_uid, times, source_seconds
+        )
+    finally:
+        await action_requests.release(action_key)
+
+
+async def _make_clip(
+    event: CallbackEvent,
+    ctx: BotRuntimeContext,
+    ui_locale: str,
+    usso_uid: str,
+    task_uid: str,
+    times: list[float],
+    source_seconds: object,
+) -> bool:
+    """Ask for the cut, wait for it and send it; every failure gets a reply."""
     await ctx.renderer.send_text(
         event.chat_id,
         text("messages.clip_preparing", locale=ui_locale),
@@ -155,12 +198,22 @@ async def handle_clip_callback(
             event.chat_id, text(key, locale=ui_locale), reply_to=event.message_id
         )
         return True
-    send_video = getattr(ctx.renderer, "send_video", None) or ctx.renderer.send_document
-    await send_video(
-        event.chat_id,
-        video,
-        str(export.get("filename") or "highlights.mp4"),
-        caption=text("messages.clip_caption", locale=ui_locale),
-        reply_to=event.message_id,
-    )
+    send_video = getattr(ctx.renderer, "send_video", None)
+    if send_video is not None:
+        await send_video(
+            event.chat_id,
+            video,
+            str(export.get("filename") or "highlights.mp4"),
+            caption=text("messages.clip_caption", locale=ui_locale),
+            reply_to=event.message_id,
+            duration=export.get("duration_s"),
+        )
+    else:
+        await ctx.renderer.send_document(
+            event.chat_id,
+            video,
+            str(export.get("filename") or "highlights.mp4"),
+            caption=text("messages.clip_caption", locale=ui_locale),
+            reply_to=event.message_id,
+        )
     return True

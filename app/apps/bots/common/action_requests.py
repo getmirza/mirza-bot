@@ -26,6 +26,13 @@ async def claim(action_key: str) -> bool:
         return True
 
 
+async def release(action_key: str) -> None:
+    """Let the same action be asked again once its work is finished."""
+    await ActionRequest.get_pymongo_collection().update_one(
+        {"action_key": action_key}, {"$set": {"state": "done"}}
+    )
+
+
 async def submitted(action_key: str, task_uid: str) -> None:
     """Remember the accepted task without permitting a second submission."""
     await ActionRequest.get_pymongo_collection().update_one(
