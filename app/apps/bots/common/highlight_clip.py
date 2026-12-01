@@ -10,6 +10,7 @@ transcript; nothing here asks a model.
 
 from __future__ import annotations
 
+import html
 import logging
 import re
 from typing import Any
@@ -30,15 +31,16 @@ from utils.i18n import text
 logger = logging.getLogger(__name__)
 
 CALLBACK_DATA = "clip:highlights"
-# The toolkit cuts one video at a time (up to 15 min of ffmpeg), so a request
+# The toolkit cuts one video at a time (up to 25 min of ffmpeg), so a request
 # may also wait its turn: allow both.
 EXPORT_TIMEOUT_SECONDS = 1800.0
 MAX_MOMENTS = 60
 MAX_SOURCE_SECONDS = 3 * 3600  # the toolkit's cap
 _CLOCK = r"\d{1,2}(?::\d{2}){1,2}"
-# "(0:10)" or "(0:10 – 0:28)" at the end of a line.
-_SPAN = re.compile(
-    rf"\(({_CLOCK})(?:\s*[–-]\s*({_CLOCK}))?\)\s*$", re.MULTILINE
+# "- sentence (0:10)" or "- sentence (0:10 – 0:28)": one moment per line.
+_MOMENT = re.compile(
+    rf"^[-•*]?\s*(.*?)\s*\(({_CLOCK})(?:\s*[–-]\s*({_CLOCK}))?\)\s*$",
+    re.MULTILINE,
 )
 
 
@@ -74,9 +76,37 @@ def moment_times(result: str) -> list[dict[str, float | None]]:
     """
     return [
         {"start": _seconds(start), "end": _seconds(end) if end else None}
-        for start, end in _SPAN.findall(result or "")
+        for _, start, end in _MOMENT.findall(result or "")
     ]
 
+
+def moment_sentences(result: str) -> list[str]:
+    """Return the sentence of each moment, in the order ``moment_times`` has them."""
+    return [sentence for sentence, _, _ in _MOMENT.findall(result or "")]
+
+
+def _clock(seconds: float) -> str:
+    total = int(seconds)
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+
+def reel_chapters(sentences: list[str], offsets: object) -> str:
+    """
+    One line per moment that is in the reel: its time IN THE REEL and its sentence.
+
+    The times are the reel's own (made by code from the cut), so a tap on one
+    jumps inside the video that the list replies to.
+    """
+    if not isinstance(offsets, list):
+        return ""
+    lines = [
+        f"{_clock(float(at))} — {html.escape(sentence)}"
+        for sentence, at in zip(sentences, offsets, strict=False)
+        if isinstance(at, int | float)
+    ]
+    return "\n".join(lines)
 
 def wants_clip_button(
     *, action_name: str | None, source_kind: str | None, result: str, user_id: str | None
@@ -149,7 +179,8 @@ async def handle_clip_callback(
     )
     meta = (artifact.meta_data if artifact else None) or {}
     task_uid = str(meta.get("timed_source_uid") or "")
-    times = moment_times(artifact.content if artifact else "")
+    content = artifact.content if artifact else ""
+    times = moment_times(content)
     if not highlight_clip_allowed(usso_uid):
         await ctx.renderer.send_text(
             event.chat_id,
@@ -187,10 +218,29 @@ async def handle_clip_callback(
         return True
     try:
         return await _make_clip(
-            event, ctx, ui_locale, usso_uid, task_uid, times, source_seconds
+            event, ctx, ui_locale, usso_uid, task_uid, times, source_seconds,
+            moment_sentences(content),
         )
     finally:
         await action_requests.release(action_key)
+
+
+async def _send_chapters(
+    ctx: BotRuntimeContext,
+    event: CallbackEvent,
+    sent: object | None,
+    sentences: list[str],
+    offsets: object,
+) -> None:
+    """Reply to the sent video with its list of moments; the video is already out."""
+    chapters = reel_chapters(sentences, offsets)
+    sent_id = getattr(sent, "id", None) or getattr(sent, "message_id", None)
+    if not chapters or not sent_id:
+        return
+    try:
+        await ctx.renderer.send_text(event.chat_id, chapters, reply_to=sent_id)
+    except Exception:  # noqa: BLE001 - the video itself was delivered
+        logger.warning("highlight clip chapters not sent", exc_info=True)
 
 
 async def _make_clip(
@@ -201,6 +251,7 @@ async def _make_clip(
     task_uid: str,
     times: list[dict[str, float | None]],
     source_seconds: object,
+    sentences: list[str],
 ) -> bool:
     """Ask for the cut, wait for it and send it; every failure gets a reply."""
     await ctx.renderer.send_text(
@@ -227,8 +278,9 @@ async def _make_clip(
         )
     try:
         send_video = getattr(ctx.renderer, "send_video", None)
+        sent: object | None
         if send_video is not None:
-            await send_video(
+            sent = await send_video(
                 event.chat_id,
                 video,
                 str(export.get("filename") or "highlights.mp4"),
@@ -237,13 +289,16 @@ async def _make_clip(
                 duration=export.get("duration_s"),
             )
         else:
-            await ctx.renderer.send_document(
+            sent = await ctx.renderer.send_document(
                 event.chat_id,
                 video,
                 str(export.get("filename") or "highlights.mp4"),
                 caption=caption,
                 reply_to=event.message_id,
             )
+        # A time is a link only in a reply to the video itself, so the list of
+        # moments (too long for a caption) goes out as that reply.
+        await _send_chapters(ctx, event, sent, sentences, export.get("offsets"))
     except Exception:  # noqa: BLE001 - the video was made (and may be charged): say so
         logger.warning("highlight clip could not be sent", exc_info=True)
         await ctx.renderer.send_text(
