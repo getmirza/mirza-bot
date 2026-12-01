@@ -129,6 +129,7 @@ messages:
   clip_failed: "I could not make the highlight video. Please try again in a moment."
   clip_unsuitable: "This video does not fit the highlight video: it must be a video you sent yourself (not a link), with picture, up to three hours."
   clip_no_credit: "You do not have enough credit for the highlight video. Top up and try again."
+  clip_send_failed: "The highlight video was made but I could not send it. Tap the button again in a moment."
   clip_cost: "Cost: {amount} coins"
   clip_rate_limited: "You made several highlight videos already; please try again later."
   clip_not_available: "The highlight video is not open to everyone yet."

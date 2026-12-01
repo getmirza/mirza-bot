@@ -225,22 +225,30 @@ async def _make_clip(
         caption += "\n" + text(
             "messages.clip_cost", locale=ui_locale, amount=f"{amount:g}"
         )
-    send_video = getattr(ctx.renderer, "send_video", None)
-    if send_video is not None:
-        await send_video(
+    try:
+        send_video = getattr(ctx.renderer, "send_video", None)
+        if send_video is not None:
+            await send_video(
+                event.chat_id,
+                video,
+                str(export.get("filename") or "highlights.mp4"),
+                caption=caption,
+                reply_to=event.message_id,
+                duration=export.get("duration_s"),
+            )
+        else:
+            await ctx.renderer.send_document(
+                event.chat_id,
+                video,
+                str(export.get("filename") or "highlights.mp4"),
+                caption=caption,
+                reply_to=event.message_id,
+            )
+    except Exception:  # noqa: BLE001 - the video was made (and may be charged): say so
+        logger.warning("highlight clip could not be sent", exc_info=True)
+        await ctx.renderer.send_text(
             event.chat_id,
-            video,
-            str(export.get("filename") or "highlights.mp4"),
-            caption=caption,
-            reply_to=event.message_id,
-            duration=export.get("duration_s"),
-        )
-    else:
-        await ctx.renderer.send_document(
-            event.chat_id,
-            video,
-            str(export.get("filename") or "highlights.mp4"),
-            caption=caption,
+            text("messages.clip_send_failed", locale=ui_locale),
             reply_to=event.message_id,
         )
     return True

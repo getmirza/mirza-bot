@@ -179,6 +179,25 @@ class TestCallback:
         assert args.kwargs["reply_to"] == 2
         assert "1.2" in args.kwargs["caption"]  # the price is told after the work
 
+    async def test_a_send_failure_after_the_cut_is_told_not_swallowed(self) -> None:
+        renderer = AsyncMock()
+        renderer.send_video.side_effect = RuntimeError("telegram down")
+        verified, artifact = _patches(_artifact())
+        with (
+            verified,
+            artifact,
+            patch.object(Settings, "highlight_clip_users", "u1"),
+            patch.object(
+                highlight_clip,
+                "request_clip",
+                AsyncMock(return_value={"url": "http://m/f", "filename": "h.mp4"}),
+            ),
+            patch.object(highlight_clip, "fetch_audio", AsyncMock(return_value=b"mp4")),
+        ):
+            await handle_clip_callback("clip:highlights", _event(), _ctx(renderer), "fa")
+        sent = [c.args[1] for c in renderer.send_text.await_args_list]
+        assert any("نتونستم بفرستمش" in s for s in sent)
+
     async def test_a_second_tap_while_it_runs_is_told_to_wait(self, _claims) -> None:
         _claims.return_value = False
         renderer = AsyncMock()
