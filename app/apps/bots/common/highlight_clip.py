@@ -31,9 +31,9 @@ from utils.i18n import text
 logger = logging.getLogger(__name__)
 
 CALLBACK_DATA = "clip:highlights"
-# The toolkit cuts one video at a time (up to 25 min of ffmpeg), so a request
+# The toolkit cuts one video at a time (up to 40 min of ffmpeg), so a request
 # may also wait its turn: allow both.
-EXPORT_TIMEOUT_SECONDS = 1800.0
+EXPORT_TIMEOUT_SECONDS = 2700.0
 MAX_MOMENTS = 60
 MAX_SOURCE_SECONDS = 3 * 3600  # the toolkit's cap
 _CLOCK = r"\d{1,2}(?::\d{2}){1,2}"
