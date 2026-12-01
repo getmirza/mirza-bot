@@ -290,3 +290,167 @@ def test_timed_results_reply_to_the_media_so_times_are_tappable() -> None:
     assert chat_callbacks._media_reply_target(voice, "summarize") is None
     assert chat_callbacks._media_reply_target(_artifact(), "outline") is None
     assert chat_callbacks._media_reply_target(None, "outline") is None
+
+
+class _CopyRenderer:
+    platform = "telegram"
+
+    def __init__(self, error: Exception | None = None) -> None:
+        self.copies: list[dict] = []
+        self.deleted: list = []
+        self.error = error
+
+    async def copy_message(self, from_chat, message_id, to_chat, **kwargs):
+        if self.error:
+            raise self.error
+        self.copies.append(
+            {"from": from_chat, "id": message_id, "to": to_chat, **kwargs}
+        )
+        return SimpleNamespace(id=901)
+
+    async def delete_message(self, chat_id, message_id) -> None:
+        self.deleted.append(message_id)
+
+
+async def _timed_caption(renderer, result: str):
+    from unittest.mock import AsyncMock, patch
+
+    from apps.bots.common import delivery
+
+    delivery._set_button_facts(
+        result=result,
+        content_type="promptic",
+        derived=False,
+        source_kind="voice",
+        quiz_button=None,
+        action_name="outline",
+        auto_structured=False,
+        duration_seconds=100.0,
+        provider_meta=None,
+        task_uid="t1",
+        platform="telegram",
+    )
+    with (
+        patch("apps.ai.delivery_ledger.note_part", AsyncMock()),
+        patch.object(
+            delivery.MediaClient,
+            "upload_with_id",
+            AsyncMock(return_value=("http://m/f", "fid")),
+        ),
+    ):
+        return await delivery._deliver_timed_caption(
+            renderer,
+            chat_id=5,
+            media_message_id=77,
+            result=result,
+            content_type="promptic",
+            user_id="u",
+            workspace_id=None,
+            file_name_hint=None,
+            processing_message_id=88,
+            artifact_id=None,
+        )
+
+
+@pytest.mark.asyncio
+async def test_timed_result_is_the_caption_of_the_users_own_media() -> None:
+    renderer = _CopyRenderer()
+    outcome = await _timed_caption(renderer, "# سرفصل‌ها: موضوع\n\n- یک (0:00)\n- دو (0:26)")
+    assert outcome.message_id == 901
+    copy = renderer.copies[0]
+    assert (copy["from"], copy["id"], copy["to"]) == (5, 77, 5)
+    assert copy["html"] is True
+    assert "(0:26)" in copy["caption"]
+    assert copy["inline_keyboard"] is not None  # the result buttons stay
+    assert renderer.deleted == [88]  # the "working on it" message goes
+
+
+@pytest.mark.asyncio
+async def test_a_result_too_long_for_a_caption_replies_with_text_instead() -> None:
+    renderer = _CopyRenderer()
+    long = "\n".join(f"- فصل شمارهٔ {i} با عنوانی نسبتاً بلند ({i}:00)" for i in range(40))
+    assert await _timed_caption(renderer, long) is None
+    assert renderer.copies == []
+
+
+@pytest.mark.asyncio
+async def test_a_media_telegram_will_not_caption_falls_back_to_text() -> None:
+    renderer = _CopyRenderer(error=RuntimeError("MEDIA_CAPTION_TOO_LONG"))
+    assert await _timed_caption(renderer, "- یک (0:00)") is None
+    assert renderer.deleted == []  # nothing was delivered: the fallback does it
+
+
+@pytest.mark.asyncio
+async def test_round_video_without_a_kept_caption_is_removed_and_text_is_used() -> None:
+    renderer = _CopyRenderer()
+    original = renderer.copy_message
+
+    async def no_caption(*a, **k):
+        sent = await original(*a, **k)
+        sent.caption = None
+        return sent
+
+    renderer.copy_message = no_caption
+    assert await _timed_caption(renderer, "- یک (0:00)") is None
+    assert renderer.deleted == [901]  # the bare copy is taken back
+
+
+@pytest.mark.asyncio
+async def test_the_wrapper_passes_the_media_to_the_caption_path() -> None:
+    """The route calls deliver_md_result; the media id must reach the copy."""
+    from unittest.mock import AsyncMock, patch
+
+    from apps.bots.common import delivery
+
+    renderer = _CopyRenderer()
+    with (
+        patch("apps.ai.delivery_ledger.note_part", AsyncMock()),
+        patch.object(
+            delivery.MediaClient,
+            "upload_with_id",
+            AsyncMock(return_value=("http://m/f", "fid")),
+        ),
+    ):
+        outcome = await delivery.deliver_md_result(
+            renderer,
+            chat_id=5,
+            message_id=77,
+            result="# سرفصل‌ها: موضوع\n\n- یک (0:00)",
+            content_type="promptic",
+            user_id="u",
+            action_name="outline",
+            source_kind="voice",
+            include_actions=True,
+            processing_message_id=88,
+            caption_media_message_id=77,
+        )
+    assert outcome.message_id == 901
+    assert renderer.copies and renderer.copies[0]["id"] == 77
+
+
+@pytest.mark.asyncio
+async def test_a_free_tier_result_keeps_its_notice_on_the_normal_path() -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from apps.bots.common import delivery
+
+    renderer = _CopyRenderer()
+    with patch.object(
+        delivery, "_deliver_timed_caption", AsyncMock(return_value=None)
+    ) as caption:
+        try:
+            await delivery.deliver_md_result(
+                renderer,
+                chat_id=5,
+                message_id=77,
+                result="- یک (0:00)",
+                content_type="promptic",
+                user_id="u",
+                action_name="outline",
+                source_kind="voice",
+                free_fallback=True,
+                caption_media_message_id=77,
+            )
+        except Exception:
+            pass  # the normal path needs a full renderer; only the branch matters
+    caption.assert_not_awaited()

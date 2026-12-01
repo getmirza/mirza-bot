@@ -320,6 +320,7 @@ async def _submit_promptic_action(
     }
     if reply_to_media := _media_reply_target(artifact, action_name):
         meta["reply_to_message_id"] = reply_to_media
+        meta["timed_media_message_id"] = reply_to_media
     await _run_promptic_action(
         event=event,
         ctx=ctx,

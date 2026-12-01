@@ -394,13 +394,25 @@ class KurigramEventRenderer:
         to_chat_id: int | str,
         reply_to: int | str | None = None,
         caption: str | None = None,
+        inline_keyboard: InlineKeyboard | None = None,
+        html: bool = False,
     ) -> object | None:
-        """Copy one message (voice, photo, file...) without the forward header."""
+        """
+        Copy one message (voice, photo, file...) without the forward header.
+
+        The file is not uploaded again: Telegram copies it with a new caption,
+        which is ``html`` when the caption carries tags, and its own buttons.
+        """
         kwargs: dict[str, Any] = {}
         if reply_to:
             kwargs["reply_parameters"] = ReplyParameters(message_id=int(reply_to))
         if caption is not None:
             kwargs["caption"] = caption
+        if html:
+            kwargs["parse_mode"] = ParseMode.HTML
+        if inline_keyboard is not None:
+            kwargs["reply_markup"] = _inline_markup(inline_keyboard)
+        kwargs.update(thread_kwargs(to_chat_id))
         return await self.client.copy_message(
             chat_id=_peer_id(to_chat_id),
             from_chat_id=_peer_id(from_chat_id),
