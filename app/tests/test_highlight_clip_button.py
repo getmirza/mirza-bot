@@ -43,6 +43,10 @@ def _event(data: str = "clip:highlights") -> CallbackEvent:
     )
 
 
+async def _write(url: str, path) -> None:
+    path.write_bytes(b"mp4")
+
+
 def _artifact(content: str = MOMENTS, uid: str | None = "tr-1") -> SimpleNamespace:
     meta = {"timed_source_uid": uid} if uid else {}
     return SimpleNamespace(content=content, meta_data=meta)
@@ -181,7 +185,7 @@ class TestCallback:
                     }
                 ),
             ),
-            patch.object(highlight_clip, "fetch_audio", AsyncMock(return_value=b"x")),
+            patch.object(highlight_clip, "download_to_file", AsyncMock(side_effect=_write)),
         ):
             await handle_clip_callback("clip:highlights", _event(), _ctx(renderer), "fa")
         last = renderer.send_text.await_args
@@ -202,7 +206,7 @@ class TestCallback:
                 "request_clip",
                 AsyncMock(return_value={"url": "u", "offsets": [0.4, 1.0, 2.0]}),
             ),
-            patch.object(highlight_clip, "fetch_audio", AsyncMock(return_value=b"x")),
+            patch.object(highlight_clip, "download_to_file", AsyncMock(side_effect=_write)),
         ):
             await handle_clip_callback("clip:highlights", _event(), _ctx(renderer), "fa")
         sent_texts = [c.args[1] for c in renderer.send_text.await_args_list]
@@ -231,14 +235,15 @@ class TestCallback:
                     }
                 ),
             ) as request,
-            patch.object(highlight_clip, "fetch_audio", AsyncMock(return_value=b"mp4")),
+            patch.object(highlight_clip, "download_to_file", AsyncMock(side_effect=_write)),
         ):
             assert await handle_clip_callback(
                 "clip:highlights", _event(), _ctx(renderer), "fa"
             )
         request.assert_awaited_once_with("tr-1", moment_times(MOMENTS), "u1")
         args = renderer.send_video.await_args
-        assert args.args[:3] == (1, b"mp4", "h.mp4")
+        assert args.args[0] == 1 and args.args[2] == "h.mp4"
+        assert str(args.args[1]).endswith("reel.mp4")  # a file on disk, not bytes
         assert args.kwargs["reply_to"] == 2
         assert "1" in args.kwargs["caption"]  # the price is told after the work
 
@@ -255,7 +260,7 @@ class TestCallback:
                 "request_clip",
                 AsyncMock(return_value={"url": "http://m/f", "filename": "h.mp4"}),
             ),
-            patch.object(highlight_clip, "fetch_audio", AsyncMock(return_value=b"mp4")),
+            patch.object(highlight_clip, "download_to_file", AsyncMock(side_effect=_write)),
         ):
             await handle_clip_callback("clip:highlights", _event(), _ctx(renderer), "fa")
         sent = [c.args[1] for c in renderer.send_text.await_args_list]
@@ -405,3 +410,27 @@ class TestDeliveredKeyboard:
     def test_others_do_not(self) -> None:
         assert "clip:highlights" not in self._buttons(user="u2")
         assert "clip:highlights" not in self._buttons(user="u1", kind="voice")
+
+
+class TestDownload:
+    async def test_the_reel_is_streamed_to_disk_and_a_404_is_retried(self, tmp_path) -> None:
+        import httpx
+
+        calls = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(1)
+            return httpx.Response(404) if len(calls) == 1 else httpx.Response(200, content=b"x" * 5000)
+
+        real = httpx.AsyncClient
+        target = tmp_path / "r.mp4"
+        with (
+            patch.object(highlight_clip, "FETCH_RETRY_SECONDS", 0),
+            patch.object(
+                highlight_clip.httpx,
+                "AsyncClient",
+                lambda **kw: real(transport=httpx.MockTransport(handler), **kw),
+            ),
+        ):
+            await highlight_clip.download_to_file("http://m/f", target)
+        assert target.stat().st_size == 5000 and len(calls) == 2

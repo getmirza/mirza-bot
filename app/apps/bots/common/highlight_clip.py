@@ -10,14 +10,16 @@ transcript; nothing here asks a model.
 
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 import re
+import tempfile
+from pathlib import Path
 from typing import Any
 
 import httpx
 
-from apps.bots.common.audio_export import fetch_audio
 from apps.bots.common.context import get_artifact_by_platform_message
 from apps.bots.common.events import CallbackEvent
 from apps.bots.common.handler_context import (
@@ -33,6 +35,8 @@ logger = logging.getLogger(__name__)
 CALLBACK_DATA = "clip:highlights"
 # The toolkit cuts one video at a time (up to 40 min of ffmpeg), so a request
 # may also wait its turn: allow both.
+FETCH_ATTEMPTS = 5
+FETCH_RETRY_SECONDS = 2.0
 EXPORT_TIMEOUT_SECONDS = 2700.0
 MAX_MOMENTS = 60
 MAX_SOURCE_SECONDS = 3 * 3600  # the toolkit's cap
@@ -225,6 +229,36 @@ async def handle_clip_callback(
         await action_requests.release(action_key)
 
 
+async def download_to_file(url: str, path: Path) -> None:
+    """
+    Stream a file from Media to ``path``.
+
+    Media answered 404 for the first seconds after an upload, so a 404 or a
+    dropped connection is retried a few times (as ``fetch_audio`` does).
+    """
+    last: httpx.HTTPError | None = None
+    timeout = httpx.Timeout(connect=10, read=300, write=30, pool=10)
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+        for attempt in range(FETCH_ATTEMPTS):
+            if attempt:
+                await asyncio.sleep(FETCH_RETRY_SECONDS)
+            try:
+                async with client.stream("GET", url) as response:
+                    response.raise_for_status()
+                    with path.open("wb") as handle:
+                        async for chunk in response.aiter_bytes():
+                            handle.write(chunk)
+                return
+            except httpx.HTTPStatusError as exc:
+                last = exc
+                if exc.response.status_code != 404:
+                    break
+            except httpx.TransportError as exc:
+                last = exc
+    logger.warning("highlight reel download failed", exc_info=last)
+    raise HighlightClipError("messages.clip_failed") from last
+
+
 async def _send_chapters(
     ctx: BotRuntimeContext,
     event: CallbackEvent,
@@ -259,9 +293,28 @@ async def _make_clip(
         text("messages.clip_preparing", locale=ui_locale),
         reply_to=event.message_id,
     )
+    # The reel can be large: it goes to disk and from disk, never into memory.
+    with tempfile.TemporaryDirectory(prefix="highlight-reel-") as directory:
+        return await _fetch_and_send(
+            event, ctx, ui_locale, usso_uid, task_uid, times, sentences,
+            Path(directory) / "reel.mp4",
+        )  # fmt: skip
+
+
+async def _fetch_and_send(
+    event: CallbackEvent,
+    ctx: BotRuntimeContext,
+    ui_locale: str,
+    usso_uid: str,
+    task_uid: str,
+    times: list[dict[str, float | None]],
+    sentences: list[str],
+    video: Path,
+) -> bool:
+    """Get the cut, store it at ``video``, send it with its list of moments."""
     try:
         export = await request_clip(task_uid, times, usso_uid)
-        video = await fetch_audio(str(export["url"]))
+        await download_to_file(str(export["url"]), video)
     except Exception as exc:  # noqa: BLE001 - every failure gets a reply
         key = getattr(exc, "key", "messages.clip_failed")
         if not isinstance(exc, HighlightClipError):
@@ -291,7 +344,7 @@ async def _make_clip(
         else:
             sent = await ctx.renderer.send_document(
                 event.chat_id,
-                video,
+                video.read_bytes(),
                 str(export.get("filename") or "highlights.mp4"),
                 caption=caption,
                 reply_to=event.message_id,

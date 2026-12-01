@@ -8,6 +8,7 @@ import inspect
 import logging
 from collections.abc import Callable
 from io import BytesIO
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pyrogram.enums import ChatAction, ParseMode
@@ -443,15 +444,19 @@ class KurigramEventRenderer:
     async def send_video(
         self,
         chat_id: int | str,
-        file_data: bytes,
+        file_data: bytes | Path,
         file_name: str,
         caption: str | None = None,
         reply_to: int | str | None = None,
         duration: float | None = None,
     ) -> object | None:
         """Send a video the user can play in the chat (not as a file)."""
-        video = BytesIO(file_data)
-        video.name = file_name
+        video: BytesIO | str
+        if isinstance(file_data, Path):
+            video = str(file_data)  # read from disk while uploading
+        else:
+            video = BytesIO(file_data)
+            video.name = file_name
         return await self.client.send_video(
             _peer_id(chat_id),
             video=video,
