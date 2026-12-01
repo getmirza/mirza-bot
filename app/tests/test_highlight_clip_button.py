@@ -43,6 +43,10 @@ def _event(data: str = "clip:highlights") -> CallbackEvent:
     )
 
 
+async def _write(url: str, path) -> None:
+    path.write_bytes(b"mp4")
+
+
 def _artifact(content: str = MOMENTS, uid: str | None = "tr-1") -> SimpleNamespace:
     meta = {"timed_source_uid": uid} if uid else {}
     return SimpleNamespace(content=content, meta_data=meta)
@@ -144,7 +148,70 @@ def _claims():
         yield claim
 
 
+class TestReelChapters:
+    def test_sentences_follow_the_same_order_as_the_times(self) -> None:
+        from apps.bots.common.highlight_clip import moment_sentences
+
+        assert moment_sentences(MOMENTS) == ["شروع بحث", "تصمیم قیمت", "جمع‌بندی"]
+
+    def test_the_list_uses_the_reel_times_and_skips_dropped_moments(self) -> None:
+        from apps.bots.common.highlight_clip import reel_chapters
+
+        out = reel_chapters(["الف <b>", "ب", "ج"], [0.4, None, 3725.0])
+        assert out == "0:00 — الف &lt;b&gt;\n1:02:05 — ج"
+
+    def test_no_offsets_no_list(self) -> None:
+        from apps.bots.common.highlight_clip import reel_chapters
+
+        assert reel_chapters(["الف"], None) == ""
+
+
 class TestCallback:
+    async def test_the_list_of_moments_replies_to_the_sent_video(self) -> None:
+        renderer = AsyncMock()
+        renderer.send_video.return_value = SimpleNamespace(id=77)
+        verified, artifact = _patches(_artifact())
+        with (
+            verified,
+            artifact,
+            patch.object(Settings, "highlight_clip_users", "u1"),
+            patch.object(
+                highlight_clip,
+                "request_clip",
+                AsyncMock(
+                    return_value={
+                        "url": "u", "filename": "h.mp4",
+                        "offsets": [0.4, 20.0, None],
+                    }
+                ),
+            ),
+            patch.object(highlight_clip, "download_to_file", AsyncMock(side_effect=_write)),
+        ):
+            await handle_clip_callback("clip:highlights", _event(), _ctx(renderer), "fa")
+        last = renderer.send_text.await_args
+        assert last.kwargs["reply_to"] == 77
+        assert last.args[1] == "0:00 — شروع بحث\n0:20 — تصمیم قیمت"
+
+    async def test_a_failed_list_does_not_hide_that_the_video_was_sent(self) -> None:
+        renderer = AsyncMock()
+        renderer.send_video.return_value = SimpleNamespace(id=77)
+        renderer.send_text.side_effect = [None, RuntimeError("x")]
+        verified, artifact = _patches(_artifact())
+        with (
+            verified,
+            artifact,
+            patch.object(Settings, "highlight_clip_users", "u1"),
+            patch.object(
+                highlight_clip,
+                "request_clip",
+                AsyncMock(return_value={"url": "u", "offsets": [0.4, 1.0, 2.0]}),
+            ),
+            patch.object(highlight_clip, "download_to_file", AsyncMock(side_effect=_write)),
+        ):
+            await handle_clip_callback("clip:highlights", _event(), _ctx(renderer), "fa")
+        sent_texts = [c.args[1] for c in renderer.send_text.await_args_list]
+        assert not any("clip_send_failed" in t or "نتونستم" in t for t in sent_texts[1:])
+
     async def test_other_callbacks_are_ignored(self) -> None:
         assert not await handle_clip_callback(
             "audio:get", _event("audio:get"), _ctx(AsyncMock()), "fa"
@@ -164,20 +231,21 @@ class TestCallback:
                     return_value={
                         "url": "http://m/f",
                         "filename": "h.mp4",
-                        "usage_amount": 1.2,
+                        "usage_amount": 1.0,
                     }
                 ),
             ) as request,
-            patch.object(highlight_clip, "fetch_audio", AsyncMock(return_value=b"mp4")),
+            patch.object(highlight_clip, "download_to_file", AsyncMock(side_effect=_write)),
         ):
             assert await handle_clip_callback(
                 "clip:highlights", _event(), _ctx(renderer), "fa"
             )
         request.assert_awaited_once_with("tr-1", moment_times(MOMENTS), "u1")
         args = renderer.send_video.await_args
-        assert args.args[:3] == (1, b"mp4", "h.mp4")
+        assert args.args[0] == 1 and args.args[2] == "h.mp4"
+        assert str(args.args[1]).endswith("reel.mp4")  # a file on disk, not bytes
         assert args.kwargs["reply_to"] == 2
-        assert "1.2" in args.kwargs["caption"]  # the price is told after the work
+        assert "1" in args.kwargs["caption"]  # the price is told after the work
 
     async def test_a_send_failure_after_the_cut_is_told_not_swallowed(self) -> None:
         renderer = AsyncMock()
@@ -192,7 +260,7 @@ class TestCallback:
                 "request_clip",
                 AsyncMock(return_value={"url": "http://m/f", "filename": "h.mp4"}),
             ),
-            patch.object(highlight_clip, "fetch_audio", AsyncMock(return_value=b"mp4")),
+            patch.object(highlight_clip, "download_to_file", AsyncMock(side_effect=_write)),
         ):
             await handle_clip_callback("clip:highlights", _event(), _ctx(renderer), "fa")
         sent = [c.args[1] for c in renderer.send_text.await_args_list]
@@ -342,3 +410,27 @@ class TestDeliveredKeyboard:
     def test_others_do_not(self) -> None:
         assert "clip:highlights" not in self._buttons(user="u2")
         assert "clip:highlights" not in self._buttons(user="u1", kind="voice")
+
+
+class TestDownload:
+    async def test_the_reel_is_streamed_to_disk_and_a_404_is_retried(self, tmp_path) -> None:
+        import httpx
+
+        calls = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(1)
+            return httpx.Response(404) if len(calls) == 1 else httpx.Response(200, content=b"x" * 5000)
+
+        real = httpx.AsyncClient
+        target = tmp_path / "r.mp4"
+        with (
+            patch.object(highlight_clip, "FETCH_RETRY_SECONDS", 0),
+            patch.object(
+                highlight_clip.httpx,
+                "AsyncClient",
+                lambda **kw: real(transport=httpx.MockTransport(handler), **kw),
+            ),
+        ):
+            await highlight_clip.download_to_file("http://m/f", target)
+        assert target.stat().st_size == 5000 and len(calls) == 2

@@ -10,13 +10,16 @@ transcript; nothing here asks a model.
 
 from __future__ import annotations
 
+import asyncio
+import html
 import logging
 import re
+import tempfile
+from pathlib import Path
 from typing import Any
 
 import httpx
 
-from apps.bots.common.audio_export import fetch_audio
 from apps.bots.common.context import get_artifact_by_platform_message
 from apps.bots.common.events import CallbackEvent
 from apps.bots.common.handler_context import (
@@ -30,15 +33,18 @@ from utils.i18n import text
 logger = logging.getLogger(__name__)
 
 CALLBACK_DATA = "clip:highlights"
-# The toolkit cuts one video at a time (up to 15 min of ffmpeg), so a request
+# The toolkit cuts one video at a time (up to 40 min of ffmpeg), so a request
 # may also wait its turn: allow both.
-EXPORT_TIMEOUT_SECONDS = 1800.0
+FETCH_ATTEMPTS = 5
+FETCH_RETRY_SECONDS = 2.0
+EXPORT_TIMEOUT_SECONDS = 2700.0
 MAX_MOMENTS = 60
 MAX_SOURCE_SECONDS = 3 * 3600  # the toolkit's cap
 _CLOCK = r"\d{1,2}(?::\d{2}){1,2}"
-# "(0:10)" or "(0:10 – 0:28)" at the end of a line.
-_SPAN = re.compile(
-    rf"\(({_CLOCK})(?:\s*[–-]\s*({_CLOCK}))?\)\s*$", re.MULTILINE
+# "- sentence (0:10)" or "- sentence (0:10 – 0:28)": one moment per line.
+_MOMENT = re.compile(
+    rf"^[-•*]?\s*(.*?)\s*\(({_CLOCK})(?:\s*[–-]\s*({_CLOCK}))?\)\s*$",
+    re.MULTILINE,
 )
 
 
@@ -74,9 +80,37 @@ def moment_times(result: str) -> list[dict[str, float | None]]:
     """
     return [
         {"start": _seconds(start), "end": _seconds(end) if end else None}
-        for start, end in _SPAN.findall(result or "")
+        for _, start, end in _MOMENT.findall(result or "")
     ]
 
+
+def moment_sentences(result: str) -> list[str]:
+    """Return the sentence of each moment, in the order ``moment_times`` has them."""
+    return [sentence for sentence, _, _ in _MOMENT.findall(result or "")]
+
+
+def _clock(seconds: float) -> str:
+    total = int(seconds)
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+
+def reel_chapters(sentences: list[str], offsets: object) -> str:
+    """
+    One line per moment that is in the reel: its time IN THE REEL and its sentence.
+
+    The times are the reel's own (made by code from the cut), so a tap on one
+    jumps inside the video that the list replies to.
+    """
+    if not isinstance(offsets, list):
+        return ""
+    lines = [
+        f"{_clock(float(at))} — {html.escape(sentence)}"
+        for sentence, at in zip(sentences, offsets, strict=False)
+        if isinstance(at, int | float)
+    ]
+    return "\n".join(lines)
 
 def wants_clip_button(
     *, action_name: str | None, source_kind: str | None, result: str, user_id: str | None
@@ -149,7 +183,8 @@ async def handle_clip_callback(
     )
     meta = (artifact.meta_data if artifact else None) or {}
     task_uid = str(meta.get("timed_source_uid") or "")
-    times = moment_times(artifact.content if artifact else "")
+    content = artifact.content if artifact else ""
+    times = moment_times(content)
     if not highlight_clip_allowed(usso_uid):
         await ctx.renderer.send_text(
             event.chat_id,
@@ -187,10 +222,61 @@ async def handle_clip_callback(
         return True
     try:
         return await _make_clip(
-            event, ctx, ui_locale, usso_uid, task_uid, times, source_seconds
+            event, ctx, ui_locale, usso_uid, task_uid, times, source_seconds,
+            moment_sentences(content),
         )
     finally:
         await action_requests.release(action_key)
+
+
+async def download_to_file(url: str, path: Path) -> None:
+    """
+    Stream a file from Media to ``path``.
+
+    Media answered 404 for the first seconds after an upload, so a 404 or a
+    dropped connection is retried a few times (as ``fetch_audio`` does).
+    """
+    last: httpx.HTTPError | None = None
+    timeout = httpx.Timeout(connect=10, read=300, write=30, pool=10)
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+        for attempt in range(FETCH_ATTEMPTS):
+            if attempt:
+                await asyncio.sleep(FETCH_RETRY_SECONDS)
+            try:
+                async with client.stream(
+                    "GET", url, headers={"Range": "bytes=0-"}
+                ) as response:
+                    response.raise_for_status()
+                    with path.open("wb") as handle:
+                        async for chunk in response.aiter_bytes():
+                            handle.write(chunk)
+                return
+            except httpx.HTTPStatusError as exc:
+                last = exc
+                if exc.response.status_code != 404:
+                    break
+            except httpx.TransportError as exc:
+                last = exc
+    logger.warning("highlight reel download failed", exc_info=last)
+    raise HighlightClipError("messages.clip_failed") from last
+
+
+async def _send_chapters(
+    ctx: BotRuntimeContext,
+    event: CallbackEvent,
+    sent: object | None,
+    sentences: list[str],
+    offsets: object,
+) -> None:
+    """Reply to the sent video with its list of moments; the video is already out."""
+    chapters = reel_chapters(sentences, offsets)
+    sent_id = getattr(sent, "id", None) or getattr(sent, "message_id", None)
+    if not chapters or not sent_id:
+        return
+    try:
+        await ctx.renderer.send_text(event.chat_id, chapters, reply_to=sent_id)
+    except Exception:  # noqa: BLE001 - the video itself was delivered
+        logger.warning("highlight clip chapters not sent", exc_info=True)
 
 
 async def _make_clip(
@@ -201,6 +287,7 @@ async def _make_clip(
     task_uid: str,
     times: list[dict[str, float | None]],
     source_seconds: object,
+    sentences: list[str],
 ) -> bool:
     """Ask for the cut, wait for it and send it; every failure gets a reply."""
     await ctx.renderer.send_text(
@@ -208,9 +295,28 @@ async def _make_clip(
         text("messages.clip_preparing", locale=ui_locale),
         reply_to=event.message_id,
     )
+    # The reel can be large: it goes to disk and from disk, never into memory.
+    with tempfile.TemporaryDirectory(prefix="highlight-reel-") as directory:
+        return await _fetch_and_send(
+            event, ctx, ui_locale, usso_uid, task_uid, times, sentences,
+            Path(directory) / "reel.mp4",
+        )  # fmt: skip
+
+
+async def _fetch_and_send(
+    event: CallbackEvent,
+    ctx: BotRuntimeContext,
+    ui_locale: str,
+    usso_uid: str,
+    task_uid: str,
+    times: list[dict[str, float | None]],
+    sentences: list[str],
+    video: Path,
+) -> bool:
+    """Get the cut, store it at ``video``, send it with its list of moments."""
     try:
         export = await request_clip(task_uid, times, usso_uid)
-        video = await fetch_audio(str(export["url"]))
+        await download_to_file(str(export["url"]), video)
     except Exception as exc:  # noqa: BLE001 - every failure gets a reply
         key = getattr(exc, "key", "messages.clip_failed")
         if not isinstance(exc, HighlightClipError):
@@ -227,8 +333,9 @@ async def _make_clip(
         )
     try:
         send_video = getattr(ctx.renderer, "send_video", None)
+        sent: object | None
         if send_video is not None:
-            await send_video(
+            sent = await send_video(
                 event.chat_id,
                 video,
                 str(export.get("filename") or "highlights.mp4"),
@@ -237,13 +344,16 @@ async def _make_clip(
                 duration=export.get("duration_s"),
             )
         else:
-            await ctx.renderer.send_document(
+            sent = await ctx.renderer.send_document(
                 event.chat_id,
-                video,
+                video.read_bytes(),
                 str(export.get("filename") or "highlights.mp4"),
                 caption=caption,
                 reply_to=event.message_id,
             )
+        # A time is a link only in a reply to the video itself, so the list of
+        # moments (too long for a caption) goes out as that reply.
+        await _send_chapters(ctx, event, sent, sentences, export.get("offsets"))
     except Exception:  # noqa: BLE001 - the video was made (and may be charged): say so
         logger.warning("highlight clip could not be sent", exc_info=True)
         await ctx.renderer.send_text(
