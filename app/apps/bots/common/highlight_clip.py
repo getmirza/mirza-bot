@@ -243,7 +243,9 @@ async def download_to_file(url: str, path: Path) -> None:
             if attempt:
                 await asyncio.sleep(FETCH_RETRY_SECONDS)
             try:
-                async with client.stream("GET", url) as response:
+                async with client.stream(
+                    "GET", url, headers={"Range": "bytes=0-"}
+                ) as response:
                     response.raise_for_status()
                     with path.open("wb") as handle:
                         async for chunk in response.aiter_bytes():
