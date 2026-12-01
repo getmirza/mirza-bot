@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from apps.bots.common import delivery
+from apps.bots.common import keyboards as kb
 from apps.bots.common.delivery import is_mostly_rtl, rich_eligible
 from apps.bots.common.keyboards import InlineButton, InlineKeyboard
 from apps.bots.common.message_log import LoggingRenderer
@@ -245,3 +246,42 @@ def test_key_moments_button_follows_the_chapters_button() -> None:
         buttons = _buttons(platform, kind, derived=derived)
         assert ("action:highlights" in buttons) == ("action:outline" in buttons)
     assert "action:highlights" in _buttons("telegram", "voice", derived=False)
+
+
+def _layout(**kwargs) -> list[list[str]]:
+    keyboard = kb.md_result_keyboard("promptic", **kwargs)
+    return [[b.callback_data or "url" for b in row] for row in keyboard.rows]
+
+
+def test_video_keyboard_groups_buttons_by_meaning() -> None:
+    assert _layout(
+        has_original=False,
+        minutes_button=True,
+        cleanup_button=False,
+        outline_button=True,
+        highlights_button=True,
+        audio_button=True,
+        subtitle_button=True,
+    ) == [
+        ["action:summarize"],
+        ["action:outline", "action:highlights"],
+        ["action:structure", "action:minutes"],
+        ["action:translate"],
+        ["audio:get", "subtitle:menu"],
+        ["convert:menu:promptic", "note:save"],
+    ]
+
+
+def test_voice_keyboard_has_no_lone_button_in_its_text_rows() -> None:
+    rows = _layout(
+        has_original=False,
+        minutes_button=True,
+        cleanup_button=True,
+        outline_button=True,
+        highlights_button=True,
+    )
+    assert rows[1] == ["action:outline", "action:highlights"]
+    assert rows[2:4] == [
+        ["action:structure", "action:minutes"],
+        ["action:cleanup", "action:translate"],
+    ]

@@ -172,35 +172,45 @@ def md_result_keyboard(
         )
     if first_row:
         rows.append(first_row)
-    actions = [InlineButton(button("format_notes"), callback_data="action:structure")]
-    if cleanup_button:
-        actions.append(
-            InlineButton(button("cleanup"), callback_data="action:cleanup")
+    # Chapters and key moments are the two ways into a recording's times: one row.
+    timed_row = []
+    if outline_button:
+        timed_row.append(
+            InlineButton(button("outline"), callback_data="action:outline")
         )
-    actions.append(
-        InlineButton(button("translate"), callback_data="action:translate")
-    )
+    if highlights_button:
+        timed_row.append(
+            InlineButton(button("highlights"), callback_data="action:highlights")
+        )
+    if timed_row:
+        rows.append(timed_row)
+    # Rewrites of the text, two to a row; translate is last so that a lone
+    # button, when the count is odd, is the one that stands on its own best.
+    actions = [InlineButton(button("format_notes"), callback_data="action:structure")]
     if minutes_button:
         actions.append(
             InlineButton(button("minutes"), callback_data="action:minutes")
         )
+    if cleanup_button:
+        actions.append(
+            InlineButton(button("cleanup"), callback_data="action:cleanup")
+        )
     if quiz_button:
         actions.append(InlineButton(button("quiz"), callback_data="action:quiz"))
-    if outline_button:
-        actions.append(
-            InlineButton(button("outline"), callback_data="action:outline")
-        )
-    if highlights_button:
-        actions.append(
-            InlineButton(button("highlights"), callback_data="action:highlights")
-        )
+    actions.append(
+        InlineButton(button("translate"), callback_data="action:translate")
+    )
     rows.extend(actions[i : i + 2] for i in range(0, len(actions), 2))
+    # Things taken out of a video, together: its sound and its subtitles.
+    media_row = []
     if audio_button:
-        rows.append([InlineButton(button("get_audio"), callback_data="audio:get")])
+        media_row.append(InlineButton(button("get_audio"), callback_data="audio:get"))
     if subtitle_button:
-        rows.append([
+        media_row.append(
             InlineButton(button("get_subtitles"), callback_data="subtitle:menu")
-        ])
+        )
+    if media_row:
+        rows.append(media_row)
     public_docx_url = public_media_link(docx_url)
     if public_docx_url:
         rows.append([InlineButton("📄 Word (DOCX)", url=public_docx_url)])
