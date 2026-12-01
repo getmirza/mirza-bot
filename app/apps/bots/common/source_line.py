@@ -40,7 +40,11 @@ _KIND_LABELS = {
     },
 }
 # A time is a chapter's or moment's own only at the end of its line.
-_TIME = re.compile(r"\((\d{1,2}(?::\d{2}){1,2})\)[ \t]*$", re.MULTILINE)
+# "(1:05)" or "(1:05 – 1:40)" (a key moment's span) at the end of a line.
+_TIME = re.compile(
+    r"\((\d{1,2}(?::\d{2}){1,2})(\s*[–-]\s*\d{1,2}(?::\d{2}){1,2})?\)[ \t]*$",
+    re.MULTILINE,
+)
 # Only these sources have a public address worth showing on a forwarded
 # summary; a file or Drive link may be private or carry a token.
 _LINK_KINDS = {"youtube", "x_video", "instagram_video"}
@@ -138,5 +142,8 @@ def link_chapter_times(text: str, origin_url: str | None) -> str:
         return text
     base = origin_url_for(origin_url)
     return _TIME.sub(
-        lambda m: f"[({m.group(1)})]({base}?t={_seconds(m.group(1))})", text
+        lambda m: (
+            f"[({m.group(1)}{m.group(2) or ''})]({base}?t={_seconds(m.group(1))})"
+        ),
+        text,
     )
