@@ -18,7 +18,12 @@ from apps.bots.common.keyboard_guard import (
 )
 from apps.bots.common.meaningful_name import is_meaningful_name
 from apps.bots.common.renderer_registry import BotRenderer
-from apps.bots.common.text_limits import SAFE_SPLIT_LIMIT, split_for_limit, utf16_len
+from apps.bots.common.text_limits import (
+    SAFE_SPLIT_LIMIT,
+    html_visible_text,
+    split_for_limit,
+    utf16_len,
+)
 from server.config import Settings
 from utils.clients.media import MediaClient
 from utils.i18n import text
@@ -490,6 +495,91 @@ async def _deliver_rich_if_eligible(
     )
 
 
+# Telegram's caption limit, counted on the text after tags become entities.
+CAPTION_LIMIT = 1024
+# Results whose times jump inside the media they come with.
+TIMED_ACTIONS = frozenset({"outline", "highlights"})
+
+
+async def _deliver_timed_caption(
+    renderer: BotRenderer,
+    *,
+    chat_id: int | str,
+    media_message_id: int | str,
+    result: str,
+    content_type: str,
+    user_id: str | None,
+    workspace_id: str | None,
+    file_name_hint: str | None,
+    processing_message_id: int | str | None,
+    artifact_id: str | None,
+) -> DeliveryOutcome | None:
+    """
+    Send the user's own voice or video again with ``result`` as its caption.
+
+    The times in a caption of a media jump inside that media, and a video shows
+    them as sections of its seek bar (owner, 2026-12-01). Telegram copies the
+    file without uploading it again. None means "use the normal path": a result
+    that does not fit a caption, a renderer without copy, or a media Telegram
+    will not caption (a round video).
+    """
+    copy = getattr(renderer, "copy_message", None)
+    if copy is None:
+        return None
+    caption = markdown_to_telegram_html(result)
+    if utf16_len(html_visible_text(caption)) > CAPTION_LIMIT:
+        return None
+    keyboard = _result_keyboard(_actions_keyboard(content_type), False, "fa")
+    try:
+        sent = await copy(
+            chat_id,
+            media_message_id,
+            chat_id,
+            caption=caption,
+            inline_keyboard=keyboard,
+            html=True,
+        )
+    except Exception:
+        logger.warning(
+            "Timed caption not sent for chat %s; replying with text",
+            chat_id,
+            exc_info=True,
+        )
+        return None
+    sent_id = getattr(sent, "id", None) or getattr(sent, "message_id", None)
+    if sent_id is None:
+        return None
+    from apps.ai.delivery_ledger import note_part
+
+    await note_part(0, 1, sent_id)
+    media_url: str | None = None
+    media_file_id: str | None = None
+    if user_id:
+        try:
+            media_url, media_file_id = await MediaClient.upload_with_id(
+                result.encode("utf-8"),
+                _markdown_file_name(
+                    _result_name(content_type, user_id, file_name_hint, content=result)
+                ),
+                user_id=user_id,
+                workspace_id=workspace_id,
+            )
+        except Exception:
+            logger.exception("Failed to upload MD copy of a timed caption")
+    await _try_delete(renderer, chat_id, processing_message_id)
+    return DeliveryOutcome(
+        message_id=sent_id,
+        media_url=media_url,
+        media_file_id=media_file_id,
+        current_format="md",
+        toolkit_artifact_id=artifact_id,
+        base_name=_result_name(
+            content_type, user_id or "", file_name_hint, content=result
+        ),
+        message_ids=[sent_id],
+    )
+
+
 def chat_chunks(value: str, limit: int = 3500) -> list[str]:
     """Split by UTF-16 units, without breaking Unicode code points."""
     chunks: list[str] = []
@@ -657,9 +747,13 @@ async def deliver_result(
     duration_seconds: float = 0.0,
     provider_meta: dict[str, Any] | None = None,
     task_uid: str | None = None,
+    caption_media_message_id: int | str | None = None,
 ) -> DeliveryOutcome:
     """
     Send AI result — always as reply to the original user message.
+
+    - ``caption_media_message_id`` (chapters, key moments): the user's own voice
+      or video, sent again with the result as its caption when it fits.
 
     - Telegram: one rich message within the configured UTF-8 byte limit.
     - Rich unavailable/rejected: one HTML message if it fits, otherwise a file.
@@ -682,6 +776,21 @@ async def deliver_result(
         task_uid=task_uid,
         platform=getattr(renderer, "platform", None),
     )
+    if caption_media_message_id and action_name in TIMED_ACTIONS and include_actions:
+        captioned = await _deliver_timed_caption(
+            renderer,
+            chat_id=chat_id,
+            media_message_id=caption_media_message_id,
+            result=result,
+            content_type=content_type,
+            user_id=user_id,
+            workspace_id=workspace_id,
+            file_name_hint=file_name_hint,
+            processing_message_id=processing_message_id,
+            artifact_id=artifact_id,
+        )
+        if captioned is not None:
+            return captioned
     generated_name: str | None = None
     # Owner's rule (2026-10-31): every file has a real title. A file that
     # gets a name (a result with actions, or one too long for a message)

@@ -849,6 +849,11 @@ async def _deliver_completed_content(
         docx_url=str(ocr_docx_url) if ocr_docx_url else None,
         artifact_id=str(artifact_id) if artifact_id else None,
         free_fallback=payload.ran_on_free_fallback,
+        **(
+            {"caption_media_message_id": meta["timed_media_message_id"]}
+            if meta.get("timed_media_message_id")
+            else {}
+        ),
         audio_button=wants_audio_button(content_type, meta.get("source_type")),
         subtitle_button=wants_subtitle_button(content_type, meta.get("source_type")),
     )
