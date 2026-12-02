@@ -446,20 +446,20 @@ def test_speech_sources() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("content_type", "source_kind", "cleanup", "minutes"),
+    ("content_type", "source_kind", "minutes"),
     [
-        ("voice", None, True, True),
-        ("audio", None, False, True),
-        ("video", None, False, True),
-        ("youtube", None, False, True),
-        ("document", None, False, False),
-        ("promptic", "voice", True, True),
-        ("promptic", "youtube", False, True),
-        ("promptic", "document", False, False),
+        ("voice", None, True),
+        ("audio", None, True),
+        ("video", None, True),
+        ("youtube", None, True),
+        ("document", None, False),
+        ("promptic", "voice", True),
+        ("promptic", "youtube", True),
+        ("promptic", "document", False),
     ],
 )
-async def test_cleanup_only_under_voice_minutes_only_under_speech(
-    content_type: str, source_kind: str | None, cleanup: bool, minutes: bool
+async def test_no_cleanup_anywhere_minutes_only_under_speech(
+    content_type: str, source_kind: str | None, minutes: bool
 ) -> None:
     renderer = _ChatRenderer()
     with patch(
@@ -479,7 +479,7 @@ async def test_cleanup_only_under_voice_minutes_only_under_speech(
             include_actions=True,
         )
     buttons = _action_rows(renderer.sent[-1][1]["keyboard"])
-    assert ("action:cleanup" in buttons) is cleanup
+    assert "action:cleanup" not in buttons
     assert ("action:minutes" in buttons) is minutes
     # a note (جزوه) or any derived result can show its original text
     assert ("action:raw_transcript" in buttons) is (source_kind is not None)
@@ -745,7 +745,6 @@ def test_keyboard_guard_strips_impossible_buttons_and_counts_violations() -> Non
         subtitle_button=True,
         has_original=True,
         minutes_button=True,
-        cleanup_button=True,
         quiz_button=True,
     )
     before = KEYBOARD_VIOLATIONS.render()
@@ -762,7 +761,6 @@ def test_keyboard_guard_strips_impossible_buttons_and_counts_violations() -> Non
         task_uid="t-guard",
     )
     assert set(violations) >= {
-        "cleanup_on_non_voice",
         "minutes_on_non_speech",
         "audio_on_non_video",
         "subtitle_on_non_video",
@@ -771,7 +769,6 @@ def test_keyboard_guard_strips_impossible_buttons_and_counts_violations() -> Non
         "summarize_on_short",
     }
     cleaned_buttons = _action_rows(cleaned)
-    assert "action:cleanup" not in cleaned_buttons
     assert "audio:get" not in cleaned_buttons
     assert "subtitle:menu" not in cleaned_buttons
     assert "action:quiz" not in cleaned_buttons
@@ -820,3 +817,19 @@ def test_ask_ai_button_is_gone_everywhere(content_type: str) -> None:
 
     keyboard = md_result_keyboard(content_type, result="word " * 200)
     assert "chat:voice" not in [b.callback_data for row in keyboard.rows for b in row]
+
+
+@pytest.mark.parametrize("content_type", ["voice", "audio", "video", "youtube", "document", "promptic", "url"])
+def test_cleanup_button_is_gone_everywhere(content_type: str) -> None:
+    """Owner, 1 Dec 2026: the «پاک‌سازی ویس» (cleanup) button is removed for good."""
+    from apps.bots.common.keyboards import md_result_keyboard
+
+    keyboard = md_result_keyboard(content_type, result="word " * 200)
+    assert "action:cleanup" not in [b.callback_data for row in keyboard.rows for b in row]
+
+
+def test_old_cleanup_button_toast_says_the_option_is_gone() -> None:
+    from apps.bots.common.actions import processing_text_for_callback
+
+    assert processing_text_for_callback("action:cleanup", "fa") == "این گزینه دیگر نیست."
+

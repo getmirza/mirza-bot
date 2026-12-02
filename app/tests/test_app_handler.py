@@ -531,3 +531,38 @@ async def test_bot_sender_cannot_use_inline_query_handler() -> None:
     assert renderer.inline_answers[-1][1] == text(
         "messages.bot_user_blocked", locale="fa"
     )
+
+
+@pytest.mark.asyncio
+async def test_old_cleanup_button_answers_once_and_asks_for_nothing() -> None:
+    """
+    The cleanup button was removed (owner, 1 Dec 2026), but old results still
+    carry it. Any tapper, even one not signed in, gets one short answer: no
+    sign-in prompt, no model run, no crash.
+    """
+    renderer = FakeRenderer()
+    event = CallbackEvent(
+        callback_id="cb-1",
+        chat_id=7,
+        message_id=3,
+        data="action:cleanup",
+        sender=Sender(id="user-1"),
+    )
+    with (
+        patch(
+            "apps.bots.common.callbacks.dispatcher.settings.get_user_locale",
+            AsyncMock(return_value="fa"),
+        ),
+        patch(
+            "apps.bots.common.callbacks.dispatcher.require_verified_callback",
+            AsyncMock(return_value=None),
+        ) as verify,
+        patch("apps.bots.common.actions.run_promptic_action", AsyncMock()) as run,
+    ):
+        await handle_callback_event(event, _context(renderer))
+
+    verify.assert_not_awaited()
+    run.assert_not_awaited()
+    assert renderer.callbacks == [("cb-1", "این گزینه دیگر نیست.")]
+    assert renderer.sent == [(7, "این گزینه دیگر نیست.", 3)]
+    assert renderer.contact_requests == []

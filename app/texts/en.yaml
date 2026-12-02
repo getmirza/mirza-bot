@@ -24,7 +24,6 @@ buttons:
   translate: "Translate"
   summarize: "Summarize"
   format_notes: "Format as Notes"
-  cleanup: "Clean Voice"
   minutes: "Meeting Minutes"
   quiz: "Quiz"
   outline: "Extract Headings"
@@ -77,7 +76,7 @@ messages:
   start: |
     Hi. Send text, a file, voice, video, image, PDF, a YouTube link, or a Google Drive link.
 
-    I can chat, read files, transcribe audio, and summarize, translate, or clean up results.
+    I can chat, read files, transcribe audio, and summarize or translate results.
 
     Approximate cost (unit: coins):
     • Chat and actions like summarize or translate: depends on text size and model; usually under one coin up to a few coins
@@ -109,7 +108,7 @@ messages:
 
     Approximate cost (unit: coins):
     • Short chat: usually under one coin
-    • Summarize, translate, notes, minutes, quiz, and voice cleanup: based on text size; usually about one to a few coins
+    • Summarize, translate, notes, minutes, and quiz: based on text size; usually about one to a few coins
     • Speech to text: about 1.2 coins per minute of audio
     • Image or PDF text extraction: about 1.2 coins per page
     • Webpage or YouTube link: about 1.2 coins per request
@@ -186,6 +185,7 @@ messages:
   unknown_command: "Unknown command."
   version: "Running version: <code>{version}</code>"
   no_content: "No content was found to process."
+  option_removed: "This option is no longer available."
   content_added_to_chat: "Content was added to the conversation. Ask your question now."
   ai_error: "The AI service is temporarily unavailable. Please try again."
   ai_busy: "The AI service is busy right now and could not answer this message. Please send it again in a few minutes.\nReference code: {ref}"
@@ -397,7 +397,6 @@ action_progress:
   structure: "Formatting notes"
   format_notes: "Formatting notes"
   translate: "Translating"
-  cleanup: "Cleaning voice transcript"
   minutes: "Writing meeting minutes"
   quiz: "Building a quiz"
   outline: "Extracting headings"

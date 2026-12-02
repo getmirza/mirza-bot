@@ -29,7 +29,6 @@ CLASS_MIN_SECONDS = 900.0
 CLASS_MIN_WORDS = 1200
 
 _VIOLATION_RULES = (
-    "cleanup_on_non_voice",
     "minutes_on_non_speech",
     "audio_on_non_video",
     "subtitle_on_non_video",
@@ -232,8 +231,6 @@ def audit_and_sanitize_keyboard(
     short_text = bool(result) and len(result.split()) <= kb.SHORT_TEXT_WORDS
 
     disallowed: dict[str, str] = {}
-    if non_video_post or origin != "voice":
-        disallowed["action:cleanup"] = "cleanup_on_non_voice"
     if non_video_post or not kb.is_speech_source(origin):
         disallowed["action:minutes"] = "minutes_on_non_speech"
     if non_video_post or not audio_allowed:

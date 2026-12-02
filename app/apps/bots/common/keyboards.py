@@ -145,7 +145,6 @@ def md_result_keyboard(
     result: str = "",
     has_original: bool = True,
     minutes_button: bool = True,
-    cleanup_button: bool = True,
     quiz_button: bool = False,
     outline_button: bool = False,
     highlights_button: bool = False,
@@ -157,8 +156,8 @@ def md_result_keyboard(
     A button shows only when it can do something: "full raw text" needs an
     original the shown text was made from, "summarize" needs a text long
     enough to shorten (``result`` empty means unknown: show it), "minutes"
-    needs a spoken source, "clean the voice" needs a voice message, and
-    "quiz" is only for study notes (جزوه) or class recordings. "Convert" and
+    needs a spoken source, and "quiz" is only for study notes (جزوه) or class
+    recordings. "Convert" and
     "save" are not actions on the text, so they share the last row.
     """
     rows: list[list[InlineButton]] = []
@@ -196,10 +195,6 @@ def md_result_keyboard(
     if minutes_button:
         actions.append(
             InlineButton(button("minutes"), callback_data="action:minutes")
-        )
-    if cleanup_button:
-        actions.append(
-            InlineButton(button("cleanup"), callback_data="action:cleanup")
         )
     if quiz_button:
         actions.append(InlineButton(button("quiz"), callback_data="action:quiz"))

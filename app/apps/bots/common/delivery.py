@@ -123,10 +123,9 @@ def _actions_keyboard(content_type: str, **kwargs) -> kb.InlineKeyboard:
         content_type,
         result=facts.result,
         has_original=facts.derived,
-        # Minutes need a spoken source; "clean the voice" needs a voice message;
-        # quiz is only for notes (جزوه) or class recordings.
+        # Minutes need a spoken source; quiz is only for notes (جزوه) or class
+        # recordings.
         minutes_button=kb.is_speech_source(kind),
-        cleanup_button=kind.lower() == "voice",
         quiz_button=facts.quiz_button,
         outline_button=timed_buttons,
         highlights_button=timed_buttons,

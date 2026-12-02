@@ -23,6 +23,7 @@ from apps.bots.common.handler_context import (
 )
 from apps.bots.common.subtitle_export import handle_subtitle_callback
 from apps.bots.common.typing_keepalive import keep_typing
+from utils.i18n import text
 
 
 async def _lookup_user_id(
@@ -101,6 +102,14 @@ async def _handle_callback_event(
         if await handle_blog_callback(event, ctx) or await handle_replay_callback(
             event, ctx
         ):
+            return
+        if data.startswith("action:") and data.split(":", 1)[1] in actions.RETIRED_ACTIONS:
+            # A removed button under an old result: answer, ask for nothing.
+            await ctx.renderer.send_text(
+                event.chat_id,
+                text("messages.option_removed", locale=locale),
+                reply_to=event.message_id,
+            )
             return
         ok, lookup_user_id = await _lookup_user_id(
             data, event, ctx, locale, platform_user_id
