@@ -67,6 +67,21 @@ class TestSuggestResultTitle:
         with patch("apps.bots.common.titles.CompletionClient.complete", complete):
             assert await suggest_result_title(_STORY) is None
 
+    async def test_no_credits_is_quiet(self) -> None:
+        # MIRZA-BOT-1U: a user on the free model has no credits for the paid
+        # title call. That is expected, not an error: no ERROR log (alert).
+        from apps.ai.clients import InsufficientCreditsError
+
+        complete = AsyncMock(side_effect=InsufficientCreditsError())
+        with (
+            patch("apps.bots.common.titles.CompletionClient.complete", complete),
+            patch("apps.bots.common.titles.logger") as logger,
+        ):
+            assert await suggest_result_title(_STORY) is None
+
+        logger.exception.assert_not_called()
+        logger.error.assert_not_called()
+
 
 class TestStripWrappingSeparators:
     def test_removes_echoed_prompt_fence(self) -> None:

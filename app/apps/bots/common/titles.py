@@ -6,7 +6,7 @@ import asyncio
 import logging
 import re
 
-from apps.ai.clients import CompletionClient
+from apps.ai.clients import CompletionClient, InsufficientCreditsError
 from apps.bots.common.meaningful_name import is_meaningful_name
 from server.config import Settings
 
@@ -80,6 +80,11 @@ async def suggest_result_title(
             workspace_id=workspace_id,
             audit_source="result_title",
         )
+    except InsufficientCreditsError:
+        # Expected for users on the free model (no credits for this paid
+        # call); the file is named from its content. Not an alert (MIRZA-BOT-1U).
+        logger.info("Result title skipped: no credits")
+        return None
     except Exception:
         logger.exception("Result title generation failed")
         return None
