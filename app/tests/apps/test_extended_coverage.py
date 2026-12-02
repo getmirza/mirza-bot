@@ -1339,6 +1339,64 @@ async def test_empty_task_result_is_reported_to_admin() -> None:
 
 
 @pytest.mark.asyncio
+async def test_empty_transcription_is_told_as_no_speech() -> None:
+    # MIRZA-BOT-1V: a silent 10 s screen recording came back from speech to
+    # text as an empty (correct) transcript, and the user was told "our
+    # fault, forward this to support". Empty speech is an answer, not a fault.
+    from apps.ai.routes import TaskWebhookPayload, _deliver_result_inner
+    from apps.bots.common.renderer_registry import register_renderer
+    from utils.i18n import text as i18n_text
+
+    renderer = AsyncMock()
+    register_renderer("no-speech-bot", renderer)
+    meta = {
+        "chat_id": 11,
+        "bot_name": "no-speech-bot",
+        "message_id": 12,
+        "locale": "fa",
+        "user_id": "u-silent",
+        "platform": "telegram",
+    }
+    payload = TaskWebhookPayload(
+        uid="silent-1", task_status="completed", meta_data=meta
+    )
+    with (
+        patch("apps.ai.routes._handle_delivery_status", AsyncMock(return_value=False)),
+        patch("apps.ai.routes._fetch_task_result", AsyncMock(return_value="")),
+        patch("apps.ai.pending_tasks.get", AsyncMock(return_value={"meta_data": meta})),
+        patch("apps.ai.pending_tasks.remove", AsyncMock()) as remove,
+        patch("apps.ai.routes.Settings.admin_chat_id", 99),
+        patch("apps.ai.recovery.auto_retry", AsyncMock(return_value=False)),
+    ):
+        await _deliver_result_inner(payload, "voice")
+
+    shown = renderer.edit_message.await_args.args[2]
+    assert shown == i18n_text("messages.transcribe_no_speech", locale="fa")
+    renderer.send_inline_text.assert_not_awaited()  # no admin alert
+    remove.assert_awaited_with("silent-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("ct", "report"),
+    [("voice", "no_speech"), ("document", "completed_without_result")],
+)
+async def test_poller_empty_result_matches_webhook(ct: str, report: str) -> None:
+    # When the webhook is missed, the poller must give the same answer for a
+    # silent file as the webhook does (MIRZA-BOT-1V).
+    from apps.ai import task_poller
+
+    with (
+        patch("apps.ai.routes._deliver_result", AsyncMock()) as deliver,
+        patch("apps.ai.pending_tasks.remove", AsyncMock()),
+    ):
+        await task_poller._handle_poll_completed(
+            {"task_uid": "t", "meta_data": {}}, {"result": ""}, "STT", ct
+        )
+    assert deliver.call_args.args[0].task_report == report
+
+
+@pytest.mark.asyncio
 async def test_deliver_md_result_short_text() -> None:
     from apps.bots.common.delivery import deliver_md_result
 
