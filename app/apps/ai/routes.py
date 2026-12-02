@@ -161,9 +161,15 @@ async def _empty_result_error(
 
 
 async def _report_empty_result(
-    payload: TaskWebhookPayload, meta: dict, content_type: str
+    payload: TaskWebhookPayload,
+    meta: dict,
+    content_type: str,
+    *,
+    fetch_failed: bool = False,
 ) -> None:
-    if content_type == "voice":
+    # A failed fetch (None) says nothing about the speech: only an answer that
+    # came back empty ("") means there was none.
+    if content_type == "voice" and not fetch_failed:
         # An empty transcript is speech to text's answer for a file with no
         # speech (MIRZA-BOT-1V: a silent screen recording), not our failure:
         # tell the user so, without an apology, support code or admin alert.
@@ -1132,10 +1138,15 @@ async def _deliver_result_inner(payload: TaskWebhookPayload, content_type: str) 
         return
 
     result = payload.result or ""
+    fetch_failed = False
     if not result:
-        result = await _fetch_task_result(payload, content_type) or ""
+        fetched = await _fetch_task_result(payload, content_type)
+        fetch_failed = fetched is None
+        result = fetched or ""
     if not result:
-        await _report_empty_result(payload, meta, content_type)
+        await _report_empty_result(
+            payload, meta, content_type, fetch_failed=fetch_failed
+        )
         return
 
     renderer = get_renderer(str(bot_name))

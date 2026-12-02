@@ -28,6 +28,7 @@ _PLATFORM_FA = {"telegram": "تلگرام", "bale": "بله"}
 _REASON_FA = {
     "processing_error": "خطای پردازش",
     "processing_error:completed_without_result": "نتیجه‌ی خالی",
+    "processing_error:no_speech": "فایل صدایی نداشت",
     "insufficient_quota": "اعتبار کافی نبود",
     "upstream_credit": "اعتبار سرویس مدل تمام شد",
     "link_access_denied": "لینک باز نشد",

@@ -1372,8 +1372,45 @@ async def test_empty_transcription_is_told_as_no_speech() -> None:
 
     shown = renderer.edit_message.await_args.args[2]
     assert shown == i18n_text("messages.transcribe_no_speech", locale="fa")
+    # i18n returns the key itself when the line is missing: that must fail
+    assert shown != "messages.transcribe_no_speech"
     renderer.send_inline_text.assert_not_awaited()  # no admin alert
     remove.assert_awaited_with("silent-1")
+
+
+@pytest.mark.asyncio
+async def test_failed_result_fetch_is_not_told_as_no_speech() -> None:
+    # Review of MIRZA-BOT-1V: a failed fetch of the transcript (None) is not an
+    # empty transcript. A file with real speech must not get "no speech".
+    from apps.ai.routes import TaskWebhookPayload, _deliver_result_inner
+    from apps.bots.common.renderer_registry import register_renderer
+    from utils.i18n import text as i18n_text
+
+    renderer = AsyncMock()
+    register_renderer("fetch-failed-bot", renderer)
+    meta = {
+        "chat_id": 11,
+        "bot_name": "fetch-failed-bot",
+        "message_id": 12,
+        "locale": "fa",
+        "user_id": "u-fetch",
+        "platform": "telegram",
+    }
+    payload = TaskWebhookPayload(
+        uid="fetch-1", task_status="completed", meta_data=meta
+    )
+    with (
+        patch("apps.ai.routes._handle_delivery_status", AsyncMock(return_value=False)),
+        patch("apps.ai.routes._fetch_task_result", AsyncMock(return_value=None)),
+        patch("apps.ai.pending_tasks.get", AsyncMock(return_value={"meta_data": meta})),
+        patch("apps.ai.pending_tasks.remove", AsyncMock()),
+        patch("apps.ai.routes.Settings.admin_chat_id", 99),
+        patch("apps.ai.recovery.auto_retry", AsyncMock(return_value=False)),
+    ):
+        await _deliver_result_inner(payload, "voice")
+
+    shown = renderer.edit_message.await_args.args[2]
+    assert shown != i18n_text("messages.transcribe_no_speech", locale="fa")
 
 
 @pytest.mark.asyncio
