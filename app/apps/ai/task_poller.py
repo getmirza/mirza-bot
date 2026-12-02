@@ -290,7 +290,8 @@ async def _handle_poll_completed(task: dict, data: dict, label: str, ct: str) ->
             uid=task_uid,
             task_status="error",
             meta_data=task_meta,
-            task_report="completed_without_result",
+            # Same answer as the webhook: an empty transcript means no speech.
+            task_report="no_speech" if ct == "voice" else "completed_without_result",
             task_end_at=data.get("task_end_at"),
         )
         await _deliver_result(payload, ct, source="poll")

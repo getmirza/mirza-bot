@@ -145,15 +145,39 @@ async def _resolve_delivery_meta(payload: TaskWebhookPayload) -> dict:
     return pending_meta
 
 
-async def _empty_result_error(payload: TaskWebhookPayload, meta: dict) -> None:
+async def _empty_result_error(
+    payload: TaskWebhookPayload,
+    meta: dict,
+    report: str = "completed_without_result",
+) -> None:
     await _notify_task_error(
         TaskWebhookPayload(
             uid=payload.uid,
             task_status="error",
             meta_data=meta,
-            task_report="completed_without_result",
+            task_report=report,
         )
     )
+
+
+async def _report_empty_result(
+    payload: TaskWebhookPayload,
+    meta: dict,
+    content_type: str,
+    *,
+    fetch_failed: bool = False,
+) -> None:
+    # A failed fetch (None) says nothing about the speech: only an answer that
+    # came back empty ("") means there was none.
+    if content_type == "voice" and not fetch_failed:
+        # An empty transcript is speech to text's answer for a file with no
+        # speech (MIRZA-BOT-1V: a silent screen recording), not our failure:
+        # tell the user so, without an apology, support code or admin alert.
+        logger.info("Transcription of %s has no speech", payload.uid)
+        await _empty_result_error(payload, meta, _NO_SPEECH_CODE)
+        return
+    logger.error("Webhook completed but empty result for %s", payload.uid)
+    await _empty_result_error(payload, meta)
 
 
 async def _apply_user_prompt(
@@ -1114,11 +1138,15 @@ async def _deliver_result_inner(payload: TaskWebhookPayload, content_type: str) 
         return
 
     result = payload.result or ""
+    fetch_failed = False
     if not result:
-        result = await _fetch_task_result(payload, content_type) or ""
+        fetched = await _fetch_task_result(payload, content_type)
+        fetch_failed = fetched is None
+        result = fetched or ""
     if not result:
-        logger.error("Webhook completed but empty result for %s", payload.uid)
-        await _empty_result_error(payload, meta)
+        await _report_empty_result(
+            payload, meta, content_type, fetch_failed=fetch_failed
+        )
         return
 
     renderer = get_renderer(str(bot_name))
@@ -1430,8 +1458,11 @@ _PLAIN_FAILURE_CODES = frozenset(
         "no_clear_speech",
         "transcript_language_mismatch",
         "no_transcript",
+        "no_speech",
     }
 )
+# Our code for a transcription that came back empty (no speech in the file).
+_NO_SPEECH_CODE = "no_speech"
 # ai-toolkit codes for files the local speech model refused, and their text.
 _LOCAL_STT_REFUSALS = {
     "unsupported_language": "messages.stt_language_unsupported",
@@ -1439,6 +1470,7 @@ _LOCAL_STT_REFUSALS = {
     # YouTube: only a translated track exists, or no transcript at all.
     "transcript_language_mismatch": "messages.youtube_transcript_language_mismatch",
     "no_transcript": "messages.youtube_no_transcript",
+    _NO_SPEECH_CODE: "messages.transcribe_no_speech",
 }
 _NO_TRANSCRIPT_PREFIX = "No transcript found for video ID"
 
