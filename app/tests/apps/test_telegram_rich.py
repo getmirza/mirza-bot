@@ -257,7 +257,6 @@ def test_video_keyboard_groups_buttons_by_meaning() -> None:
     assert _layout(
         has_original=False,
         minutes_button=True,
-        cleanup_button=False,
         outline_button=True,
         highlights_button=True,
         audio_button=True,
@@ -272,16 +271,15 @@ def test_video_keyboard_groups_buttons_by_meaning() -> None:
     ]
 
 
-def test_voice_keyboard_has_no_lone_button_in_its_text_rows() -> None:
+def test_voice_keyboard_text_rows_pair_up_and_translate_stands_last() -> None:
     rows = _layout(
         has_original=False,
         minutes_button=True,
-        cleanup_button=True,
         outline_button=True,
         highlights_button=True,
     )
     assert rows[1] == ["action:outline", "action:highlights"]
     assert rows[2:4] == [
         ["action:structure", "action:minutes"],
-        ["action:cleanup", "action:translate"],
+        ["action:translate"],
     ]

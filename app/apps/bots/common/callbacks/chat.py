@@ -308,7 +308,7 @@ async def _submit_promptic_action(
         ),
         "target_language": target_lang,
         # What the text came from (voice, video, document, x_post...): decides
-        # whether follow-up results offer "minutes" or "clean the voice".
+        # whether follow-up results offer "minutes".
         "origin_content_type": (
             (getattr(artifact, "meta_data", None) or {}).get("origin_content_type")
             or getattr(artifact, "source_type", "")

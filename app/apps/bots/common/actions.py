@@ -16,12 +16,15 @@ ACTION_PROMPTS = {
     "structure": "structure",
     "translate": "translate",
     "format_notes": "format_notes",
-    "cleanup": "cleanup",
     "minutes": "minutes",
     "quiz": "quiz",
     "outline": "outline",
     "highlights": "highlights",
 }
+
+# Buttons that were removed but may still sit under old results: a tap answers
+# that the option is gone and runs nothing. «پاک‌سازی ویس» (owner, 1 Dec 2026).
+RETIRED_ACTIONS = frozenset({"cleanup"})
 
 # Letters used to decide whether source content is Persian/Arabic-script.
 _ARABIC_SCRIPT_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]")
@@ -55,7 +58,6 @@ _ACTION_FILE_PREFIXES = {
         "structure": "جزوه",
         "format_notes": "جزوه",
         "translate": "ترجمه",
-        "cleanup": "پاک‌نویس",
         "minutes": "صورت‌جلسه",
         "quiz": "آزمون",
         "outline": "سرفصل‌ها",
@@ -66,7 +68,6 @@ _ACTION_FILE_PREFIXES = {
         "structure": "note",
         "format_notes": "note",
         "translate": "translation",
-        "cleanup": "cleaned",
         "minutes": "minutes",
         "quiz": "quiz",
         "outline": "chapters",
@@ -193,9 +194,14 @@ def processing_status_text(
 
 def processing_text_for_callback(data: str | None, locale: str = "fa") -> str:
     """Pick the processing toast/message from inline callback payload."""
+    from utils.i18n import text
+
     raw = (data or "").strip()
     if raw.startswith("action:"):
-        return processing_status_text(raw.split(":", 1)[1], locale=locale)
+        name = raw.split(":", 1)[1]
+        if name in RETIRED_ACTIONS:
+            return text("messages.option_removed", locale=locale)
+        return processing_status_text(name, locale=locale)
     if raw.startswith("convert:"):
         parts = raw.split(":")
         kind = parts[1] if len(parts) > 1 else ""

@@ -403,7 +403,6 @@ async def handle_convert_callback(  # ruff: ignore[complex-structure]
             result=result_text,
             has_original=derived,
             minutes_button=kb.is_speech_source(button_origin),
-            cleanup_button=str(button_origin).lower() == "voice",
             quiz_button=quiz_ok,
             outline_button=timed_ok,
             highlights_button=timed_ok,
