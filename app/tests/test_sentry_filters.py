@@ -178,3 +178,38 @@ def test_keeps_real_errors_that_mention_lifespan(lifespan_started: None) -> None
     event = {"message": "RuntimeError: lifespan startup failed: no database"}
     assert event_is_lifespan_shutdown_cancel(event, {}) is False
     assert drop_lifespan_shutdown_event(event, {}) is event
+
+
+def test_expected_outcome_names_match_real_classes() -> None:
+    """Renaming an exception must not silently re-open its alerts."""
+    from starlette.requests import ClientDisconnect
+
+    from apps.ai.clients import InsufficientCreditsError
+    from utils.sentry_filters import EXPECTED_OUTCOME_EXCEPTIONS
+
+    assert {InsufficientCreditsError.__name__, ClientDisconnect.__name__} == (
+        EXPECTED_OUTCOME_EXCEPTIONS
+    )
+
+
+def test_user_outcomes_are_dropped_but_real_errors_are_kept() -> None:
+    from apps.ai.clients import InsufficientCreditsError
+    from utils.sentry_filters import before_send
+
+    def hint(exc: BaseException) -> dict:
+        return {"exc_info": (type(exc), exc, None)}
+
+    assert before_send({}, hint(InsufficientCreditsError("no coins"))) is None
+    assert before_send({"level": "error"}, hint(TimeoutError("redis"))) is not None
+
+
+def test_real_fault_raised_while_handling_a_user_outcome_is_kept() -> None:
+    """A chained cause/context that is a user outcome must not hide the fault."""
+    from utils.sentry_filters import event_is_expected_user_outcome
+
+    event = {
+        "exception": {
+            "values": [{"type": "InsufficientCreditsError"}, {"type": "ConnectionError"}]
+        }
+    }
+    assert not event_is_expected_user_outcome(event, None)
