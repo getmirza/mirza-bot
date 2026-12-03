@@ -213,10 +213,11 @@ def event_is_expected_user_outcome(event: Event, hint: Hint | None) -> bool:
         return True
     exception = event.get("exception") or {}
     values = exception.get("values") if isinstance(exception, dict) else None
-    return any(
-        isinstance(v, dict) and v.get("type") in EXPECTED_OUTCOME_EXCEPTIONS
-        for v in values or []
-    )
+    # Only the outermost exception (last value): earlier values are its
+    # causes/contexts, and a real fault raised while handling a user outcome
+    # must still be reported.
+    last = values[-1] if values else None
+    return isinstance(last, dict) and last.get("type") in EXPECTED_OUTCOME_EXCEPTIONS
 
 
 def drop_expected_user_outcome(event: Event, hint: Hint) -> Event | None:
