@@ -196,6 +196,34 @@ def drop_http_402_event(event: Event, hint: Hint) -> Event | None:
     return event
 
 
+# ------------------------------------------------ expected user outcomes
+
+# A user without credit, or a client that hangs up mid-request, is a normal
+# outcome to tell or ignore, not a fault of ours. Matched by class name; the
+# guard test checks every name still resolves to a real class.
+EXPECTED_OUTCOME_EXCEPTIONS = frozenset({"InsufficientCreditsError", "ClientDisconnect"})
+
+
+def event_is_expected_user_outcome(event: Event, hint: Hint | None) -> bool:
+    """Return True when the event is a normal user outcome, not an error."""
+    exc = _exception_from_hint(hint)
+    if exc is not None and any(
+        cls.__name__ in EXPECTED_OUTCOME_EXCEPTIONS for cls in type(exc).__mro__
+    ):
+        return True
+    exception = event.get("exception") or {}
+    values = exception.get("values") if isinstance(exception, dict) else None
+    return any(
+        isinstance(v, dict) and v.get("type") in EXPECTED_OUTCOME_EXCEPTIONS
+        for v in values or []
+    )
+
+
+def drop_expected_user_outcome(event: Event, hint: Hint) -> Event | None:
+    """Pipeline step: drop normal user outcomes, keep everything else."""
+    return None if event_is_expected_user_outcome(event, hint) else event
+
+
 # ------------------------------------------------- lifespan shutdown cancel
 
 _lifespan_started = False
@@ -338,6 +366,7 @@ def drop_duplicate_request_error(event: Event, hint: Hint) -> Event | None:
 # that attaches request data, so nothing is added after scrubbing.
 EVENT_PIPELINE = (
     drop_http_402_event,
+    drop_expected_user_outcome,
     drop_lifespan_shutdown_event,
     drop_transient_poll_error,
     drop_duplicate_request_error,
