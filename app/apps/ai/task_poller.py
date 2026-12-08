@@ -630,10 +630,17 @@ async def _poll_task(task: dict, now: float) -> None:
             return
 
         ct = _CONTENT_TYPE_MAP.get(task["task_type"], "document")
-        if status == "completed":
-            await _handle_poll_completed(task, data, label, ct)
-        elif status == "error":
-            await _handle_poll_error(task, data, label, ct)
+        from apps.ai.delivery_order import DeliveryHeld
+
+        try:
+            if status == "completed":
+                await _handle_poll_completed(task, data, label, ct)
+            elif status == "error":
+                await _handle_poll_error(task, data, label, ct)
+        except DeliveryHeld:
+            # An earlier voice reply of this chat goes first; the task stays
+            # pending and the next poll round tries again.
+            logger.debug("Poller: task %s held for order", task["task_uid"])
 
 
 async def _poll_once() -> None:
