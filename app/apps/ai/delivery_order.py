@@ -13,6 +13,8 @@ import asyncio
 import logging
 import time
 
+from server.db import get_redis
+
 logger = logging.getLogger(__name__)
 
 ORDERED_TASK_TYPES = frozenset({"transcribe"})
@@ -20,6 +22,7 @@ ORDERED_TASK_TYPES = frozenset({"transcribe"})
 EARLIER_WINDOW_SECONDS = 600.0
 MAX_WAIT_SECONDS = 180.0
 POLL_SECONDS = 1.0
+_HOLD_PREFIX = "delivery_order_hold:"
 
 
 async def _earlier_pending(task_uid: str, record: dict) -> int:
@@ -40,6 +43,33 @@ async def _earlier_pending(task_uid: str, record: dict) -> int:
             "submitted_at": {"$lt": mine, "$gt": mine - EARLIER_WINDOW_SECONDS},
         }
     )
+
+
+async def hold_for_poller(task_uid: str, record: dict) -> bool:
+    """
+    For the poller: True means skip this task now and retry next round.
+
+    The poller handles tasks one after another, so it must never wait inside
+    a delivery: that would also hold back the earlier task it is waiting for.
+    The first hold time is kept in Redis so the same cap applies.
+    """
+    if record.get("task_type") not in ORDERED_TASK_TYPES:
+        return False
+    redis = get_redis()
+    if redis is None:
+        return False
+    try:
+        if not await _earlier_pending(task_uid, record):
+            return False
+        now = time.time()
+        key = f"{_HOLD_PREFIX}{task_uid}"
+        await redis.set(key, str(now), nx=True, ex=int(MAX_WAIT_SECONDS * 4))
+        first = await redis.get(key)
+        started = float(first.decode() if isinstance(first, bytes) else first)
+        return now - started < MAX_WAIT_SECONDS
+    except Exception:
+        logger.warning("delivery_order hold failed task=%s", task_uid, exc_info=True)
+        return False
 
 
 async def wait_for_earlier(task_uid: str, record: dict) -> None:

@@ -1019,7 +1019,11 @@ async def _deliver_result(
             return
         from apps.ai import delivery_order
 
-        await delivery_order.wait_for_earlier(payload.uid, record)
+        if source == "poll":
+            if await delivery_order.hold_for_poller(payload.uid, record):
+                return
+        else:
+            await delivery_order.wait_for_earlier(payload.uid, record)
         await delivery_ledger.register(
             payload.uid,
             record.get("task_type", content_type),

@@ -78,3 +78,48 @@ async def test_query_filters_same_chat_and_earlier(monkeypatch):
     assert seen["meta_data.chat_id"] == "c1"
     assert seen["submitted_at"]["$lt"] == pytest.approx(100.0)
     assert seen["delivery_state"] == "pending"
+
+
+class FakeRedis:
+    def __init__(self):
+        self.d = {}
+
+    async def set(self, key, value, nx=False, ex=None):
+        if nx and key in self.d:
+            return None
+        self.d[key] = value
+        return True
+
+    async def get(self, key):
+        return self.d.get(key)
+
+
+@pytest.mark.asyncio
+async def test_poller_skips_then_gives_up_at_cap(monkeypatch):
+    async def pending(task_uid, record):
+        return 1
+
+    redis = FakeRedis()
+    now = [1000.0]
+
+    class Clock:
+        time = staticmethod(lambda: now[0])
+
+    monkeypatch.setattr(delivery_order, "_earlier_pending", pending)
+    monkeypatch.setattr(delivery_order, "get_redis", lambda: redis)
+    monkeypatch.setattr(delivery_order, "time", Clock)
+    assert await delivery_order.hold_for_poller("t", _record()) is True
+    now[0] += 60
+    assert await delivery_order.hold_for_poller("t", _record()) is True
+    now[0] += 200
+    assert await delivery_order.hold_for_poller("t", _record()) is False
+
+
+@pytest.mark.asyncio
+async def test_poller_does_not_hold_when_nothing_earlier(monkeypatch):
+    async def pending(task_uid, record):
+        return 0
+
+    monkeypatch.setattr(delivery_order, "_earlier_pending", pending)
+    monkeypatch.setattr(delivery_order, "get_redis", lambda: FakeRedis())
+    assert await delivery_order.hold_for_poller("t", _record()) is False
