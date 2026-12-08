@@ -51,9 +51,13 @@ async def test_wait_is_capped(monkeypatch):
         return None
 
     ticks = iter([0.0, 1.0, 999.0])
+
+    class Clock:
+        monotonic = staticmethod(lambda: next(ticks))
+
     monkeypatch.setattr(delivery_order, "_earlier_pending", fake)
     monkeypatch.setattr(delivery_order.asyncio, "sleep", no_sleep)
-    monkeypatch.setattr(delivery_order.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(delivery_order, "time", Clock)
     await delivery_order.wait_for_earlier("t", _record())
 
 
@@ -72,5 +76,5 @@ async def test_query_filters_same_chat_and_earlier(monkeypatch):
     n = await delivery_order._earlier_pending("t2", _record(submitted_at=100.0))
     assert n == 0
     assert seen["meta_data.chat_id"] == "c1"
-    assert seen["submitted_at"]["$lt"] == 100.0
+    assert seen["submitted_at"]["$lt"] == pytest.approx(100.0)
     assert seen["delivery_state"] == "pending"

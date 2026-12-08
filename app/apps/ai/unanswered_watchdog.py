@@ -26,7 +26,8 @@ from utils.work_scope import work_scope
 if TYPE_CHECKING:
     from apps.bots.common.models import MessageLog
 
-from apps.bots.common.unreachable import note_send_failure  # noqa: E402
+from apps.bots.common.unreachable import note_send_failure
+
 logger = logging.getLogger(__name__)
 _watchdog_task: asyncio.Task[None] | None = None
 

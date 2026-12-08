@@ -1,4 +1,5 @@
-"""Keep voice replies in the order the user sent the voice messages.
+"""
+Keep voice replies in the order the user sent the voice messages.
 
 Each transcription finishes on its own clock, so a short file used to be
 answered before a long one sent earlier. A reply now waits for the earlier
@@ -52,7 +53,9 @@ async def wait_for_earlier(task_uid: str, record: dict) -> None:
             if not await _earlier_pending(task_uid, record):
                 break
         except Exception:
-            logger.warning("delivery_order check failed task=%s", task_uid, exc_info=True)
+            logger.warning(
+                "delivery_order check failed task=%s", task_uid, exc_info=True
+            )
             return
         waited = True
         if time.monotonic() >= deadline:
