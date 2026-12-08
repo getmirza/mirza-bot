@@ -1017,6 +1017,9 @@ async def _deliver_result(
         if not record:
             logger.error("Delivery rejected: missing trusted task %s", payload.uid)
             return
+        from apps.ai import delivery_order
+
+        await delivery_order.wait_for_earlier(payload.uid, record)
         await delivery_ledger.register(
             payload.uid,
             record.get("task_type", content_type),
