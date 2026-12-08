@@ -17,6 +17,16 @@ from server.db import get_redis
 
 logger = logging.getLogger(__name__)
 
+
+class DeliveryHeld(BaseException):
+    """
+    The poller must leave this task pending and try again next round.
+
+    A BaseException, so the poller's broad `except Exception` handlers (and the
+    `pending_tasks.remove` after a delivery) are skipped.
+    """
+
+
 ORDERED_TASK_TYPES = frozenset({"transcribe"})
 # Only tasks sent shortly before count: an old stuck task must not block.
 EARLIER_WINDOW_SECONDS = 600.0
@@ -37,7 +47,7 @@ async def _earlier_pending(task_uid: str, record: dict) -> int:
         {
             "task_uid": {"$ne": task_uid},
             "task_type": record.get("task_type"),
-            "delivery_state": "pending",
+            "delivery_state": {"$in": ["pending", "retry"]},
             "meta_data.chat_id": chat_id,
             "meta_data.message_thread_id": meta.get("message_thread_id"),
             "submitted_at": {"$lt": mine, "$gt": mine - EARLIER_WINDOW_SECONDS},

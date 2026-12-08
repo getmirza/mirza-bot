@@ -1021,7 +1021,7 @@ async def _deliver_result(
 
         if source == "poll":
             if await delivery_order.hold_for_poller(payload.uid, record):
-                return
+                raise delivery_order.DeliveryHeld(payload.uid)
         else:
             await delivery_order.wait_for_earlier(payload.uid, record)
         await delivery_ledger.register(

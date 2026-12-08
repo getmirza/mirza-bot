@@ -77,7 +77,7 @@ async def test_query_filters_same_chat_and_earlier(monkeypatch):
     assert n == 0
     assert seen["meta_data.chat_id"] == "c1"
     assert seen["submitted_at"]["$lt"] == pytest.approx(100.0)
-    assert seen["delivery_state"] == "pending"
+    assert "pending" in seen["delivery_state"]["$in"]
 
 
 class FakeRedis:
@@ -123,3 +123,40 @@ async def test_poller_does_not_hold_when_nothing_earlier(monkeypatch):
     monkeypatch.setattr(delivery_order, "_earlier_pending", pending)
     monkeypatch.setattr(delivery_order, "get_redis", lambda: FakeRedis())
     assert await delivery_order.hold_for_poller("t", _record()) is False
+
+
+@pytest.mark.asyncio
+async def test_held_poll_delivery_keeps_task_pending():
+    from unittest.mock import AsyncMock, patch
+
+    from apps.ai import task_poller
+
+    data = {"result": "text"}
+    task = {"task_uid": "t", "task_type": "transcribe", "meta_data": {}}
+    remove = AsyncMock()
+    with (
+        patch(
+            "apps.ai.routes._deliver_result",
+            AsyncMock(side_effect=delivery_order.DeliveryHeld("t")),
+        ),
+        patch("apps.ai.pending_tasks.remove", remove),
+        pytest.raises(delivery_order.DeliveryHeld),
+    ):
+        await task_poller._handle_poll_completed(task, data, "Transcribe", "voice")
+    remove.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_retry_state_counts_as_earlier(monkeypatch):
+    seen = {}
+
+    class Col:
+        async def count_documents(self, query):
+            seen.update(query)
+            return 0
+
+    from apps.ai import delivery_ledger
+
+    monkeypatch.setattr(delivery_ledger, "collection", lambda: Col())
+    await delivery_order._earlier_pending("t2", _record())
+    assert "retry" in seen["delivery_state"]["$in"]
