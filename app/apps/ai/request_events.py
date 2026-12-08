@@ -102,7 +102,7 @@ def emit(
 
 
 def _ensure_flusher() -> None:
-    global _flusher
+    global _flusher  # noqa: PLW0603 -- one flusher per process
     if _flusher is not None and not _flusher.done():
         return
     try:

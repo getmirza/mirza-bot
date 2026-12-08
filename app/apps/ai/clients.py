@@ -281,8 +281,7 @@ class TranscribeClient:
 
     @staticmethod
     async def estimate_seconds(audio_seconds: float) -> int | None:
-        """
-        Ask AI Toolkit how long transcribing this audio will take, if it knows.
+        """Ask AI Toolkit how long transcribing this audio will take, if it knows.
 
         Best-effort: the estimate is a courtesy line, so any failure means no line.
         """
