@@ -65,6 +65,23 @@ def test_new_editorial_calendar_covers_the_next_thirty_daily_proposals() -> None
     )
 
 
+def test_audio_and_ocr_calendar_covers_thirty_days_from_2026_12_09() -> None:
+    from datetime import date, timedelta
+
+    start = date(2026, 12, 9)
+    dates = [(start + timedelta(days=offset)).isoformat() for offset in range(30)]
+    plans = [blog_automation.EDITORIAL_CALENDAR[day] for day in dates]
+
+    assert all(
+        plan.get(field) for plan in plans for field in ("pillar", "title", "deliverable", "audience")
+    )
+    pillars = " ".join(plan["pillar"] for plan in plans)
+    # The owner asked for the new STT models, the TTS models and OCR explicitly.
+    assert "STT" in pillars and "TTS" in pillars and "OCR" in pillars
+    assert sum(plan["pillar"].startswith("TTS") for plan in plans) >= 6
+    assert len({plan["title"] for plan in plans}) == 30
+
+
 def test_mlops_series_covers_every_day_with_complete_plans() -> None:
     from datetime import date, timedelta
 
