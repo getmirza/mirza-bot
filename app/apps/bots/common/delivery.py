@@ -104,7 +104,9 @@ def _set_button_facts(
                 result=result,
                 user_id=user_id,
             ),
-            listen_button=wants_listen_button(result, derived, action_name),
+            listen_button=wants_listen_button(
+                result, derived, action_name, auto_structured
+            ),
         )
     )
 

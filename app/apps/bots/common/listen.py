@@ -70,7 +70,10 @@ _LISTENABLE_ACTIONS = frozenset({"summarize", "structure", "translate", "format_
 
 
 def wants_listen_button(
-    result: str, derived: bool, action_name: str | None = None
+    result: str,
+    derived: bool,
+    action_name: str | None = None,
+    auto_structured: bool = False,
 ) -> bool:
     """
     Return whether a result offers the listen button.
@@ -79,7 +82,9 @@ def wants_listen_button(
     transcript back is no use. Only short ones: a long text would not fit one
     request.
     """
-    if not derived or (action_name or "") not in _LISTENABLE_ACTIONS:
+    if auto_structured or not derived:
+        return False
+    if (action_name or "") not in _LISTENABLE_ACTIONS:
         return False
     return 0 < len(speakable_text(result)) <= MAX_CHARS
 

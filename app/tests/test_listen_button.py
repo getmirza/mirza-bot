@@ -92,6 +92,10 @@ class TestWhenShown:
     def test_lists_of_times_or_questions_do_not(self, action: str) -> None:
         assert not wants_listen_button(SUMMARY, derived=True, action_name=action)
 
+    def test_auto_structured_notes_do_not(self) -> None:
+        # Their stored text is the original transcript, not the notes shown.
+        assert not wants_listen_button(SUMMARY, True, "structure", auto_structured=True)
+
     def test_an_empty_result_does_not(self) -> None:
         assert not wants_listen_button("", derived=True, action_name="summarize")
 
