@@ -149,6 +149,7 @@ def md_result_keyboard(
     outline_button: bool = False,
     highlights_button: bool = False,
     clip_button: bool = False,
+    listen_button: bool = False,
 ) -> InlineKeyboard:
     """
     Build action buttons for OCR/transcribe results.
@@ -177,6 +178,8 @@ def md_result_keyboard(
         )
     if first_row:
         rows.append(first_row)
+    if listen_button:
+        rows.append([InlineButton(button("listen"), callback_data="listen:get")])
     # Chapters and key moments are the two ways into a recording's times: one row.
     timed_row = []
     if outline_button:

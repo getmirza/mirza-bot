@@ -17,6 +17,7 @@ from apps.bots.common.keyboard_guard import (
     audit_and_sanitize_keyboard,
     wants_quiz_button,
 )
+from apps.bots.common.listen import wants_listen_button
 from apps.bots.common.meaningful_name import is_meaningful_name
 from apps.bots.common.renderer_registry import BotRenderer
 from apps.bots.common.text_limits import (
@@ -50,6 +51,7 @@ class _ButtonFacts:
     task_uid: str | None = None
     platform: str | None = None
     clip_button: bool = False
+    listen_button: bool = False
 
 
 # What the buttons under a result depend on: the delivered text, its origin,
@@ -102,6 +104,9 @@ def _set_button_facts(
                 result=result,
                 user_id=user_id,
             ),
+            listen_button=wants_listen_button(
+                result, derived, action_name, auto_structured
+            ),
         )
     )
 
@@ -130,6 +135,7 @@ def _actions_keyboard(content_type: str, **kwargs) -> kb.InlineKeyboard:
         outline_button=timed_buttons,
         highlights_button=timed_buttons,
         clip_button=facts.clip_button,
+        listen_button=facts.listen_button,
         **kwargs,
     )
     sanitized, _ = audit_and_sanitize_keyboard(
