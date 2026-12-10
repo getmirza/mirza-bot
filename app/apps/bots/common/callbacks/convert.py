@@ -17,6 +17,7 @@ from apps.bots.common.callbacks.content import (
 from apps.bots.common.delivery import _named_file, resolve_result_base_name
 from apps.bots.common.events import CallbackEvent
 from apps.bots.common.handler_context import BotRuntimeContext
+from apps.bots.common.listen import wants_listen_button
 from apps.bots.common.markdown_images import (
     inline_media_images,
     prepare_user_markdown,
@@ -407,6 +408,7 @@ async def handle_convert_callback(  # ruff: ignore[complex-structure]
             outline_button=timed_ok,
             highlights_button=timed_ok,
             clip_button=clip_ok,
+            listen_button=wants_listen_button(result_text),
         )
         keyboard, _ = audit_and_sanitize_keyboard(
             keyboard,

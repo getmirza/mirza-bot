@@ -159,7 +159,8 @@ def md_result_keyboard(
     enough to shorten (``result`` empty means unknown: show it), "minutes"
     needs a spoken source, and "quiz" is only for study notes (جزوه) or class
     recordings. "Convert" and
-    "save" are not actions on the text, so they share the last row.
+    "save" are not actions on the text, so they share the last row; "listen"
+    takes save's place beside convert when it shows.
     """
     rows: list[list[InlineButton]] = []
     if clip_button:
@@ -178,8 +179,6 @@ def md_result_keyboard(
         )
     if first_row:
         rows.append(first_row)
-    if listen_button:
-        rows.append([InlineButton(button("listen"), callback_data="listen:get")])
     # Chapters and key moments are the two ways into a recording's times: one row.
     timed_row = []
     if outline_button:
@@ -218,10 +217,17 @@ def md_result_keyboard(
     public_docx_url = public_media_link(docx_url)
     if public_docx_url:
         rows.append([InlineButton("📄 Word (DOCX)", url=public_docx_url)])
-    rows.append([
-        InlineButton(button("convert"), callback_data=f"convert:menu:{content_type}"),
-        InlineButton(button("save_note"), callback_data="note:save"),
-    ])
+    convert = InlineButton(
+        button("convert"), callback_data=f"convert:menu:{content_type}"
+    )
+    save = InlineButton(button("save_note"), callback_data="note:save")
+    if listen_button:
+        # Half wide, beside «تبدیل»: both give the text in another form.
+        listen = InlineButton(button("listen"), callback_data="listen:get")
+        rows.append([convert, listen])
+        rows.append([save])
+    else:
+        rows.append([convert, save])
     return InlineKeyboard(rows=rows)
 
 
