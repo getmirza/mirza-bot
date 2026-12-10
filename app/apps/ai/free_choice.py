@@ -29,6 +29,23 @@ async def is_awaiting(task_uid: str) -> bool:
     return bool(row and row.get("processing_state") == AWAITING)
 
 
+async def awaiting_uids() -> set[str]:
+    """Return the tasks whose question is open: they wait on the user, not on us."""
+    from apps.ai import delivery_ledger
+
+    return set(
+        await delivery_ledger.collection().distinct(
+            "task_uid",
+            {
+                "processing_state": AWAITING,
+                "delivery_state": "pending",
+                # Accepted but not yet polled: that is our work again.
+                "free_choice_answered_at": None,
+            },
+        )
+    )
+
+
 async def close_declined(task_uid: str, reason: str) -> None:
     """End a question without processing: ledger final, pending record removed."""
     from apps.ai import delivery_ledger, pending_tasks
@@ -47,5 +64,6 @@ async def restart_clock(task_uid: str, now: float | None = None) -> None:
     at = time.time() if now is None else now
     await pending_tasks.restart_clock(task_uid, at)
     await delivery_ledger.collection().update_one(
-        {"task_uid": task_uid}, {"$set": {"submitted_at": at}}
+        {"task_uid": task_uid},
+        {"$set": {"submitted_at": at, "free_choice_answered_at": at}},
     )
