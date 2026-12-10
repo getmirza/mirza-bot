@@ -17,6 +17,8 @@ import base64
 import logging
 import re
 import time
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 
 import httpx
 
@@ -44,6 +46,9 @@ PARALLEL_PARTS = 3
 REQUEST_TIMEOUT_SECONDS = 60.0
 WAIT_SECONDS = 240.0
 POLL_SECONDS = 2.0
+# A claim older than this is from a run a restart cut off. A choice: the
+# longest read seen (a 100k-character text) is about 15 minutes.
+STALE_CLAIM_SECONDS = 3600
 
 _LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _MARKS = re.compile(r"[*_`#>|]+")
@@ -136,24 +141,50 @@ def join_mp3(parts: list[bytes]) -> bytes:
     return parts[0] + b"".join(_without_id3(part) for part in parts[1:])
 
 
+@dataclass(frozen=True, slots=True)
+class Speech:
+    """The joined audio, and how many parts of the text it covers."""
+
+    audio: bytes
+    made: int
+    total: int
+
+
 async def speak_long_text(
     speech_text: str, user_id: str, workspace_id: str | None
-) -> bytes:
-    """Read a text of any length: parts in parallel, joined in order."""
+) -> Speech:
+    """
+    Read a text of any length: parts in parallel, joined in order.
+
+    A failed part is asked once more. If it fails again, the parts before it
+    are still sent (they were made and billed); the parts after it that were
+    already made are billed too but cannot be joined past a gap. Only a failed
+    first part fails the whole.
+    """
     limiter = asyncio.Semaphore(PARALLEL_PARTS)
 
     async def one(part: str) -> bytes:
         async with limiter:
-            return await request_speech(part, user_id, workspace_id)
+            try:
+                return await request_speech(part, user_id, workspace_id)
+            except ListenError as exc:
+                if exc.key == "messages.listen_no_credit":
+                    raise
+                return await request_speech(part, user_id, workspace_id)
 
-    tasks = [asyncio.create_task(one(part)) for part in speech_parts(speech_text)]
-    try:
-        audio = await asyncio.gather(*tasks)
-    except BaseException:
-        for task in tasks:
-            task.cancel()
-        raise
-    return join_mp3(list(audio))
+    parts = speech_parts(speech_text)
+    results = await asyncio.gather(*(one(p) for p in parts), return_exceptions=True)
+    made: list[bytes] = []
+    for result in results:
+        if isinstance(result, BaseException):
+            if not made:
+                raise result
+            logger.warning(
+                "listen part failed after %s of %s parts", len(made), len(parts)
+            )
+            break
+        made.append(result)
+    return Speech(join_mp3(made), len(made), len(parts))
 
 
 async def _wait_for_audio(client: httpx.AsyncClient, uid: str) -> str | None:
@@ -240,6 +271,38 @@ async def _shown_text(
     return getattr(artifact, "content", "") or ""
 
 
+async def _claim(action_key: str) -> bool:
+    """
+    Claim like the other paid buttons, but free a claim left by a restart.
+
+    A restart in the middle of a long read leaves the claim taken; without
+    this every later tap would answer "already being made" (review 2026-12-10).
+    """
+    from apps.bots.common import action_requests
+    from apps.bots.common.models import ActionRequest
+
+    collection = ActionRequest.get_pymongo_collection()
+    now = datetime.now(UTC)
+    if await action_requests.claim(action_key):
+        await collection.update_one(
+            {"action_key": action_key}, {"$set": {"claimed_at": now}}
+        )
+        return True
+    stale = now - timedelta(seconds=STALE_CLAIM_SECONDS)
+    result = await collection.update_one(
+        {
+            "action_key": action_key,
+            "state": "submitting",
+            "$or": [
+                {"claimed_at": {"$lt": stale}},
+                {"claimed_at": {"$exists": False}, "created_at": {"$lt": stale}},
+            ],
+        },
+        {"$set": {"claimed_at": now}},
+    )
+    return result.modified_count == 1
+
+
 async def handle_listen_callback(
     data: str,
     event: CallbackEvent,
@@ -275,7 +338,7 @@ async def handle_listen_callback(
         usso_uid,
         "listen",
     )
-    if not await action_requests.claim(action_key):
+    if not await _claim(action_key):
         await ctx.renderer.send_text(
             event.chat_id,
             text("messages.listen_already", locale=ui_locale),
@@ -303,18 +366,26 @@ async def _read_aloud(
         reply_to=event.message_id,
     )
     try:
-        audio = await speak_long_text(speech_text, usso_uid, workspace_id)
+        speech = await speak_long_text(speech_text, usso_uid, workspace_id)
     except ListenError as exc:
         await ctx.renderer.send_text(
             event.chat_id, text(exc.key, locale=ui_locale), reply_to=event.message_id
         )
         return
     try:
+        caption = text("messages.listen_caption", locale=ui_locale)
+        if speech.made < speech.total:
+            caption = text(
+                "messages.listen_partial",
+                locale=ui_locale,
+                made=speech.made,
+                total=speech.total,
+            )
         await ctx.renderer.send_document(
             event.chat_id,
-            audio,
+            speech.audio,
             "mirza-voice.mp3",
-            caption=text("messages.listen_caption", locale=ui_locale),
+            caption=caption,
             reply_to=event.message_id,
         )
     except Exception:  # the audio was made (and charged): say so

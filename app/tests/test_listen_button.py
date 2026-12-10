@@ -77,6 +77,9 @@ def _json(status: int, body: dict) -> httpx.Response:
     return httpx.Response(status, json=body, request=httpx.Request("POST", "http://t"))
 
 
+TEXT = "".join(f"جمله {i}. " for i in range(10))
+
+
 def _id3(payload: bytes) -> bytes:
     return b"ID3\x04\x00\x00\x00\x00\x00\x03" + b"abc" + payload
 
@@ -153,7 +156,7 @@ def claims():
     from apps.bots.common import action_requests
 
     with (
-        patch.object(action_requests, "claim", AsyncMock(return_value=True)) as claim,
+        patch.object(listen, "_claim", AsyncMock(return_value=True)) as claim,
         patch.object(action_requests, "release", AsyncMock()) as release,
     ):
         yield claim, release
@@ -174,7 +177,9 @@ class TestTap:
             artifact,
             message,
             patch.object(
-                listen, "speak_long_text", AsyncMock(return_value=b"mp3")
+                listen,
+                "speak_long_text",
+                AsyncMock(return_value=listen.Speech(b"mp3", 1, 1)),
             ) as speak,
         ):
             assert await handle_listen_callback(
@@ -193,7 +198,9 @@ class TestTap:
             artifact,
             message,
             patch.object(
-                listen, "speak_long_text", AsyncMock(return_value=b"mp3")
+                listen,
+                "speak_long_text",
+                AsyncMock(return_value=listen.Speech(b"mp3", 1, 1)),
             ) as speak,
         ):
             await handle_listen_callback("listen:get", _event(), _ctx(renderer), "fa")
@@ -257,7 +264,11 @@ class TestRepeatAndSend:
             verified,
             artifact,
             message,
-            patch.object(listen, "speak_long_text", AsyncMock(return_value=b"mp3")),
+            patch.object(
+                listen,
+                "speak_long_text",
+                AsyncMock(return_value=listen.Speech(b"mp3", 1, 1)),
+            ),
         ):
             assert await handle_listen_callback(
                 "listen:get", _event(), _ctx(renderer), "fa"
@@ -265,6 +276,26 @@ class TestRepeatAndSend:
         sent = [c.args[1] for c in renderer.send_text.await_args_list]
         assert any("ساخته شد ولی" in s for s in sent)
         release.assert_awaited_once()
+
+
+@pytest.mark.usefixtures("claims")
+class TestPartialCaption:
+    async def test_a_partial_read_says_how_much_it_covers(self) -> None:
+        renderer = AsyncMock()
+        verified, artifact, message = _patches(SUMMARY)
+        with (
+            verified,
+            artifact,
+            message,
+            patch.object(
+                listen,
+                "speak_long_text",
+                AsyncMock(return_value=listen.Speech(b"mp3", 2, 5)),
+            ),
+        ):
+            await handle_listen_callback("listen:get", _event(), _ctx(renderer), "fa")
+        caption = renderer.send_document.await_args.kwargs["caption"]
+        assert "2" in caption and "5" in caption
 
 
 class TestLongText:
@@ -278,29 +309,65 @@ class TestLongText:
             patch.object(listen, "PART_CHARS", 40),
             patch.object(listen, "request_speech", AsyncMock(side_effect=fake)) as req,
         ):
-            audio = await listen.speak_long_text(text, "u1", "ws1")
+            speech = await listen.speak_long_text(text, "u1", "ws1")
         parts = speech_parts(text, limit=40)
         assert req.await_count == len(parts) > 1
-        assert audio == _id3(parts[0].encode()) + b"".join(
+        assert speech.made == speech.total == len(parts)
+        assert speech.audio == _id3(parts[0].encode()) + b"".join(
             p.encode() for p in parts[1:]
         )
 
-    async def test_one_failed_part_fails_the_whole(self) -> None:
-        calls = 0
+    async def test_a_part_that_fails_once_is_asked_again(self) -> None:
+        calls: dict[str, int] = {}
 
         async def flaky(part: str, user_id: str, workspace_id: str | None) -> bytes:
-            nonlocal calls
-            calls += 1
-            if calls == 2:
+            calls[part] = calls.get(part, 0) + 1
+            if calls[part] == 1 and part == speech_parts(TEXT, limit=10)[1]:
                 raise ListenError("messages.listen_failed")
             return b"x"
 
         with (
             patch.object(listen, "PART_CHARS", 10),
             patch.object(listen, "request_speech", AsyncMock(side_effect=flaky)),
+        ):
+            speech = await listen.speak_long_text(TEXT, "u1", None)
+        assert speech.made == speech.total
+
+    async def test_parts_before_a_lasting_failure_are_still_sent(self) -> None:
+        third = speech_parts(TEXT, limit=10)[2]
+
+        async def broken(part: str, user_id: str, workspace_id: str | None) -> bytes:
+            if part == third:
+                raise ListenError("messages.listen_failed")
+            return b"x"
+
+        with (
+            patch.object(listen, "PART_CHARS", 10),
+            patch.object(listen, "request_speech", AsyncMock(side_effect=broken)),
+        ):
+            speech = await listen.speak_long_text(TEXT, "u1", None)
+        assert speech.made == 2 and speech.total > 2 and speech.audio == b"xx"
+
+    async def test_a_failed_first_part_fails_the_whole(self) -> None:
+        with (
+            patch.object(listen, "PART_CHARS", 10),
+            patch.object(
+                listen,
+                "request_speech",
+                AsyncMock(side_effect=ListenError("messages.listen_failed")),
+            ),
             pytest.raises(ListenError),
         ):
-            await listen.speak_long_text("یک دو سه. " * 10, "u1", None)
+            await listen.speak_long_text(TEXT, "u1", None)
+
+    async def test_no_credit_is_not_asked_again(self) -> None:
+        req = AsyncMock(side_effect=ListenError("messages.listen_no_credit"))
+        with (
+            patch.object(listen, "request_speech", req),
+            pytest.raises(ListenError) as err,
+        ):
+            await listen.speak_long_text("کوتاه.", "u1", None)
+        assert err.value.key == "messages.listen_no_credit" and req.await_count == 1
 
 
 class TestRequest:
