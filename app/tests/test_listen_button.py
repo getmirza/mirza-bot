@@ -212,6 +212,33 @@ class TestTap:
         assert args.args[:3] == (1, b"mp3", "mirza-voice.mp3")
         assert args.kwargs["reply_to"] == 2
 
+    async def _tap_with(self, speak: AsyncMock) -> AsyncMock:
+        renderer = AsyncMock()
+        renderer.send_text.return_value = SimpleNamespace(id=77)
+        verified, artifact, message = _patches(SUMMARY)
+        with (
+            verified,
+            artifact,
+            message,
+            patch.object(listen, "speak_long_text", speak),
+        ):
+            await handle_listen_callback("listen:get", _event(), _ctx(renderer), "fa")
+        return renderer
+
+    async def test_the_waiting_note_goes_once_the_voice_is_sent(self) -> None:
+        """Owner, 10 Dec, asked why the waiting note stayed."""
+        renderer = await self._tap_with(
+            AsyncMock(return_value=listen.Speech(b"mp3", 1, 1))
+        )
+        renderer.send_document.assert_awaited_once()
+        renderer.delete_message.assert_awaited_once_with(1, 77)
+
+    async def test_the_waiting_note_goes_when_it_fails_too(self) -> None:
+        renderer = await self._tap_with(
+            AsyncMock(side_effect=ListenError("messages.listen_failed"))
+        )
+        renderer.delete_message.assert_awaited_once_with(1, 77)
+
     async def test_reads_the_shown_notes_not_the_stored_transcript(self) -> None:
         renderer = AsyncMock()
         verified, artifact, message = _patches("متن خام", message_text="جزوه")
