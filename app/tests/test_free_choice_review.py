@@ -336,7 +336,8 @@ async def test_restart_clock_resets_pending_and_ledger_times() -> None:
     redis.hset.assert_awaited_once()
     assert redis.hset.await_args.kwargs["value"] == "5000.0"
     ledger.update_one.assert_awaited_once_with(
-        {"task_uid": TASK_UID}, {"$set": {"submitted_at": 5_000.0}}
+        {"task_uid": TASK_UID},
+        {"$set": {"submitted_at": 5_000.0, "free_choice_answered_at": 5_000.0}},
     )
 
 
