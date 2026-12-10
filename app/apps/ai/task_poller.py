@@ -675,8 +675,15 @@ async def _poll_once() -> None:
     except Exception:
         logger.warning("Poller: could not read open questions", exc_info=True)
         waiting = set()
+    # Past the wait limit it should have expired, so it shows up again.
     task_lifecycle.observe_pending(
-        [t for t in tasks if t.get("task_uid") not in waiting], now
+        [
+            t
+            for t in tasks
+            if t.get("task_uid") not in waiting
+            or now - t.get("submitted_at", now) > MAX_TASK_AGE_SECONDS
+        ],
+        now,
     )
     from apps.bots.common.typing_keepalive import release_stale_tasks
 

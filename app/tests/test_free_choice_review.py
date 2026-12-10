@@ -367,3 +367,27 @@ async def test_open_question_does_not_age_the_pending_gauge() -> None:
         await task_poller._poll_once()
     assert [t["task_uid"] for t in observe.call_args.args[0]] == ["t-working"]
     assert poll.await_count == 2  # the open question is still polled and expired
+
+
+@pytest.mark.unit
+async def test_accepted_or_overdue_questions_stay_visible_to_alerts() -> None:
+    """An answered task, or one that failed to expire, must not be hidden."""
+    from apps.ai import free_choice as state
+
+    ledger = MagicMock()
+    ledger.update_one = AsyncMock()
+    ledger.distinct = AsyncMock(return_value=[TASK_UID])
+    overdue = _task(submitted_at=time.time() - task_poller.MAX_TASK_AGE_SECONDS - 60)
+    with (
+        patch("apps.ai.delivery_ledger.collection", return_value=ledger),
+        patch("apps.ai.pending_tasks.restart_clock", AsyncMock()),
+        patch("apps.ai.pending_tasks.all_pending", AsyncMock(return_value=[overdue])),
+        patch("apps.ai.task_lifecycle.observe_pending", MagicMock()) as observe,
+        patch("apps.bots.common.typing_keepalive.release_stale_tasks", AsyncMock()),
+        patch.object(task_poller, "_poll_task", AsyncMock()),
+    ):
+        await state.restart_clock(TASK_UID, 5.0)
+        await task_poller._poll_once()
+    assert ledger.update_one.await_args.args[1]["$set"]["free_choice_answered_at"] == 5.0
+    assert ledger.distinct.await_args.args[1]["free_choice_answered_at"] is None
+    assert observe.call_args.args[0] == [overdue]

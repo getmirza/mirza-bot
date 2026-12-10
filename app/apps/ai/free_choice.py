@@ -35,7 +35,13 @@ async def awaiting_uids() -> set[str]:
 
     return set(
         await delivery_ledger.collection().distinct(
-            "task_uid", {"processing_state": AWAITING, "delivery_state": "pending"}
+            "task_uid",
+            {
+                "processing_state": AWAITING,
+                "delivery_state": "pending",
+                # Accepted but not yet polled: that is our work again.
+                "free_choice_answered_at": None,
+            },
         )
     )
 
@@ -58,5 +64,6 @@ async def restart_clock(task_uid: str, now: float | None = None) -> None:
     at = time.time() if now is None else now
     await pending_tasks.restart_clock(task_uid, at)
     await delivery_ledger.collection().update_one(
-        {"task_uid": task_uid}, {"$set": {"submitted_at": at}}
+        {"task_uid": task_uid},
+        {"$set": {"submitted_at": at, "free_choice_answered_at": at}},
     )
