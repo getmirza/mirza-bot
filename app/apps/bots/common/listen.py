@@ -385,11 +385,33 @@ async def _read_aloud(
     usso_uid: str,
     workspace_id: str | None,
 ) -> None:
-    await ctx.renderer.send_text(
+    waiting = await ctx.renderer.send_text(
         event.chat_id,
         text("messages.listen_preparing", locale=ui_locale),
         reply_to=event.message_id,
     )
+    try:
+        await _make_and_send(event, ctx, ui_locale, speech_text, usso_uid, workspace_id)
+    finally:
+        # The voice, or the message saying why there is none, replaces it.
+        waiting_id = getattr(waiting, "id", None) or getattr(
+            waiting, "message_id", None
+        )
+        if waiting_id is not None:
+            try:
+                await ctx.renderer.delete_message(event.chat_id, waiting_id)
+            except Exception:
+                logger.debug("listen waiting note %s not deleted", waiting_id)
+
+
+async def _make_and_send(
+    event: CallbackEvent,
+    ctx: BotRuntimeContext,
+    ui_locale: str,
+    speech_text: str,
+    usso_uid: str,
+    workspace_id: str | None,
+) -> None:
     try:
         speech = await speak_long_text(speech_text, usso_uid, workspace_id)
     except ListenError as exc:
