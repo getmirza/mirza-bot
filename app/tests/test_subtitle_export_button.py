@@ -336,6 +336,13 @@ class TestConvertMenu:
         assert "action:outline" in data
         assert "action:highlights" in data
 
+    async def test_back_keeps_the_listen_button(self) -> None:
+        """Owner, 10 Dec: «بشنو» sits beside «تبدیل»; Back must not drop it."""
+        artifact = _artifact("promptic", source_kind=None)
+        artifact.content = "این خلاصه‌ی جلسه است."
+        data = await self._run("convert:back", {}, artifact)
+        assert "listen:get" in data
+
     async def test_back_on_a_summary_does_not_offer_them(self) -> None:
         data = await self._run(
             "convert:back",
