@@ -151,6 +151,28 @@ class TestDeliveredKeyboard:
         assert "listen:get" in self._buttons(result=SUMMARY, derived=False)
 
 
+def _rows(keyboard) -> list[list[str]]:
+    return [[b.callback_data for b in row] for row in keyboard.rows]
+
+
+class TestPlace:
+    """The owner wants it half wide, beside «تبدیل» (10 Dec)."""
+
+    def test_beside_convert_and_half_wide(self) -> None:
+        from apps.bots.common.keyboards import md_result_keyboard
+
+        rows = _rows(md_result_keyboard("promptic", listen_button=True))
+        assert rows[-2] == ["convert:menu:promptic", "listen:get"]
+        assert rows[-1] == ["note:save"]
+        assert sum(r.count("listen:get") for r in rows) == 1
+
+    def test_without_it_the_last_row_is_unchanged(self) -> None:
+        from apps.bots.common.keyboards import md_result_keyboard
+
+        rows = _rows(md_result_keyboard("promptic"))
+        assert rows[-1] == ["convert:menu:promptic", "note:save"]
+
+
 @pytest.fixture
 def claims():
     from apps.bots.common import action_requests
