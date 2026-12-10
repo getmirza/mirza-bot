@@ -121,7 +121,7 @@ messages:
   audio_preparing: "🎧 Preparing the audio, one moment..."
   audio_caption: "🎧 Audio of the video (free)"
   audio_failed: "I could not prepare the audio. Please try again in a moment."
-  listen_preparing: "🔊 Reading the text aloud, one moment..."
+  listen_preparing: "🔊 Reading the text aloud; a long text takes a few minutes..."
   listen_caption: "🔊 This text, read aloud"
   listen_failed: "I could not make the audio. Please try again in a moment."
   listen_no_credit: "Your credit is not enough to make the audio. Top up from «Buy coins»."

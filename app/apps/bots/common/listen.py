@@ -1,12 +1,13 @@
 """
 The "listen" button: read a short result aloud and send it as audio.
 
-Source: owner's request 2026-12-10 ("a button under the texts that gives its
-voice; not under all of them; ship it and get user feedback"). The button is
-under results made from an original (a summary, notes, a translation) that are
-short enough to read in one request. A tap asks AI Toolkit's text-to-speech
-(the paid engine, billed to the user's workspace by AI Toolkit) and sends the
-mp3 back in the same chat.
+Source: owner's requests 2026-12-10. First "a button under the texts that
+gives its voice; ship it and get user feedback"; then, after the first version
+hid it under summaries over 1500 characters, "it matters most for long texts;
+put it everywhere for now". So every text result has the button. A tap asks
+AI Toolkit's text-to-speech (the paid engine, billed to the user's workspace by
+AI Toolkit) part by part, joins the mp3 parts and sends one file in the same
+chat.
 """
 
 from __future__ import annotations
@@ -19,7 +20,10 @@ import time
 
 import httpx
 
-from apps.bots.common.context import get_artifact_by_platform_message
+from apps.bots.common.context import (
+    get_artifact_by_platform_message,
+    get_message_by_platform_id,
+)
 from apps.bots.common.events import CallbackEvent
 from apps.bots.common.handler_context import (
     BotRuntimeContext,
@@ -31,10 +35,12 @@ from utils.i18n import text
 logger = logging.getLogger(__name__)
 
 CALLBACK_DATA = "listen:get"
-# Assumption, not measured on long texts: 528 characters took 20 s with the
-# current engine (2026-12-09), and AI Toolkit waits 120 s for the engine.
-# 1500 characters is about 2.5 minutes of speech and stays well inside that.
-MAX_CHARS = 1500
+# One part per AI Toolkit request. Measured 2026-12-10: 2317 characters took
+# 57 s, and AI Toolkit waits 120 s for the engine; 1500 keeps a part near 40 s.
+PART_CHARS = 1500
+# Parts made at the same time, so a long text does not take part-count times
+# 40 s. A choice, not a measured limit of the engine.
+PARALLEL_PARTS = 3
 REQUEST_TIMEOUT_SECONDS = 60.0
 WAIT_SECONDS = 240.0
 POLL_SECONDS = 2.0
@@ -62,31 +68,92 @@ def speakable_text(markdown: str) -> str:
     return "\n".join(line for line in lines if line).strip()
 
 
-# Actions whose result is prose shown as the text itself. Left out: key
-# moments and chapters (lists of times), quiz (questions), minutes (sent as a
-# Word file), and auto-structured notes, whose stored text is the original
-# transcript, not the notes shown (review of 2026-12-10).
-_LISTENABLE_ACTIONS = frozenset({"summarize", "structure", "translate", "format_notes"})
+def wants_listen_button(result: str) -> bool:
+    """Return whether a result offers the listen button: any text to read."""
+    return bool(speakable_text(result))
 
 
-def wants_listen_button(
-    result: str,
-    derived: bool,
-    action_name: str | None = None,
-    auto_structured: bool = False,
-) -> bool:
+_SENTENCE_END = re.compile(r"(?<=[.!?؟؛])\s+")
+
+
+def speech_parts(value: str, limit: int | None = None) -> list[str]:
     """
-    Return whether a result offers the listen button.
+    Split ``value`` into parts of at most ``limit`` characters.
 
-    Only results made from an original: reading a voice message's own
-    transcript back is no use. Only short ones: a long text would not fit one
-    request.
+    Cut at line ends first, then at sentence ends, so a part never stops in
+    the middle of a sentence unless one sentence is longer than ``limit``.
     """
-    if auto_structured or not derived:
-        return False
-    if (action_name or "") not in _LISTENABLE_ACTIONS:
-        return False
-    return 0 < len(speakable_text(result)) <= MAX_CHARS
+    limit = limit or PART_CHARS
+    pieces: list[str] = []
+    for line in value.splitlines():
+        if len(line) <= limit:
+            pieces.append(line)
+            continue
+        for sentence in _SENTENCE_END.split(line):
+            while len(sentence) > limit:
+                cut = sentence.rfind(" ", 0, limit)
+                cut = cut if cut > 0 else limit
+                pieces.append(sentence[:cut])
+                sentence = sentence[cut:].lstrip()
+            pieces.append(sentence)
+    parts: list[str] = []
+    current = ""
+    for piece in (p.strip() for p in pieces):
+        if not piece:
+            continue
+        joined = f"{current}\n{piece}" if current else piece
+        if len(joined) <= limit:
+            current = joined
+        else:
+            parts.append(current)
+            current = piece
+    if current:
+        parts.append(current)
+    return parts
+
+
+def _without_id3(mp3: bytes) -> bytes:
+    """Drop a leading ID3v2 tag, so mp3 parts can be joined frame to frame."""
+    if len(mp3) < 10 or mp3[:3] != b"ID3":
+        return mp3
+    size = 0
+    for byte in mp3[6:10]:
+        size = (size << 7) | (byte & 0x7F)
+    footer = 10 if mp3[5] & 0x10 else 0
+    return mp3[10 + size + footer :]
+
+
+def join_mp3(parts: list[bytes]) -> bytes:
+    """
+    Join mp3 parts into one file.
+
+    AI Toolkit's mp3 has an ID3 tag and then plain frames, no Xing/Info
+    header (checked 2026-12-10), so the parts after the first lose their tag
+    and the frames follow each other.
+    """
+    if not parts:
+        return b""
+    return parts[0] + b"".join(_without_id3(part) for part in parts[1:])
+
+
+async def speak_long_text(
+    speech_text: str, user_id: str, workspace_id: str | None
+) -> bytes:
+    """Read a text of any length: parts in parallel, joined in order."""
+    limiter = asyncio.Semaphore(PARALLEL_PARTS)
+
+    async def one(part: str) -> bytes:
+        async with limiter:
+            return await request_speech(part, user_id, workspace_id)
+
+    tasks = [asyncio.create_task(one(part)) for part in speech_parts(speech_text)]
+    try:
+        audio = await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        raise
+    return join_mp3(list(audio))
 
 
 async def _wait_for_audio(client: httpx.AsyncClient, uid: str) -> str | None:
@@ -148,6 +215,31 @@ async def request_speech(
     return base64.b64decode(audio)
 
 
+async def _shown_text(
+    event: CallbackEvent, user_id: str, workspace_id: str | None
+) -> str:
+    """
+    Return the text the tapped result shows.
+
+    A message stores its own text only when it differs from its artifact
+    (auto-structured notes, a result made with the user's instruction); the
+    artifact then holds the original transcript. Otherwise the artifact holds
+    the shown text.
+    """
+    chat_id, message_id = str(event.chat_id), str(event.message_id)
+    message = await get_message_by_platform_id(
+        event.platform, chat_id, message_id, workspace_id=workspace_id or user_id
+    ) or await get_message_by_platform_id(
+        event.platform, chat_id, message_id, user_id=user_id
+    )
+    if message and message.content:
+        return message.content
+    artifact = await get_artifact_by_platform_message(
+        event.platform, chat_id, message_id, user_id=user_id, workspace_id=workspace_id
+    )
+    return getattr(artifact, "content", "") or ""
+
+
 async def handle_listen_callback(
     data: str,
     event: CallbackEvent,
@@ -164,15 +256,8 @@ async def handle_listen_callback(
     ui_locale = (bot_user.preferred_language if bot_user else None) or locale or "fa"
     workspace_id = bot_user.telegram_workspace_id if bot_user else None
 
-    artifact = await get_artifact_by_platform_message(
-        event.platform,
-        str(event.chat_id),
-        str(event.message_id),
-        user_id=usso_uid,
-        workspace_id=workspace_id,
-    )
-    speech_text = speakable_text(getattr(artifact, "content", "") or "")
-    if not speech_text or len(speech_text) > MAX_CHARS:
+    speech_text = speakable_text(await _shown_text(event, usso_uid, workspace_id))
+    if not speech_text:
         await ctx.renderer.send_text(
             event.chat_id,
             text("messages.no_content", locale=ui_locale),
@@ -218,7 +303,7 @@ async def _read_aloud(
         reply_to=event.message_id,
     )
     try:
-        audio = await request_speech(speech_text, usso_uid, workspace_id)
+        audio = await speak_long_text(speech_text, usso_uid, workspace_id)
     except ListenError as exc:
         await ctx.renderer.send_text(
             event.chat_id, text(exc.key, locale=ui_locale), reply_to=event.message_id
