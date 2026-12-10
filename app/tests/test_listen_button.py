@@ -1,4 +1,4 @@
-"""Tests for the "listen" button: a short result read aloud as audio."""
+"""Tests for the "listen" button: a result read aloud as one audio file."""
 
 from __future__ import annotations
 
@@ -15,7 +15,9 @@ from apps.bots.common.handler_context import BotRuntimeContext, PlatformCapabili
 from apps.bots.common.listen import (
     ListenError,
     handle_listen_callback,
+    join_mp3,
     speakable_text,
+    speech_parts,
     wants_listen_button,
 )
 
@@ -43,8 +45,10 @@ def _event(data: str = "listen:get") -> CallbackEvent:
     )
 
 
-def _patches(artifact: object | None):
+def _patches(artifact_text: str | None, message_text: str = ""):
     bot_user = MagicMock(preferred_language="fa", telegram_workspace_id="ws1")
+    artifact = None if artifact_text is None else SimpleNamespace(content=artifact_text)
+    message = SimpleNamespace(content=message_text)
     return (
         patch.object(
             listen,
@@ -54,13 +58,15 @@ def _patches(artifact: object | None):
         patch.object(
             listen, "get_artifact_by_platform_message", AsyncMock(return_value=artifact)
         ),
+        patch.object(
+            listen, "get_message_by_platform_id", AsyncMock(return_value=message)
+        ),
     )
 
 
-def _client(post: httpx.Response, get: httpx.Response | None = None) -> MagicMock:
+def _client(post: httpx.Response) -> MagicMock:
     client = MagicMock()
     client.post = AsyncMock(return_value=post)
-    client.get = AsyncMock(return_value=get)
     manager = MagicMock()
     manager.__aenter__ = AsyncMock(return_value=client)
     manager.__aexit__ = AsyncMock(return_value=False)
@@ -71,33 +77,50 @@ def _json(status: int, body: dict) -> httpx.Response:
     return httpx.Response(status, json=body, request=httpx.Request("POST", "http://t"))
 
 
+TEXT = "".join(f"جمله {i}. " for i in range(10))
+
+
+def _id3(payload: bytes) -> bytes:
+    return b"ID3\x04\x00\x00\x00\x00\x00\x03" + b"abc" + payload
+
+
 class TestWhenShown:
     def test_marks_and_links_are_not_read(self) -> None:
         spoken = speakable_text(SUMMARY)
         assert "*" not in spoken and "http" not in spoken and "-" not in spoken
         assert "ایده‌ی اصلی:" in spoken and "منبع اول" in spoken
 
-    def test_a_short_result_made_from_an_original_has_it(self) -> None:
-        assert wants_listen_button(SUMMARY, derived=True, action_name="summarize")
-
-    def test_a_transcript_of_the_users_own_recording_does_not(self) -> None:
-        assert not wants_listen_button(SUMMARY, derived=False, action_name="summarize")
-
-    def test_a_long_result_does_not(self) -> None:
-        assert not wants_listen_button("واژه " * 400, True, "summarize")
-
-    @pytest.mark.parametrize(
-        "action", ["highlights", "outline", "quiz", "minutes", None]
-    )
-    def test_lists_of_times_or_questions_do_not(self, action: str) -> None:
-        assert not wants_listen_button(SUMMARY, derived=True, action_name=action)
-
-    def test_auto_structured_notes_do_not(self) -> None:
-        # Their stored text is the original transcript, not the notes shown.
-        assert not wants_listen_button(SUMMARY, True, "structure", auto_structured=True)
+    def test_any_text_has_it_even_a_long_one(self) -> None:
+        assert wants_listen_button(SUMMARY)
+        assert wants_listen_button("واژه " * 20000)
 
     def test_an_empty_result_does_not(self) -> None:
-        assert not wants_listen_button("", derived=True, action_name="summarize")
+        assert not wants_listen_button("")
+        assert not wants_listen_button("**  **")
+
+
+class TestParts:
+    def test_a_short_text_is_one_part(self) -> None:
+        assert speech_parts("یک. دو.") == ["یک. دو."]
+
+    def test_parts_keep_every_word_in_order_and_fit_the_limit(self) -> None:
+        text = "\n".join(f"جمله‌ی شماره‌ی {i} اینجاست." for i in range(400))
+        parts = speech_parts(text, limit=300)
+        assert len(parts) > 1 and all(len(p) <= 300 for p in parts)
+        assert " ".join(" ".join(parts).split()) == " ".join(text.split())
+
+    def test_a_long_line_is_cut_at_sentence_ends(self) -> None:
+        line = " ".join(f"جمله {i}." for i in range(200))
+        parts = speech_parts(line, limit=100)
+        assert all(p.endswith(".") for p in parts)
+
+    def test_one_endless_sentence_is_still_cut(self) -> None:
+        parts = speech_parts("واژه " * 100, limit=50)
+        assert all(len(p) <= 50 for p in parts)
+
+    def test_joined_mp3_keeps_one_tag_and_all_frames(self) -> None:
+        joined = join_mp3([_id3(b"F1"), _id3(b"F2"), b"F3"])
+        assert joined == _id3(b"F1") + b"F2" + b"F3"
 
 
 class TestDeliveredKeyboard:
@@ -124,8 +147,8 @@ class TestDeliveredKeyboard:
     def test_the_button_survives_the_guard(self) -> None:
         assert "listen:get" in self._buttons(result=SUMMARY, derived=True)
 
-    def test_not_under_an_original_transcript(self) -> None:
-        assert "listen:get" not in self._buttons(result=SUMMARY, derived=False)
+    def test_also_under_an_original_transcript(self) -> None:
+        assert "listen:get" in self._buttons(result=SUMMARY, derived=False)
 
 
 @pytest.fixture
@@ -133,7 +156,7 @@ def claims():
     from apps.bots.common import action_requests
 
     with (
-        patch.object(action_requests, "claim", AsyncMock(return_value=True)) as claim,
+        patch.object(listen, "_claim", AsyncMock(return_value=True)) as claim,
         patch.object(action_requests, "release", AsyncMock()) as release,
     ):
         yield claim, release
@@ -148,43 +171,64 @@ class TestTap:
 
     async def test_sends_the_text_read_aloud(self) -> None:
         renderer = AsyncMock()
-        verified, artifact = _patches(SimpleNamespace(content=SUMMARY))
+        verified, artifact, message = _patches(SUMMARY)
         with (
             verified,
             artifact,
+            message,
             patch.object(
-                listen, "request_speech", AsyncMock(return_value=b"mp3")
-            ) as req,
+                listen,
+                "speak_long_text",
+                AsyncMock(return_value=listen.Speech(b"mp3", 1, 1)),
+            ) as speak,
         ):
             assert await handle_listen_callback(
                 "listen:get", _event(), _ctx(renderer), "fa"
             )
-        req.assert_awaited_once_with(speakable_text(SUMMARY), "u1", "ws1")
+        speak.assert_awaited_once_with(speakable_text(SUMMARY), "u1", "ws1")
         args = renderer.send_document.await_args
         assert args.args[:3] == (1, b"mp3", "mirza-voice.mp3")
         assert args.kwargs["reply_to"] == 2
 
-    async def test_an_old_message_without_its_text_asks_nothing(self) -> None:
+    async def test_reads_the_shown_notes_not_the_stored_transcript(self) -> None:
         renderer = AsyncMock()
-        verified, artifact = _patches(None)
+        verified, artifact, message = _patches("متن خام", message_text="جزوه")
         with (
             verified,
             artifact,
-            patch.object(listen, "request_speech", AsyncMock()) as req,
+            message,
+            patch.object(
+                listen,
+                "speak_long_text",
+                AsyncMock(return_value=listen.Speech(b"mp3", 1, 1)),
+            ) as speak,
         ):
             await handle_listen_callback("listen:get", _event(), _ctx(renderer), "fa")
-        req.assert_not_awaited()
+        assert speak.await_args.args[0] == "جزوه"
+
+    async def test_an_old_message_without_its_text_asks_nothing(self) -> None:
+        renderer = AsyncMock()
+        verified, artifact, message = _patches(None)
+        with (
+            verified,
+            artifact,
+            message,
+            patch.object(listen, "speak_long_text", AsyncMock()) as speak,
+        ):
+            await handle_listen_callback("listen:get", _event(), _ctx(renderer), "fa")
+        speak.assert_not_awaited()
         renderer.send_document.assert_not_awaited()
 
     async def test_no_credit_is_told_to_the_user(self) -> None:
         renderer = AsyncMock()
-        verified, artifact = _patches(SimpleNamespace(content=SUMMARY))
+        verified, artifact, message = _patches(SUMMARY)
         with (
             verified,
             artifact,
+            message,
             patch.object(
                 listen,
-                "request_speech",
+                "speak_long_text",
                 AsyncMock(side_effect=ListenError("messages.listen_no_credit")),
             ),
         ):
@@ -199,14 +243,15 @@ class TestRepeatAndSend:
         claim, _ = claims
         claim.return_value = False
         renderer = AsyncMock()
-        verified, artifact = _patches(SimpleNamespace(content=SUMMARY))
+        verified, artifact, message = _patches(SUMMARY)
         with (
             verified,
             artifact,
-            patch.object(listen, "request_speech", AsyncMock()) as req,
+            message,
+            patch.object(listen, "speak_long_text", AsyncMock()) as speak,
         ):
             await handle_listen_callback("listen:get", _event(), _ctx(renderer), "fa")
-        req.assert_not_awaited()
+        speak.assert_not_awaited()
         sent = [c.args[1] for c in renderer.send_text.await_args_list]
         assert any("لازم نیست دوباره" in s for s in sent)
 
@@ -214,11 +259,16 @@ class TestRepeatAndSend:
         _, release = claims
         renderer = AsyncMock()
         renderer.send_document.side_effect = RuntimeError("telegram down")
-        verified, artifact = _patches(SimpleNamespace(content=SUMMARY))
+        verified, artifact, message = _patches(SUMMARY)
         with (
             verified,
             artifact,
-            patch.object(listen, "request_speech", AsyncMock(return_value=b"mp3")),
+            message,
+            patch.object(
+                listen,
+                "speak_long_text",
+                AsyncMock(return_value=listen.Speech(b"mp3", 1, 1)),
+            ),
         ):
             assert await handle_listen_callback(
                 "listen:get", _event(), _ctx(renderer), "fa"
@@ -228,10 +278,155 @@ class TestRepeatAndSend:
         release.assert_awaited_once()
 
 
+@pytest.mark.usefixtures("claims")
+class TestPartialCaption:
+    async def test_a_partial_read_says_how_much_it_covers(self) -> None:
+        renderer = AsyncMock()
+        verified, artifact, message = _patches(SUMMARY)
+        with (
+            verified,
+            artifact,
+            message,
+            patch.object(
+                listen,
+                "speak_long_text",
+                AsyncMock(return_value=listen.Speech(b"mp3", 2, 5)),
+            ),
+        ):
+            await handle_listen_callback("listen:get", _event(), _ctx(renderer), "fa")
+        caption = renderer.send_document.await_args.kwargs["caption"]
+        assert "2" in caption and "5" in caption
+        assert "شارژ" not in caption
+
+    async def test_a_no_credit_stop_says_to_top_up(self) -> None:
+        renderer = AsyncMock()
+        verified, artifact, message = _patches(SUMMARY)
+        speech = listen.Speech(b"mp3", 2, 5, "messages.listen_no_credit")
+        with (
+            verified,
+            artifact,
+            message,
+            patch.object(listen, "speak_long_text", AsyncMock(return_value=speech)),
+        ):
+            await handle_listen_callback("listen:get", _event(), _ctx(renderer), "fa")
+        assert "شارژ" in renderer.send_document.await_args.kwargs["caption"]
+
+
+class TestLongText:
+    async def test_parts_are_made_and_joined_in_order(self) -> None:
+        text = "\n".join(f"بند {i}." for i in range(50))
+
+        async def fake(part: str, user_id: str, workspace_id: str | None) -> bytes:
+            return _id3(part.encode())
+
+        with (
+            patch.object(listen, "PART_CHARS", 40),
+            patch.object(listen, "request_speech", AsyncMock(side_effect=fake)) as req,
+        ):
+            speech = await listen.speak_long_text(text, "u1", "ws1")
+        parts = speech_parts(text, limit=40)
+        assert req.await_count == len(parts) > 1
+        assert speech.made == speech.total == len(parts)
+        assert speech.audio == _id3(parts[0].encode()) + b"".join(
+            p.encode() for p in parts[1:]
+        )
+
+    async def test_a_part_that_fails_once_is_asked_again(self) -> None:
+        calls: dict[str, int] = {}
+
+        async def flaky(part: str, user_id: str, workspace_id: str | None) -> bytes:
+            calls[part] = calls.get(part, 0) + 1
+            if calls[part] == 1 and part == speech_parts(TEXT, limit=10)[1]:
+                raise ListenError("messages.listen_failed", retry=True)
+            return b"x"
+
+        with (
+            patch.object(listen, "PART_CHARS", 10),
+            patch.object(listen, "request_speech", AsyncMock(side_effect=flaky)),
+        ):
+            speech = await listen.speak_long_text(TEXT, "u1", None)
+        assert speech.made == speech.total
+
+    async def test_parts_before_a_lasting_failure_are_still_sent(self) -> None:
+        third = speech_parts(TEXT, limit=10)[2]
+
+        async def broken(part: str, user_id: str, workspace_id: str | None) -> bytes:
+            if part == third:
+                raise ListenError("messages.listen_failed")
+            return b"x"
+
+        with (
+            patch.object(listen, "PART_CHARS", 10),
+            patch.object(listen, "request_speech", AsyncMock(side_effect=broken)),
+        ):
+            speech = await listen.speak_long_text(TEXT, "u1", None)
+        assert speech.made == 2 and speech.total > 2 and speech.audio == b"xx"
+
+    async def test_a_timed_out_part_is_not_asked_again(self) -> None:
+        req = AsyncMock(side_effect=ListenError("messages.listen_failed"))
+        with patch.object(listen, "request_speech", req), pytest.raises(ListenError):
+            await listen.speak_long_text("کوتاه.", "u1", None)
+        assert req.await_count == 1
+
+    async def test_parts_after_a_failure_are_not_requested(self) -> None:
+        second = speech_parts(TEXT, limit=10)[1]
+
+        async def broken(part: str, user_id: str, workspace_id: str | None) -> bytes:
+            if part == second:
+                raise ListenError("messages.listen_failed")
+            return b"x"
+
+        req = AsyncMock(side_effect=broken)
+        with (
+            patch.object(listen, "PART_CHARS", 10),
+            patch.object(listen, "PARALLEL_PARTS", 1),
+            patch.object(listen, "request_speech", req),
+        ):
+            speech = await listen.speak_long_text(TEXT, "u1", None)
+        assert speech.made == 1 and speech.total == 10
+        assert req.await_count == 2  # parts 3..10 never reach the toolkit
+
+    async def test_a_no_credit_stop_is_carried(self) -> None:
+        second = speech_parts(TEXT, limit=10)[1]
+
+        async def poor(part: str, user_id: str, workspace_id: str | None) -> bytes:
+            if part == second:
+                raise ListenError("messages.listen_no_credit")
+            return b"x"
+
+        with (
+            patch.object(listen, "PART_CHARS", 10),
+            patch.object(listen, "PARALLEL_PARTS", 1),
+            patch.object(listen, "request_speech", AsyncMock(side_effect=poor)),
+        ):
+            speech = await listen.speak_long_text(TEXT, "u1", None)
+        assert speech.stopped_by == "messages.listen_no_credit"
+
+    async def test_a_failed_first_part_fails_the_whole(self) -> None:
+        with (
+            patch.object(listen, "PART_CHARS", 10),
+            patch.object(
+                listen,
+                "request_speech",
+                AsyncMock(side_effect=ListenError("messages.listen_failed")),
+            ),
+            pytest.raises(ListenError),
+        ):
+            await listen.speak_long_text(TEXT, "u1", None)
+
+    async def test_no_credit_is_not_asked_again(self) -> None:
+        req = AsyncMock(side_effect=ListenError("messages.listen_no_credit"))
+        with (
+            patch.object(listen, "request_speech", req),
+            pytest.raises(ListenError) as err,
+        ):
+            await listen.speak_long_text("کوتاه.", "u1", None)
+        assert err.value.key == "messages.listen_no_credit" and req.await_count == 1
+
+
 class TestRequest:
     async def test_returns_the_audio_once_the_task_completes(self) -> None:
-        post = _json(200, {"uid": "k1", "task_status": "init"})
-        manager = _client(post)
+        manager = _client(_json(200, {"uid": "k1", "task_status": "init"}))
         client = manager.__aenter__.return_value
         client.get = AsyncMock(
             side_effect=[
@@ -281,6 +476,32 @@ class TestRequest:
         ):
             await listen.request_speech("سلام", "u1", None)
         assert err.value.key == "messages.listen_failed"
+
+    async def test_a_corrupt_payload_is_a_listen_error(self) -> None:
+        manager = _client(_json(200, {"uid": "k1"}))
+        manager.__aenter__.return_value.get = AsyncMock(
+            return_value=_json(200, {"status": "completed", "audio_base64": "@@@"})
+        )
+        with (
+            patch.object(listen, "toolkit_client", return_value=manager),
+            pytest.raises(ListenError),
+        ):
+            await listen.request_speech("سلام", "u1", None)
+
+    async def test_a_task_error_may_be_asked_again(self) -> None:
+        manager = _client(_json(200, {"uid": "k1"}))
+        manager.__aenter__.return_value.get = AsyncMock(
+            side_effect=[
+                _json(200, {"status": "error"}),
+                _json(200, {"uid": "k1", "task_report": "TTS failed: 502"}),
+            ]
+        )
+        with (
+            patch.object(listen, "toolkit_client", return_value=manager),
+            pytest.raises(ListenError) as err,
+        ):
+            await listen.request_speech("سلام", "u1", None)
+        assert err.value.retry
 
     async def test_a_server_error_maps_to_failed(self) -> None:
         with (
