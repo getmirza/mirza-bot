@@ -56,12 +56,19 @@ _BULLET = re.compile(r"^\s*(?:[-•]|\d+[.)])\s+", re.MULTILINE)
 
 
 class ListenError(RuntimeError):
-    """Speech could not be made; ``key`` names the user message."""
+    """
+    Speech could not be made; ``key`` names the user message.
 
-    def __init__(self, key: str) -> None:
+    ``retry`` is True only when AI Toolkit's task itself ended in an error: it
+    bills on success only, so asking again cannot pay twice. After a timeout
+    the task may still finish and bill, so it is not asked again.
+    """
+
+    def __init__(self, key: str, *, retry: bool = False) -> None:
         """Keep the text key for the reply."""
         super().__init__(key)
         self.key = key
+        self.retry = retry
 
 
 def speakable_text(markdown: str) -> str:
@@ -143,11 +150,12 @@ def join_mp3(parts: list[bytes]) -> bytes:
 
 @dataclass(frozen=True, slots=True)
 class Speech:
-    """The joined audio, and how many parts of the text it covers."""
+    """The joined audio, how many parts it covers, and why it stopped early."""
 
     audio: bytes
     made: int
     total: int
+    stopped_by: str | None = None
 
 
 async def speak_long_text(
@@ -156,35 +164,50 @@ async def speak_long_text(
     """
     Read a text of any length: parts in parallel, joined in order.
 
-    A failed part is asked once more. If it fails again, the parts before it
-    are still sent (they were made and billed); the parts after it that were
-    already made are billed too but cannot be joined past a gap. Only a failed
-    first part fails the whole.
+    A part whose task ended in an error is asked once more. If a part still
+    fails, parts after it that have not started are skipped (no charge), and
+    the parts before it are sent; at most the parts already running when it
+    failed are billed and not sent. Only a failed first part fails the whole.
+    The free engine is not configured in production; when it is, a user who
+    runs out of credit midway could get parts from two engines in one file.
     """
     limiter = asyncio.Semaphore(PARALLEL_PARTS)
-
-    async def one(part: str) -> bytes:
-        async with limiter:
-            try:
-                return await request_speech(part, user_id, workspace_id)
-            except ListenError as exc:
-                if exc.key == "messages.listen_no_credit":
-                    raise
-                return await request_speech(part, user_id, workspace_id)
-
     parts = speech_parts(speech_text)
-    results = await asyncio.gather(*(one(p) for p in parts), return_exceptions=True)
+    failed_at = len(parts)
+
+    async def one(index: int, part: str) -> bytes | None:
+        nonlocal failed_at
+        async with limiter:
+            if index > failed_at:
+                return None
+            try:
+                try:
+                    return await request_speech(part, user_id, workspace_id)
+                except ListenError as exc:
+                    if not exc.retry:
+                        raise
+                    return await request_speech(part, user_id, workspace_id)
+            except ListenError:
+                failed_at = min(failed_at, index)
+                raise
+
+    results = await asyncio.gather(
+        *(one(i, p) for i, p in enumerate(parts)), return_exceptions=True
+    )
     made: list[bytes] = []
+    stopped_by: str | None = None
     for result in results:
-        if isinstance(result, BaseException):
-            if not made:
+        if isinstance(result, BaseException) or result is None:
+            if isinstance(result, BaseException) and not made:
                 raise result
+            if isinstance(result, ListenError):
+                stopped_by = result.key
             logger.warning(
                 "listen part failed after %s of %s parts", len(made), len(parts)
             )
             break
         made.append(result)
-    return Speech(join_mp3(made), len(made), len(parts))
+    return Speech(join_mp3(made), len(made), len(parts), stopped_by)
 
 
 async def _wait_for_audio(client: httpx.AsyncClient, uid: str) -> str | None:
@@ -206,7 +229,7 @@ async def _wait_for_audio(client: httpx.AsyncClient, uid: str) -> str | None:
             logger.warning("listen tts failed task=%s report=%s", uid, report[:200])
             if "insufficient_quota" in report:
                 raise ListenError("messages.listen_no_credit")
-            raise ListenError("messages.listen_failed")
+            raise ListenError("messages.listen_failed", retry=True)
         if time.monotonic() >= deadline:
             logger.warning("listen tts timed out task=%s status=%s", uid, status)
             raise ListenError("messages.listen_failed")
@@ -232,18 +255,20 @@ async def request_speech(
             created = await client.post("/text-to-speech", json=payload)
             created.raise_for_status()
             uid = created.json()["uid"]
-            audio = await _wait_for_audio(client, uid)
+            encoded = await _wait_for_audio(client, uid)
+            audio = base64.b64decode(encoded) if encoded else b""
     except httpx.HTTPStatusError as exc:
         logger.warning("listen tts refused: %s", exc.response.status_code)
         if exc.response.status_code == 402:
             raise ListenError("messages.listen_no_credit") from exc
         raise ListenError("messages.listen_failed") from exc
     except (httpx.HTTPError, ValueError, KeyError) as exc:
+        # ValueError covers a bad JSON body and a corrupt base64 payload.
         logger.warning("listen tts unavailable", exc_info=True)
         raise ListenError("messages.listen_failed") from exc
     if not audio:
         raise ListenError("messages.listen_failed")
-    return base64.b64decode(audio)
+    return audio
 
 
 async def _shown_text(
@@ -381,6 +406,8 @@ async def _read_aloud(
                 made=speech.made,
                 total=speech.total,
             )
+            if speech.stopped_by == "messages.listen_no_credit":
+                caption += "\n" + text(speech.stopped_by, locale=ui_locale)
         await ctx.renderer.send_document(
             event.chat_id,
             speech.audio,

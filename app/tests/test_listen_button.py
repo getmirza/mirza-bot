@@ -296,6 +296,20 @@ class TestPartialCaption:
             await handle_listen_callback("listen:get", _event(), _ctx(renderer), "fa")
         caption = renderer.send_document.await_args.kwargs["caption"]
         assert "2" in caption and "5" in caption
+        assert "شارژ" not in caption
+
+    async def test_a_no_credit_stop_says_to_top_up(self) -> None:
+        renderer = AsyncMock()
+        verified, artifact, message = _patches(SUMMARY)
+        speech = listen.Speech(b"mp3", 2, 5, "messages.listen_no_credit")
+        with (
+            verified,
+            artifact,
+            message,
+            patch.object(listen, "speak_long_text", AsyncMock(return_value=speech)),
+        ):
+            await handle_listen_callback("listen:get", _event(), _ctx(renderer), "fa")
+        assert "شارژ" in renderer.send_document.await_args.kwargs["caption"]
 
 
 class TestLongText:
@@ -323,7 +337,7 @@ class TestLongText:
         async def flaky(part: str, user_id: str, workspace_id: str | None) -> bytes:
             calls[part] = calls.get(part, 0) + 1
             if calls[part] == 1 and part == speech_parts(TEXT, limit=10)[1]:
-                raise ListenError("messages.listen_failed")
+                raise ListenError("messages.listen_failed", retry=True)
             return b"x"
 
         with (
@@ -347,6 +361,46 @@ class TestLongText:
         ):
             speech = await listen.speak_long_text(TEXT, "u1", None)
         assert speech.made == 2 and speech.total > 2 and speech.audio == b"xx"
+
+    async def test_a_timed_out_part_is_not_asked_again(self) -> None:
+        req = AsyncMock(side_effect=ListenError("messages.listen_failed"))
+        with patch.object(listen, "request_speech", req), pytest.raises(ListenError):
+            await listen.speak_long_text("کوتاه.", "u1", None)
+        assert req.await_count == 1
+
+    async def test_parts_after_a_failure_are_not_requested(self) -> None:
+        second = speech_parts(TEXT, limit=10)[1]
+
+        async def broken(part: str, user_id: str, workspace_id: str | None) -> bytes:
+            if part == second:
+                raise ListenError("messages.listen_failed")
+            return b"x"
+
+        req = AsyncMock(side_effect=broken)
+        with (
+            patch.object(listen, "PART_CHARS", 10),
+            patch.object(listen, "PARALLEL_PARTS", 1),
+            patch.object(listen, "request_speech", req),
+        ):
+            speech = await listen.speak_long_text(TEXT, "u1", None)
+        assert speech.made == 1 and speech.total == 10
+        assert req.await_count == 2  # parts 3..10 never reach the toolkit
+
+    async def test_a_no_credit_stop_is_carried(self) -> None:
+        second = speech_parts(TEXT, limit=10)[1]
+
+        async def poor(part: str, user_id: str, workspace_id: str | None) -> bytes:
+            if part == second:
+                raise ListenError("messages.listen_no_credit")
+            return b"x"
+
+        with (
+            patch.object(listen, "PART_CHARS", 10),
+            patch.object(listen, "PARALLEL_PARTS", 1),
+            patch.object(listen, "request_speech", AsyncMock(side_effect=poor)),
+        ):
+            speech = await listen.speak_long_text(TEXT, "u1", None)
+        assert speech.stopped_by == "messages.listen_no_credit"
 
     async def test_a_failed_first_part_fails_the_whole(self) -> None:
         with (
@@ -422,6 +476,32 @@ class TestRequest:
         ):
             await listen.request_speech("سلام", "u1", None)
         assert err.value.key == "messages.listen_failed"
+
+    async def test_a_corrupt_payload_is_a_listen_error(self) -> None:
+        manager = _client(_json(200, {"uid": "k1"}))
+        manager.__aenter__.return_value.get = AsyncMock(
+            return_value=_json(200, {"status": "completed", "audio_base64": "@@@"})
+        )
+        with (
+            patch.object(listen, "toolkit_client", return_value=manager),
+            pytest.raises(ListenError),
+        ):
+            await listen.request_speech("سلام", "u1", None)
+
+    async def test_a_task_error_may_be_asked_again(self) -> None:
+        manager = _client(_json(200, {"uid": "k1"}))
+        manager.__aenter__.return_value.get = AsyncMock(
+            side_effect=[
+                _json(200, {"status": "error"}),
+                _json(200, {"uid": "k1", "task_report": "TTS failed: 502"}),
+            ]
+        )
+        with (
+            patch.object(listen, "toolkit_client", return_value=manager),
+            pytest.raises(ListenError) as err,
+        ):
+            await listen.request_speech("سلام", "u1", None)
+        assert err.value.retry
 
     async def test_a_server_error_maps_to_failed(self) -> None:
         with (
