@@ -344,3 +344,26 @@ async def test_restart_clock_resets_pending_and_ledger_times() -> None:
 def test_settled_copy_exists() -> None:
     assert text("messages.free_choice_settled", locale="fa") != "messages.free_choice_settled"
     assert text("messages.free_choice_settled", locale="en") != "messages.free_choice_settled"
+
+
+# --- Alert noise: waiting for the user's tap is not a stuck task ----------------
+
+
+@pytest.mark.unit
+async def test_open_question_does_not_age_the_pending_gauge() -> None:
+    """2026-12-10: an unanswered question fired MirzaTranscriptionStuck for 3 h."""
+    waiting = _task(submitted_at=time.time() - 7_200)
+    working = _task(submitted_at=time.time() - 30)
+    working["task_uid"] = "t-working"
+    ledger = MagicMock()
+    ledger.distinct = AsyncMock(return_value=[TASK_UID])
+    with (
+        patch("apps.ai.pending_tasks.all_pending", AsyncMock(return_value=[waiting, working])),
+        patch("apps.ai.delivery_ledger.collection", return_value=ledger),
+        patch("apps.ai.task_lifecycle.observe_pending", MagicMock()) as observe,
+        patch("apps.bots.common.typing_keepalive.release_stale_tasks", AsyncMock()),
+        patch.object(task_poller, "_poll_task", AsyncMock()) as poll,
+    ):
+        await task_poller._poll_once()
+    assert [t["task_uid"] for t in observe.call_args.args[0]] == ["t-working"]
+    assert poll.await_count == 2  # the open question is still polled and expired

@@ -29,6 +29,17 @@ async def is_awaiting(task_uid: str) -> bool:
     return bool(row and row.get("processing_state") == AWAITING)
 
 
+async def awaiting_uids() -> set[str]:
+    """Return the tasks whose question is open: they wait on the user, not on us."""
+    from apps.ai import delivery_ledger
+
+    return set(
+        await delivery_ledger.collection().distinct(
+            "task_uid", {"processing_state": AWAITING, "delivery_state": "pending"}
+        )
+    )
+
+
 async def close_declined(task_uid: str, reason: str) -> None:
     """End a question without processing: ledger final, pending record removed."""
     from apps.ai import delivery_ledger, pending_tasks

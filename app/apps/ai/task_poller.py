@@ -667,7 +667,17 @@ async def _poll_once() -> None:
 
     now = time.time()
     # Refresh even when nothing is pending, or gauges retain stale non-zero data.
-    task_lifecycle.observe_pending(tasks, now)
+    # An open free-tier question must not age the "stuck task" gauges.
+    from apps.ai import free_choice
+
+    try:
+        waiting = await free_choice.awaiting_uids()
+    except Exception:
+        logger.warning("Poller: could not read open questions", exc_info=True)
+        waiting = set()
+    task_lifecycle.observe_pending(
+        [t for t in tasks if t.get("task_uid") not in waiting], now
+    )
     from apps.bots.common.typing_keepalive import release_stale_tasks
 
     await release_stale_tasks({str(t.get("task_uid")) for t in tasks})
