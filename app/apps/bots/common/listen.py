@@ -62,8 +62,11 @@ def speakable_text(markdown: str) -> str:
     return "\n".join(line for line in lines if line).strip()
 
 
-# Results that are lists of times or questions, not prose to listen to.
-_NOT_FOR_LISTENING = frozenset({"outline", "highlights", "quiz"})
+# Actions whose result is prose shown as the text itself. Left out: key
+# moments and chapters (lists of times), quiz (questions), minutes (sent as a
+# Word file), and auto-structured notes, whose stored text is the original
+# transcript, not the notes shown (review of 2026-12-10).
+_LISTENABLE_ACTIONS = frozenset({"summarize", "structure", "translate", "format_notes"})
 
 
 def wants_listen_button(
@@ -76,7 +79,7 @@ def wants_listen_button(
     transcript back is no use. Only short ones: a long text would not fit one
     request.
     """
-    if not derived or (action_name or "") in _NOT_FOR_LISTENING:
+    if not derived or (action_name or "") not in _LISTENABLE_ACTIONS:
         return False
     return 0 < len(speakable_text(result)) <= MAX_CHARS
 
@@ -172,6 +175,38 @@ async def handle_listen_callback(
         )
         return True
 
+    from apps.bots.common import action_requests
+
+    action_key = action_requests.key(
+        event.platform,
+        ctx.bot_name,
+        event.chat_id,
+        event.message_id,
+        usso_uid,
+        "listen",
+    )
+    if not await action_requests.claim(action_key):
+        await ctx.renderer.send_text(
+            event.chat_id,
+            text("messages.listen_already", locale=ui_locale),
+            reply_to=event.message_id,
+        )
+        return True
+    try:
+        await _read_aloud(event, ctx, ui_locale, speech_text, usso_uid, workspace_id)
+    finally:
+        await action_requests.release(action_key)
+    return True
+
+
+async def _read_aloud(
+    event: CallbackEvent,
+    ctx: BotRuntimeContext,
+    ui_locale: str,
+    speech_text: str,
+    usso_uid: str,
+    workspace_id: str | None,
+) -> None:
     await ctx.renderer.send_text(
         event.chat_id,
         text("messages.listen_preparing", locale=ui_locale),
@@ -183,12 +218,19 @@ async def handle_listen_callback(
         await ctx.renderer.send_text(
             event.chat_id, text(exc.key, locale=ui_locale), reply_to=event.message_id
         )
-        return True
-    await ctx.renderer.send_document(
-        event.chat_id,
-        audio,
-        "mirza-voice.mp3",
-        caption=text("messages.listen_caption", locale=ui_locale),
-        reply_to=event.message_id,
-    )
-    return True
+        return
+    try:
+        await ctx.renderer.send_document(
+            event.chat_id,
+            audio,
+            "mirza-voice.mp3",
+            caption=text("messages.listen_caption", locale=ui_locale),
+            reply_to=event.message_id,
+        )
+    except Exception:  # the audio was made (and charged): say so
+        logger.warning("listen audio could not be sent", exc_info=True)
+        await ctx.renderer.send_text(
+            event.chat_id,
+            text("messages.listen_send_failed", locale=ui_locale),
+            reply_to=event.message_id,
+        )

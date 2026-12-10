@@ -125,6 +125,8 @@ messages:
   listen_caption: "🔊 This text, read aloud"
   listen_failed: "I could not make the audio. Please try again in a moment."
   listen_no_credit: "Your credit is not enough to make the audio. Top up from «Buy coins»."
+  listen_already: "The audio of this text is being made right now; no need to tap again."
+  listen_send_failed: "The audio was made but I could not send it. Tap the button again in a moment."
   audio_too_long: "This video is too long for its audio to fit the messenger's upload limit."
   audio_rate_limited: "You requested audio several times already; please try again later."
   clip_preparing: "🎬 Making the highlight video; this may take a few minutes..."

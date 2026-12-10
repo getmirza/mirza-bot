@@ -78,20 +78,22 @@ class TestWhenShown:
         assert "ایده‌ی اصلی:" in spoken and "منبع اول" in spoken
 
     def test_a_short_result_made_from_an_original_has_it(self) -> None:
-        assert wants_listen_button(SUMMARY, derived=True)
+        assert wants_listen_button(SUMMARY, derived=True, action_name="summarize")
 
     def test_a_transcript_of_the_users_own_recording_does_not(self) -> None:
-        assert not wants_listen_button(SUMMARY, derived=False)
+        assert not wants_listen_button(SUMMARY, derived=False, action_name="summarize")
 
     def test_a_long_result_does_not(self) -> None:
-        assert not wants_listen_button("واژه " * 400, derived=True)
+        assert not wants_listen_button("واژه " * 400, True, "summarize")
 
-    @pytest.mark.parametrize("action", ["highlights", "outline", "quiz"])
+    @pytest.mark.parametrize(
+        "action", ["highlights", "outline", "quiz", "minutes", None]
+    )
     def test_lists_of_times_or_questions_do_not(self, action: str) -> None:
         assert not wants_listen_button(SUMMARY, derived=True, action_name=action)
 
     def test_an_empty_result_does_not(self) -> None:
-        assert not wants_listen_button("", derived=True)
+        assert not wants_listen_button("", derived=True, action_name="summarize")
 
 
 class TestDeliveredKeyboard:
@@ -122,6 +124,18 @@ class TestDeliveredKeyboard:
         assert "listen:get" not in self._buttons(result=SUMMARY, derived=False)
 
 
+@pytest.fixture
+def claims():
+    from apps.bots.common import action_requests
+
+    with (
+        patch.object(action_requests, "claim", AsyncMock(return_value=True)) as claim,
+        patch.object(action_requests, "release", AsyncMock()) as release,
+    ):
+        yield claim, release
+
+
+@pytest.mark.usefixtures("claims")
 class TestTap:
     async def test_other_callbacks_are_ignored(self) -> None:
         assert not await handle_listen_callback(
@@ -174,6 +188,40 @@ class TestTap:
         renderer.send_document.assert_not_awaited()
         sent = [c.args[1] for c in renderer.send_text.await_args_list]
         assert any("اعتبارت" in s for s in sent)
+
+
+class TestRepeatAndSend:
+    async def test_a_second_tap_while_it_runs_is_told_to_wait(self, claims) -> None:
+        claim, _ = claims
+        claim.return_value = False
+        renderer = AsyncMock()
+        verified, artifact = _patches(SimpleNamespace(content=SUMMARY))
+        with (
+            verified,
+            artifact,
+            patch.object(listen, "request_speech", AsyncMock()) as req,
+        ):
+            await handle_listen_callback("listen:get", _event(), _ctx(renderer), "fa")
+        req.assert_not_awaited()
+        sent = [c.args[1] for c in renderer.send_text.await_args_list]
+        assert any("لازم نیست دوباره" in s for s in sent)
+
+    async def test_a_send_failure_is_told_and_the_claim_released(self, claims) -> None:
+        _, release = claims
+        renderer = AsyncMock()
+        renderer.send_document.side_effect = RuntimeError("telegram down")
+        verified, artifact = _patches(SimpleNamespace(content=SUMMARY))
+        with (
+            verified,
+            artifact,
+            patch.object(listen, "request_speech", AsyncMock(return_value=b"mp3")),
+        ):
+            assert await handle_listen_callback(
+                "listen:get", _event(), _ctx(renderer), "fa"
+            )
+        sent = [c.args[1] for c in renderer.send_text.await_args_list]
+        assert any("ساخته شد ولی" in s for s in sent)
+        release.assert_awaited_once()
 
 
 class TestRequest:
