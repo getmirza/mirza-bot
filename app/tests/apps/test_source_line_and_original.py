@@ -107,6 +107,42 @@ async def test_summary_opens_with_title_then_source_line(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "heading", "source"),
+    [
+        (
+            "Block is organizing around shared AI-accessible knowledge.",
+            "# Summary: Block",
+            f"Source: [YouTube · 31 min]({YT})",
+        ),
+        ("متن خلاصه", "# خلاصه: Block", f"منبع: [یوتیوب · ۳۱ دقیقه]({YT})"),
+    ],
+)
+async def test_summary_labels_follow_the_language_of_the_text(
+    monkeypatch, body, heading, source
+) -> None:
+    """Owner, 12 Dec: an English summary opened with «خلاصه:» and «منبع:»."""
+
+    async def topic(*_a, **_k):
+        return "Block"
+
+    monkeypatch.setattr("apps.bots.common.titles.suggest_result_title", topic)
+    result = await routes._with_action_title(
+        body,
+        action_name="summarize",
+        locale="fa",
+        user_id="u",
+        workspace_id=None,
+        meta={
+            "origin_content_type": "youtube",
+            "origin_url": YT,
+            "source_duration_seconds": 1878,
+        },
+    )
+    assert result.startswith(f"{heading}\n{source}\n\n")
+
+
+@pytest.mark.asyncio
 async def test_only_summaries_get_a_source_line_and_chapters_get_links(
     monkeypatch,
 ) -> None:

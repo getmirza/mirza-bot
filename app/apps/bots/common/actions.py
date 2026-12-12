@@ -76,6 +76,21 @@ _ACTION_FILE_PREFIXES = {
 }
 
 
+def label_locale_for(text: str, locale: str) -> str:
+    """
+    Language for the labels around a result: the text's own, else the user's.
+
+    A summary of an English video is English, so its «خلاصه:» and «منبع:» lines
+    read «Summary:» and «Source:» (owner, 12 Dec 2026).
+    """
+    sample = (text or "")[:8000]
+    arabic = len(_ARABIC_SCRIPT_RE.findall(sample))
+    latin = len(_LATIN_LETTER_RE.findall(sample))
+    if not arabic and not latin:
+        return locale
+    return "fa" if arabic >= latin else "en"
+
+
 def action_label(action_name: str, locale: str) -> str | None:
     """Localized name of an action's result (خلاصه/جزوه/...), None if unknown."""
     language = "fa" if locale.lower().startswith("fa") else "en"

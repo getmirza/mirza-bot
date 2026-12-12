@@ -661,6 +661,7 @@ async def _with_action_title(
     """
     from apps.bots.common import actions, titles
 
+    locale = actions.label_locale_for(result, locale)
     label = actions.action_label(action_name, locale)
     meta = meta or {}
     if action_name == "summarize":
@@ -672,6 +673,8 @@ async def _with_action_title(
     topic = await titles.suggest_result_title(
         result, user_id=user_id, workspace_id=workspace_id
     )
+    if label and not locale.lower().startswith("fa"):
+        label = label[:1].upper() + label[1:]
     title = f"# {label}: {topic}" if topic else f"# {label}"
     line = (
         source_line(
