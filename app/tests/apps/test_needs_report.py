@@ -48,7 +48,7 @@ def test_late_answer_after_errors_is_not_just_solved():
     assert "(شامل 1 تست ادمین)" in body
     # Slowest first; admin is named as such; the code opens the request file.
     assert (
-        "• دیر جواب گرفت — 2 ساعت و 40 دقیقه — بله ادمین — document .pdf — /trace e5e9bc8b"
+        "• دیر جواب گرفت — 2 ساعت و 40 دقیقه — بله ادمین — document .pdf — /trace_e5e9bc8b"
         in body
     )
     assert "دیر جواب گرفت — 3 دقیقه — تلگرام 88" in body  # text over 2 minutes

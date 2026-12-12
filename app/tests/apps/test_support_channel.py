@@ -526,7 +526,7 @@ async def test_failures_lists_automatic_cases_the_alert_counts(world):
     )
     await route(admin_msg(61, "/failures", None), world.tg_ctx)
     text = world.tg.sent[-1][2]
-    assert "نگرفته: 1" in text and "/trace 89abcdef" in text
+    assert "نگرفته: 1" in text and "/trace_89abcdef" in text
 
 
 async def test_cases_and_close(world):
@@ -994,6 +994,19 @@ async def test_argument_forms_keep_working(world, monkeypatch):
     assert shown.await_args.args[2] == "5ae3419a"
     assert await route(admin_msg(81, "/close 1 بی‌جواب", None), world.tg_ctx)
     assert (await case_doc())["status"] == "resolved"
+
+
+async def test_glued_commands_work_like_spaced_ones(world, monkeypatch):
+    """``/trace_5ae3419a`` is one tappable link; it must act as ``/trace 5ae3419a``."""
+    from apps.bots.common import trace_view
+
+    await open_case_via_button(world)
+    shown = AsyncMock()
+    monkeypatch.setattr(trace_view, "show_trace", shown)
+    assert await route(admin_msg(82, "/trace_5ae3419a", None), world.tg_ctx)
+    assert shown.await_args.args[2] == "5ae3419a"
+    assert await route(admin_msg(83, "/close_1", None), world.tg_ctx)
+    assert "هنوز جواب نگرفته" in world.tg.to(TG_ADMIN)[-1][2]
 
 
 async def test_view_button_edits_the_message_into_the_card(world):

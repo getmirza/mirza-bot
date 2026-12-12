@@ -168,7 +168,7 @@ def _problem_line(why: str, item: dict[str, Any], facts: Facts) -> str:
     platform = str(item.get("platform"))
     return (
         f"• {why} — {_duration(took)} — {_PLATFORM_FA.get(platform, platform)}"
-        f" {_who(item, facts)} — {_what(item)}" + (f" — /trace {code}" if code else "")
+        f" {_who(item, facts)} — {_what(item)}" + (f" — /trace_{code}" if code else "")
     )
 
 
