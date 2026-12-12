@@ -142,6 +142,15 @@ async def test_summary_labels_follow_the_language_of_the_text(
     assert result.startswith(f"{heading}\n{source}\n\n")
 
 
+def test_a_persian_text_full_of_latin_terms_keeps_persian_labels() -> None:
+    """Owner, 12 Dec: Persian words count, not letters (API and function names)."""
+    from apps.bots.common.actions import label_locale_for
+
+    text = "ویدئو درباره‌ی authentication و authorization و middleware و deployment است."
+    assert label_locale_for(text, "fa") == "fa"
+    assert label_locale_for("Using the API with a few کلمه here", "fa") == "en"
+
+
 @pytest.mark.asyncio
 async def test_only_summaries_get_a_source_line_and_chapters_get_links(
     monkeypatch,
