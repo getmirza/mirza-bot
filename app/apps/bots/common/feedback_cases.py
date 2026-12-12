@@ -306,7 +306,8 @@ async def mark_failed(ref: str) -> int:
     ).to_list(length=None)
     matched = [
         r for r in rows
-        if failure_ref({"trace_id": r.get("trace_id"), "task_uid": r.get("task_uid")}) == wanted
+        if failure_ref({"trace_id": r.get("trace_id"), "task_uid": r.get("task_uid")}).lower()
+        == wanted
     ]
     if not matched:
         return 0
@@ -423,7 +424,7 @@ async def resolve_recovered_once(limit: int = 200) -> int:
         await collection()
         .find({
             "kind": {"$in": list(AUTO_KINDS)},
-            "status": {"$ne": "resolved"},
+            "status": {"$nin": list(CLOSED)},
             "task_uid": {"$ne": None},
             "resolution_claimed": {"$ne": True},
         })
@@ -439,7 +440,7 @@ async def resolve_recovered_once(limit: int = 200) -> int:
             {
                 "case_id": case["case_id"],
                 "kind": {"$in": list(AUTO_KINDS)},
-                "status": {"$ne": "resolved"},
+                "status": {"$nin": list(CLOSED)},
                 "resolution_claimed": {"$ne": True},
             },
             {
