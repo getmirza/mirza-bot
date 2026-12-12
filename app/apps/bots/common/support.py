@@ -865,11 +865,13 @@ async def _handle_admin(
     if await _answer_chosen_case(event, ctx, command, text_value):
         return True
     has_args = len(text_value.split()) > 1
-    if command == "/cases":
-        await _guarded(support_panel.handle_bare_command(event, ctx), "cases")
-        return True
-    if command == "/failures":
-        await _guarded(_failures(event, ctx), "failures")
+    if command in ("/cases", "/failures"):
+        job = (
+            _failures(event, ctx)
+            if command == "/failures"
+            else support_panel.handle_bare_command(event, ctx)
+        )
+        await _guarded(job, command[1:])
         return True
     if command == "/close":
         if has_args or event.reply_to is not None:

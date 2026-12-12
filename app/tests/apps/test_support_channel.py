@@ -522,7 +522,7 @@ async def test_failures_lists_automatic_cases_the_alert_counts(world):
     await feedback_cases.register(
         platform="telegram", bot_name=TG_BOT, chat_id="12", message_id="m1",
         user_id="u", platform_user_id="12", task_uid="abcdef0123456789", kind="technical",
-        trace_id="0123456789abcdef0123456789abcdef",
+        trace_id="01234567-89ab-cdef-0123-456789abcdef",
     )
     await route(admin_msg(61, "/failures", None), world.tg_ctx)
     text = world.tg.sent[-1][2]
