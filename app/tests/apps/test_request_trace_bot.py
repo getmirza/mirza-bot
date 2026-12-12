@@ -137,6 +137,7 @@ def test_render_failed_and_empty():
         trace, rows
     )
     assert "هنوز رویدادی ثبت نشده" in trace_view.render(trace, [])
+    assert f"/fail_{trace.replace('-', '')[-8:]}" in trace_view.render(trace, _rows(trace, child))
 
 
 async def test_uuid_handle_tries_task_first():

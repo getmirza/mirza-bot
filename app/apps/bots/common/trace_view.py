@@ -154,6 +154,7 @@ def render(trace_id: str, rows: list[dict]) -> str:
         f"زمان: {start.astimezone(_TEHRAN):%m-%d %H:%M:%S} تهران · "
         f"مدت کل: {_seconds((end - start).total_seconds())}",
         f"نتیجه: {_outcome(rows)}",
+        f"بستن به‌عنوان ناموفق: /fail_{code}",
     ]
     if coins or llm_cost:
         header.append(
