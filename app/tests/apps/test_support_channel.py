@@ -526,7 +526,7 @@ async def test_failures_lists_automatic_cases_the_alert_counts(world):
     )
     await route(admin_msg(61, "/failures", None), world.tg_ctx)
     text = world.tg.sent[-1][2]
-    assert "(1)" in text and "/trace 89abcdef" in text
+    assert "نگرفته: 1" in text and "/trace 89abcdef" in text
 
 
 async def test_cases_and_close(world):

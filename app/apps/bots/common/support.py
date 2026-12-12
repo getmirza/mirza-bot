@@ -922,7 +922,8 @@ async def _failures(event: MessageEvent, ctx: BotRuntimeContext) -> None:
     if not rows:
         await _admin_reply(event, ctx, "درخواست بی‌نتیجه‌ای باز نیست.")
         return
-    lines = [f"درخواست‌هایی که کاربرشان هنوز نتیجه نگرفته ({len(rows)}):"]
+    more = " (فقط قدیمی‌ترین‌ها)" if len(rows) >= 20 else ""
+    lines = [f"درخواست‌هایی که کاربرشان هنوز نتیجه نگرفته: {len(rows)}{more}"]
     for r in rows:
         ref = failure_ref({"trace_id": r.get("trace_id"), "task_uid": r.get("task_uid")})
         status = feedback_cases.LABELS.get(r.get("status"), r.get("status"))
