@@ -83,12 +83,16 @@ def label_locale_for(text: str, locale: str) -> str:
     A summary of an English video is English, so its «خلاصه:» and «منبع:» lines
     read «Summary:» and «Source:» (owner, 12 Dec 2026).
     """
-    sample = (text or "")[:8000]
-    arabic = len(_ARABIC_SCRIPT_RE.findall(sample))
-    latin = len(_LATIN_LETTER_RE.findall(sample))
-    if not arabic and not latin:
+    # Words, not letters: a Persian text full of API names stays Persian.
+    persian = latin = 0
+    for word in (text or "")[:8000].split():
+        if _ARABIC_SCRIPT_RE.search(word):
+            persian += 1
+        elif _LATIN_LETTER_RE.search(word):
+            latin += 1
+    if not persian and not latin:
         return locale
-    return "fa" if arabic >= latin else "en"
+    return "fa" if persian >= latin else "en"
 
 
 def action_label(action_name: str, locale: str) -> str | None:
