@@ -265,6 +265,30 @@ async def unresolved_failure_count() -> int:
     })
 
 
+async def open_automatic(limit: int = 20) -> list[dict]:
+    """
+    Open automatic cases, one per request: exactly what the alert counts.
+
+    ``/cases`` lists only user support threads, so this is the admin's view of
+    ``MirzaUserWithoutResult``. Oldest first, at most ``limit`` rows.
+    """
+    rows = await collection().find(
+        {"kind": {"$in": list(AUTO_KINDS)}, "status": {"$nin": list(CLOSED)}}
+    ).sort("_id", 1).to_list(length=None)
+    seen: set = set()
+    unique: list[dict] = []
+    for r in rows:
+        key = (
+            (r.get("platform"), r.get("bot_name"), r.get("chat_id"), r.get("message_id"))
+            if r.get("message_id")
+            else r["case_id"]
+        )
+        if key not in seen:
+            seen.add(key)
+            unique.append(r)
+    return unique[:limit]
+
+
 async def mark_unreachable(chat_id: object) -> int:
     """
     The user blocked the bot: close their open automatic cases honestly.

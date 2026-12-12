@@ -865,8 +865,13 @@ async def _handle_admin(
     if await _answer_chosen_case(event, ctx, command, text_value):
         return True
     has_args = len(text_value.split()) > 1
-    if command == "/cases":
-        await _guarded(support_panel.handle_bare_command(event, ctx), "cases")
+    if command in ("/cases", "/failures"):
+        job = (
+            _failures(event, ctx)
+            if command == "/failures"
+            else support_panel.handle_bare_command(event, ctx)
+        )
+        await _guarded(job, command[1:])
         return True
     if command == "/close":
         if has_args or event.reply_to is not None:
@@ -907,6 +912,23 @@ async def _case_for_admin_reply(
 
 async def _admin_reply(event: MessageEvent, ctx: BotRuntimeContext, body: str) -> None:
     await _safe_send(ctx.renderer, event.chat_id, body, reply_to=event.message_id)
+
+
+async def _failures(event: MessageEvent, ctx: BotRuntimeContext) -> None:
+    """``/failures``: the requests behind the "user without result" alert."""
+    from apps.ai.recovery import failure_ref
+
+    rows = await feedback_cases.open_automatic()
+    if not rows:
+        await _admin_reply(event, ctx, "درخواست بی‌نتیجه‌ای باز نیست.")
+        return
+    more = " (فقط قدیمی‌ترین‌ها)" if len(rows) >= 20 else ""
+    lines = [f"درخواست‌هایی که کاربرشان هنوز نتیجه نگرفته: {len(rows)}{more}"]
+    for r in rows:
+        ref = failure_ref({"trace_id": r.get("trace_id"), "task_uid": r.get("task_uid")})
+        status = feedback_cases.LABELS.get(r.get("status"), r.get("status"))
+        lines.append(f"• {status} — مسیر خطا: /trace {ref}")
+    await _admin_reply(event, ctx, "\n".join(lines))
 
 
 async def _report(event: MessageEvent, ctx: BotRuntimeContext, text_value: str) -> None:

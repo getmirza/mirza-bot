@@ -513,6 +513,22 @@ async def test_restart_keeps_mapping_and_pending(world):
     assert tg3.to(TG_USER)[-1][2].endswith("رسید")
 
 
+async def test_failures_lists_automatic_cases_the_alert_counts(world):
+    """``/cases`` shows support threads only; ``/failures`` shows what the alert counts."""
+    from apps.bots.common import feedback_cases
+
+    await route(admin_msg(60, "/failures", None), world.tg_ctx)
+    assert "بی‌نتیجه‌ای باز نیست" in world.tg.sent[-1][2]
+    await feedback_cases.register(
+        platform="telegram", bot_name=TG_BOT, chat_id="12", message_id="m1",
+        user_id="u", platform_user_id="12", task_uid="abcdef0123456789", kind="technical",
+        trace_id="01234567-89ab-cdef-0123-456789abcdef",
+    )
+    await route(admin_msg(61, "/failures", None), world.tg_ctx)
+    text = world.tg.sent[-1][2]
+    assert "نگرفته: 1" in text and "/trace 89abcdef" in text
+
+
 async def test_cases_and_close(world):
     assert await route(admin_msg(40, "/cases", None), world.tg_ctx)
     assert "هیچ پرونده‌ی باز" in world.tg.sent[-1][2]
