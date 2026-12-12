@@ -29,7 +29,7 @@ SHOW_CALLBACK = "trace:show:"
 MAX_LINES = 45
 _TEHRAN = timezone(timedelta(hours=3, minutes=30))
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-_CODE = re.compile(r"(?:کد پیگیری|Reference|trace|/trace)\s*[:：]?\s*([0-9a-fA-F]{8})\b")
+_CODE = re.compile(r"(?:کد پیگیری|Reference|trace|/trace)[\s_]*[:：]?\s*([0-9a-fA-F]{8})\b")
 _TASK = re.compile(r"(?:task|uid)\s*[:=]\s*([0-9a-f-]{36})")
 _STATUS = {"ok": "✅", "fail": "❌", "start": "▶️", "skip": "⏭", "info": "•"}
 _SERVICE = {"bot": "ربات", "ai-toolkit": "هوش", "shop": "فروشگاه"}

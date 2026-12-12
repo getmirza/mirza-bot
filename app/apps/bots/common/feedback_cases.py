@@ -122,7 +122,7 @@ async def for_task(row: dict, *, kind: str = "technical") -> dict:
                 context_text=(
                     f"گزارش نیازمند پیگیری\nreport: {case['case_id']}"
                     f"\ntask: {row['task_uid']}\nkind: {kind}"
-                    f"\nپرونده: /trace {failure_ref({**meta, 'task_uid': row['task_uid']})}"
+                    f"\nپرونده: /trace_{failure_ref({**meta, 'task_uid': row['task_uid']})}"
                 ),
             )
             await collection().update_one(

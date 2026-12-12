@@ -36,6 +36,7 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
+import re
 import time
 from collections.abc import Awaitable
 from contextlib import suppress
@@ -425,7 +426,7 @@ def _header(
 
     # A forwarded failure notice carries the request's code.
     if code := handle_from_text(text_value or ""):
-        lines.append(f"🧾 پرونده‌ی درخواست: /trace {esc(code)}")
+        lines.append(f"🧾 پرونده‌ی درخواست: /trace_{esc(code)}")
     if recent:
         lines.append("سابقه‌ی اخیر:\n" + "\n".join(esc(r) for r in recent))
     lines.append("👇 با دکمه‌های زیر جواب بده یا پرونده را ببند.")
@@ -767,11 +768,28 @@ def _is_menu_text(text_value: str) -> bool:
     return resolve_menu_action(text_value) is not None
 
 
+_GLUED_COMMAND = re.compile(r"^/(trace|close|report)_([0-9A-Za-z-]+)(@\w+)?(?=\s|$)", re.IGNORECASE)
+
+
+def _unglue(text_value: str) -> str:
+    """
+    Turn ``/trace_5ae3419a`` into ``/trace 5ae3419a``.
+
+    A command with a space is not one tappable link in Telegram or Bale, so
+    admin messages print the glued form; the handlers keep the spaced one.
+    """
+    return _GLUED_COMMAND.sub(
+        lambda m: f"/{m[1]}{m[3] or ''} {m[2]}", text_value, count=1
+    )
+
+
 async def handle_message(
     event: MessageEvent, ctx: BotRuntimeContext, text_value: str, locale: str
 ) -> bool:
     """Route support-channel messages; True when consumed. Never raises."""
     try:
+        if is_admin_chat(event.platform, event.chat_id):
+            text_value = _unglue(text_value)
         if is_admin_chat(event.platform, event.chat_id) and await _handle_admin(
             event, ctx, text_value
         ):
@@ -927,7 +945,7 @@ async def _failures(event: MessageEvent, ctx: BotRuntimeContext) -> None:
     for r in rows:
         ref = failure_ref({"trace_id": r.get("trace_id"), "task_uid": r.get("task_uid")})
         status = feedback_cases.LABELS.get(r.get("status"), r.get("status"))
-        lines.append(f"• {status} — مسیر خطا: /trace {ref}")
+        lines.append(f"• {status} — مسیر خطا: /trace_{ref}")
     await _admin_reply(event, ctx, "\n".join(lines))
 
 

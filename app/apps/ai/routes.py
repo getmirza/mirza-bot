@@ -1442,7 +1442,7 @@ async def _notify_admin_task_error(
     from apps.ai.recovery import failure_ref
 
     # The same code the user sees, so a forwarded notice and this alert meet.
-    lines.append(f"پرونده: /trace {failure_ref({**meta, 'task_uid': payload.uid})}")
+    lines.append(f"پرونده: /trace_{failure_ref({**meta, 'task_uid': payload.uid})}")
     context = "\n".join(lines)
 
     user_message_id = meta.get("reply_to_message_id")
