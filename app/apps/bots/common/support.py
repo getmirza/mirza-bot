@@ -883,22 +883,19 @@ async def _handle_admin(
     if await _answer_chosen_case(event, ctx, command, text_value):
         return True
     has_args = len(text_value.split()) > 1
-    if command in ("/cases", "/failures"):
-        job = (
-            _failures(event, ctx)
-            if command == "/failures"
-            else support_panel.handle_bare_command(event, ctx)
-        )
-        await _guarded(job, command[1:])
+    if command in ("/cases", "/failures", "/fail"):
+        jobs = {
+            "/failures": lambda: _failures(event, ctx),
+            "/fail": lambda: _fail(event, ctx, text_value),
+            "/cases": lambda: support_panel.handle_bare_command(event, ctx),
+        }
+        await _guarded(jobs[command](), command[1:])
         return True
     if command == "/close":
         if has_args or event.reply_to is not None:
             await _guarded(_close(event, ctx, text_value), "close")
         else:
             await _guarded(support_panel.handle_bare_command(event, ctx), "close")
-        return True
-    if command == "/fail":
-        await _guarded(_fail(event, ctx, text_value), "fail")
         return True
     if command == "/report":
         await _guarded(_report(event, ctx, text_value), "report")
