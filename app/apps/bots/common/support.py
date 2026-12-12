@@ -768,7 +768,7 @@ def _is_menu_text(text_value: str) -> bool:
     return resolve_menu_action(text_value) is not None
 
 
-_GLUED_COMMAND = re.compile(r"^/(trace|close|report)_([0-9A-Za-z-]+)(@\w+)?(?=\s|$)", re.IGNORECASE)
+_GLUED_COMMAND = re.compile(r"^/(trace|close|report|fail)_([0-9A-Za-z-]+)(@\w+)?(?=\s|$)", re.IGNORECASE)
 
 
 def _unglue(text_value: str) -> str:
@@ -883,13 +883,13 @@ async def _handle_admin(
     if await _answer_chosen_case(event, ctx, command, text_value):
         return True
     has_args = len(text_value.split()) > 1
-    if command in ("/cases", "/failures"):
-        job = (
-            _failures(event, ctx)
-            if command == "/failures"
-            else support_panel.handle_bare_command(event, ctx)
-        )
-        await _guarded(job, command[1:])
+    if command in ("/cases", "/failures", "/fail"):
+        jobs = {
+            "/failures": lambda: _failures(event, ctx),
+            "/fail": lambda: _fail(event, ctx, text_value),
+            "/cases": lambda: support_panel.handle_bare_command(event, ctx),
+        }
+        await _guarded(jobs[command](), command[1:])
         return True
     if command == "/close":
         if has_args or event.reply_to is not None:
@@ -945,8 +945,24 @@ async def _failures(event: MessageEvent, ctx: BotRuntimeContext) -> None:
     for r in rows:
         ref = failure_ref({"trace_id": r.get("trace_id"), "task_uid": r.get("task_uid")})
         status = feedback_cases.LABELS.get(r.get("status"), r.get("status"))
-        lines.append(f"• {status} — مسیر خطا: /trace_{ref}")
+        lines.append(f"• {status} — مسیر خطا: /trace_{ref} — بستن به‌عنوان ناموفق: /fail_{ref}")
     await _admin_reply(event, ctx, "\n".join(lines))
+
+
+async def _fail(event: MessageEvent, ctx: BotRuntimeContext, text_value: str) -> None:
+    """``/fail_CODE``: stop counting a request as pending; the user is not told."""
+    parts = text_value.split()
+    if len(parts) < 2:
+        await _admin_reply(event, ctx, "استفاده: /fail_کد (کد را از /failures بردار)")
+        return
+    closed = await feedback_cases.mark_failed(parts[1])
+    await _admin_reply(
+        event,
+        ctx,
+        f"پرونده به‌عنوان ناموفق بسته شد؛ به کاربر چیزی گفته نشد. ({closed})"
+        if closed
+        else "پرونده‌ی بازی با این کد پیدا نشد.",
+    )
 
 
 async def _report(event: MessageEvent, ctx: BotRuntimeContext, text_value: str) -> None:

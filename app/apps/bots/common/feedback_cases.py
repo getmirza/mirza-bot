@@ -28,6 +28,7 @@ LABELS = {
     "answered": "پاسخ داده‌شده",
     "resolved": "حل‌شده",
     "unreachable": "کاربر در دسترس نیست",
+    "failed": "ناموفق (بسته‌شده)",
 }
 
 
@@ -236,7 +237,7 @@ async def resolve_ready_once() -> None:
 # closed automatically.
 AUTO_KINDS = ("technical", "delivery_uncertain")
 # Statuses that need no more work from the owner.
-CLOSED = ("resolved", "unreachable")
+CLOSED = ("resolved", "unreachable", "failed")
 # A task in one of these states may still reach the user; its case waits for
 # the task's own outcome instead of closing on an unrelated newer result.
 _TASK_IN_RECOVERY = ("pending", "sending", "retry", "uncertain")
@@ -287,6 +288,36 @@ async def open_automatic(limit: int = 20) -> list[dict]:
             seen.add(key)
             unique.append(r)
     return unique[:limit]
+
+
+async def mark_failed(ref: str) -> int:
+    """
+    An admin gives up on a request: close its open automatic cases as ``failed``.
+
+    *ref* is the code ``/failures`` prints. The user is not told anything; the
+    alert stops counting the request, and the case keeps the honest status
+    "failed" instead of "resolved". Returns how many cases were closed.
+    """
+    from apps.ai.recovery import failure_ref
+
+    wanted = ref.strip().lower()
+    rows = await collection().find(
+        {"kind": {"$in": list(AUTO_KINDS)}, "status": {"$nin": list(CLOSED)}}
+    ).to_list(length=None)
+    matched = [
+        r for r in rows
+        if failure_ref({"trace_id": r.get("trace_id"), "task_uid": r.get("task_uid")}).lower()
+        == wanted
+    ]
+    if not matched:
+        return 0
+    ids = [r["case_id"] for r in matched]
+    result = await collection().update_many(
+        {"case_id": {"$in": ids}, "status": {"$nin": list(CLOSED)}},
+        {"$set": {"status": "failed", "failed_at": time.time(), "closed_at": time.time()}},
+    )
+    logger.warning("feedback_cases_failed ref=%s cases=%d", wanted, result.modified_count)
+    return result.modified_count
 
 
 async def mark_unreachable(chat_id: object) -> int:
@@ -393,7 +424,7 @@ async def resolve_recovered_once(limit: int = 200) -> int:
         await collection()
         .find({
             "kind": {"$in": list(AUTO_KINDS)},
-            "status": {"$ne": "resolved"},
+            "status": {"$nin": list(CLOSED)},
             "task_uid": {"$ne": None},
             "resolution_claimed": {"$ne": True},
         })
@@ -409,7 +440,7 @@ async def resolve_recovered_once(limit: int = 200) -> int:
             {
                 "case_id": case["case_id"],
                 "kind": {"$in": list(AUTO_KINDS)},
-                "status": {"$ne": "resolved"},
+                "status": {"$nin": list(CLOSED)},
                 "resolution_claimed": {"$ne": True},
             },
             {

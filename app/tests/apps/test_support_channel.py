@@ -529,6 +529,27 @@ async def test_failures_lists_automatic_cases_the_alert_counts(world):
     assert "نگرفته: 1" in text and "/trace_89abcdef" in text
 
 
+async def test_fail_closes_an_automatic_case_as_failed(world):
+    """``/fail_CODE`` takes a request off the alert without telling the user."""
+    from apps.bots.common import feedback_cases
+
+    await feedback_cases.register(
+        platform="telegram", bot_name=TG_BOT, chat_id="12", message_id="m1",
+        user_id="u", platform_user_id="12", task_uid="abcdef0123456789", kind="technical",
+        trace_id="01234567-89ab-cdef-0123-456789abcdef",
+    )
+    sent = len(world.tg.to("12"))
+    await route(admin_msg(70, "/fail_00000000", None), world.tg_ctx)
+    assert "پیدا نشد" in world.tg.sent[-1][2]
+    assert await feedback_cases.unresolved_failure_count() == 1
+    await route(admin_msg(71, "/fail_89abcdef", None), world.tg_ctx)
+    assert "ناموفق بسته شد" in world.tg.sent[-1][2]
+    assert await feedback_cases.unresolved_failure_count() == 0
+    assert len(world.tg.to("12")) == sent  # the user is not messaged
+    case = await feedback_cases.collection().find_one({})
+    assert case["status"] == "failed"
+
+
 async def test_cases_and_close(world):
     assert await route(admin_msg(40, "/cases", None), world.tg_ctx)
     assert "هیچ پرونده‌ی باز" in world.tg.sent[-1][2]
