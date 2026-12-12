@@ -118,6 +118,7 @@ def test_render_header_and_lines():
     assert "نوع: document .srt" in body
     assert "کاربر: <code>telegram:42</code>" in body
     assert "نتیجه: ✅ نتیجه تحویل شد" in body
+    assert f"/fail_{trace.replace('-', '')[-8:]}" in body
     assert "هزینه: 12 سکه" in body and "$0.0020" in body
     assert "مدل: m1×1" in body
     assert "↳ ربات <code>button.action</code>" in body
@@ -137,7 +138,6 @@ def test_render_failed_and_empty():
         trace, rows
     )
     assert "هنوز رویدادی ثبت نشده" in trace_view.render(trace, [])
-    assert f"/fail_{trace.replace('-', '')[-8:]}" in trace_view.render(trace, _rows(trace, child))
 
 
 async def test_uuid_handle_tries_task_first():
