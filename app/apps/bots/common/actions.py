@@ -20,6 +20,7 @@ ACTION_PROMPTS = {
     "quiz": "quiz",
     "outline": "outline",
     "highlights": "highlights",
+    "excerpt": "excerpt",
 }
 
 # Buttons that were removed but may still sit under old results: a tap answers
@@ -62,6 +63,7 @@ _ACTION_FILE_PREFIXES = {
         "quiz": "آزمون",
         "outline": "سرفصل‌ها",
         "highlights": "لحظه‌های مهم",
+        "excerpt": "گزیده‌ی سخن",
     },
     "en": {
         "summarize": "summary",
@@ -72,6 +74,7 @@ _ACTION_FILE_PREFIXES = {
         "quiz": "quiz",
         "outline": "chapters",
         "highlights": "highlights",
+        "excerpt": "excerpt",
     },
 }
 

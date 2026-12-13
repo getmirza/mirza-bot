@@ -264,7 +264,7 @@ def test_video_keyboard_groups_buttons_by_meaning() -> None:
         audio_button=True,
         subtitle_button=True,
     ) == [
-        ["action:summarize"],
+        ["action:summarize", "action:excerpt"],
         ["action:outline", "action:highlights"],
         ["action:structure", "action:minutes"],
         ["action:translate"],

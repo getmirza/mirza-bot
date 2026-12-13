@@ -214,6 +214,20 @@ async def _send_raw_transcript(
     )
 
 
+async def _excerpt_source_id(event: CallbackEvent, user_id: str) -> str | None:
+    """Return the stored text an excerpt is checked against: the one read."""
+    from apps.bots.common.context import get_artifact_by_platform_message
+
+    artifact = await get_artifact_by_platform_message(
+        event.platform,
+        str(event.chat_id),
+        str(event.message_id),
+        user_id=user_id,
+        workspace_id=None,
+    )
+    return str(artifact.id) if artifact is not None else None
+
+
 async def _submit_promptic_action(
     *,
     event: CallbackEvent,
@@ -320,6 +334,12 @@ async def _submit_promptic_action(
         **await _parent_trace(artifact),
         **_timed_source(artifact),
         **_source_facts(artifact),
+        # «گزیده‌ی سخن» is checked against this exact text when it comes back.
+        **(
+            {"excerpt_source_artifact_id": await _excerpt_source_id(event, user_id)}
+            if action_name == "excerpt"
+            else {}
+        ),
     }
     if reply_to_media := _media_reply_target(
         artifact, action_name, event.platform
