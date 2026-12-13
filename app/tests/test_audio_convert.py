@@ -38,3 +38,18 @@ async def test_a_real_wav_turns_into_ogg_with_its_duration() -> None:
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
 async def test_garbage_input_returns_none() -> None:
     assert await audio_convert.mp3_to_ogg(b"not audio at all") is None
+
+
+async def test_a_hung_ffmpeg_is_killed_on_timeout() -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    proc = MagicMock()
+    proc.returncode = None
+    proc.communicate = AsyncMock(side_effect=TimeoutError)
+    proc.wait = AsyncMock()
+    with patch.object(
+        audio_convert.asyncio, "create_subprocess_exec", AsyncMock(return_value=proc)
+    ):
+        assert await audio_convert._run(["ffmpeg"], b"x") is None
+    proc.kill.assert_called_once()
+    proc.wait.assert_awaited_once()

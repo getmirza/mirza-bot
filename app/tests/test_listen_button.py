@@ -614,3 +614,9 @@ class TestRequest:
         ):
             await listen.request_speech("سلام", "u1", None)
         assert err.value.key == "messages.listen_failed"
+
+
+def test_a_long_word_cannot_blow_up_the_title_or_split_a_half_space() -> None:
+    title, _ = listen.audio_label("x" * 500 + " دوم")
+    assert len(title) <= 60
+    assert "می\u200cخواهم" in listen.audio_label("می\u200cخواهم این را بشنوم")[0]

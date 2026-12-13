@@ -21,6 +21,7 @@ _OPUS_ARGS = ["-c:a", "libopus", "-b:a", "32k", "-application", "voip"]
 
 
 async def _run(argv: list[str], data: bytes) -> bytes | None:
+    proc = None
     try:
         proc = await asyncio.create_subprocess_exec(
             *argv,
@@ -34,6 +35,10 @@ async def _run(argv: list[str], data: bytes) -> bytes | None:
     except (TimeoutError, OSError):
         logger.warning("audio convert failed: %s", argv[0], exc_info=True)
         return None
+    finally:
+        if proc is not None and proc.returncode is None:
+            proc.kill()  # a hung ffmpeg must not outlive the call
+            await proc.wait()
     return out if proc.returncode == 0 and out else None
 
 

@@ -450,8 +450,8 @@ def audio_label(speech_text: str) -> tuple[str, str]:
     needs a unique id and a name that points to its content. The id is a hash
     of the text, so the same text always gets the same id.
     """
-    words = re.sub(r"[^\w\s]", " ", speech_text).split()
-    title = " ".join(words[:6]) or "audio"
+    words = re.sub(r"[^\w\s\u200c]", " ", speech_text).split()
+    title = " ".join(words[:6])[:60].strip() or "audio"
     short_id = hashlib.sha1(speech_text.encode()).hexdigest()[:6]
     return title, short_id
 
@@ -482,7 +482,7 @@ async def _send_audio(
     await ctx.renderer.send_document(
         event.chat_id,
         mp3,
-        f"{title} - {short_id}.mp3".replace("/", " "),
+        f"{title} - {short_id}.mp3",
         caption=caption,
         reply_to=event.message_id,
     )
