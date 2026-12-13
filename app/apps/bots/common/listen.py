@@ -24,7 +24,6 @@ from datetime import UTC, datetime, timedelta
 import httpx
 
 from apps.bots.common.audio_convert import mp3_to_ogg
-from apps.bots.common.delivery import _named_file
 from apps.bots.common.context import (
     get_artifact_by_platform_message,
     get_message_by_platform_id,
@@ -495,6 +494,8 @@ async def _send_audio(
     source_name: str | None = None,
 ) -> None:
     """Send a voice message; if it cannot be made or sent, the mp3 file."""
+    from apps.bots.common.delivery import _named_file
+
     title, short_id = audio_label(speech_text, source_name)
     voice = await mp3_to_ogg(mp3)
     if voice is not None:
