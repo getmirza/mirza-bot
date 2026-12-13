@@ -483,6 +483,38 @@ class BaleEventRenderer:
             reply_markup=markup,
         )
 
+    async def send_voice(
+        self,
+        chat_id: int | str,
+        file_data: bytes,
+        caption: str | None = None,
+        reply_to: int | str | None = None,
+        duration: int = 0,
+    ) -> object | None:
+        """Send an ogg/opus voice message through Bale's sendVoice."""
+        from io import BytesIO
+
+        from telebot import asyncio_helper, types
+
+        from apps.bots.bale.bot import BaleToken, mark_visible_send
+
+        await mark_visible_send()
+        params: dict[str, object] = {
+            "chat_id": chat_id,
+            "caption": caption or "",
+            "duration": int(duration or 0),
+        }
+        if reply_to:
+            params["reply_to_message_id"] = reply_to
+        result = await asyncio_helper._process_request(
+            BaleToken(str(self.bot.token)),
+            "sendVoice",
+            method="post",
+            params=params,
+            files={"voice": ("voice.ogg", BytesIO(file_data))},
+        )
+        return types.Message.de_json(result)
+
     async def send_upload_action(self, chat_id: int | str) -> None:
         """Show an upload-document chat action."""
         try:

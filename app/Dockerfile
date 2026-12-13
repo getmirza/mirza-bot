@@ -36,8 +36,11 @@ RUN uv pip install --system --no-cache-dir --no-deps . \
 
 FROM python:3.13-slim AS fast-server
 
-# No apt packages: pandoc (200 MB) was installed here but nothing in the bot
-# or its dependencies ever calls it.
+# ffmpeg only: the "listen" button turns mp3 into an ogg/opus voice message
+# (apps/bots/common/audio_convert.py). pandoc (200 MB) was removed earlier
+# because nothing called it.
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
 
 # Copy installed site-packages from build stage (same layer across releases),
 # then the per-release project metadata.

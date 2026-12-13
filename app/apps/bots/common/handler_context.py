@@ -125,6 +125,17 @@ class EventRenderer(Protocol):
         """Download a previously sent document by message id."""
         ...
 
+    async def send_voice(
+        self,
+        chat_id: int | str,
+        file_data: bytes,
+        caption: str | None = None,
+        reply_to: int | str | None = None,
+        duration: int = 0,
+    ) -> object | None:
+        """Send an ogg/opus voice message."""
+        ...
+
     async def delete_message(self, chat_id: int | str, message_id: int | str) -> None:
         """Delete a chat message."""
         ...

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import logging
 import re
 import time
@@ -22,6 +23,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 
+from apps.bots.common.audio_convert import mp3_to_ogg
 from apps.bots.common.context import (
     get_artifact_by_platform_message,
     get_message_by_platform_id,
@@ -430,13 +432,7 @@ async def _make_and_send(
             )
             if speech.stopped_by == "messages.listen_no_credit":
                 caption += "\n" + text(speech.stopped_by, locale=ui_locale)
-        await ctx.renderer.send_document(
-            event.chat_id,
-            speech.audio,
-            "mirza-voice.mp3",
-            caption=caption,
-            reply_to=event.message_id,
-        )
+        await _send_audio(event, ctx, speech.audio, speech_text, caption)
     except Exception:  # the audio was made (and charged): say so
         logger.warning("listen audio could not be sent", exc_info=True)
         await ctx.renderer.send_text(
@@ -444,3 +440,49 @@ async def _make_and_send(
             text("messages.listen_send_failed", locale=ui_locale),
             reply_to=event.message_id,
         )
+
+
+def audio_label(speech_text: str) -> tuple[str, str]:
+    """
+    Return ``(title, short id)`` of a read-aloud text.
+
+    Shokouhinia, 13 Dec 2026: the file must not be called "mirza-voice"; it
+    needs a unique id and a name that points to its content. The id is a hash
+    of the text, so the same text always gets the same id.
+    """
+    words = re.sub(r"[^\w\s]", " ", speech_text).split()
+    title = " ".join(words[:6]) or "audio"
+    short_id = hashlib.sha1(speech_text.encode()).hexdigest()[:6]
+    return title, short_id
+
+
+async def _send_audio(
+    event: CallbackEvent,
+    ctx: BotRuntimeContext,
+    mp3: bytes,
+    speech_text: str,
+    caption: str,
+) -> None:
+    """Send a voice message; if it cannot be made or sent, the mp3 file."""
+    title, short_id = audio_label(speech_text)
+    voice = await mp3_to_ogg(mp3)
+    if voice is not None:
+        ogg, seconds = voice
+        try:
+            await ctx.renderer.send_voice(
+                event.chat_id,
+                ogg,
+                caption=f"🔊 {title}\n#{short_id}\n{caption}",
+                reply_to=event.message_id,
+                duration=seconds,
+            )
+            return
+        except Exception:
+            logger.warning("listen voice not sent, sending the file", exc_info=True)
+    await ctx.renderer.send_document(
+        event.chat_id,
+        mp3,
+        f"{title} - {short_id}.mp3".replace("/", " "),
+        caption=caption,
+        reply_to=event.message_id,
+    )
