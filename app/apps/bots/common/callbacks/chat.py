@@ -36,7 +36,9 @@ def _timed_source(artifact: object | None) -> dict:
 _TIMED_ACTIONS = frozenset({"outline", "highlights"})
 
 
-def _media_reply_target(artifact: object | None, action_name: str) -> str | None:
+def _media_reply_target(
+    artifact: object | None, action_name: str, platform: str = "telegram"
+) -> str | None:
     """
     Return the message of the voice or video a timed result must reply to.
 
@@ -45,7 +47,8 @@ def _media_reply_target(artifact: object | None, action_name: str) -> str | None
     None when the media is not a message in this chat (a link), so the result
     replies where it did.
     """
-    if action_name not in _TIMED_ACTIONS or artifact is None:
+    # Only Telegram turns a time into a tap; elsewhere keep the normal reply.
+    if platform != "telegram" or action_name not in _TIMED_ACTIONS or artifact is None:
         return None
     media_id = (getattr(artifact, "meta_data", None) or {}).get("media_message_id")
     return str(media_id) if media_id else None
@@ -318,7 +321,9 @@ async def _submit_promptic_action(
         **_timed_source(artifact),
         **_source_facts(artifact),
     }
-    if reply_to_media := _media_reply_target(artifact, action_name):
+    if reply_to_media := _media_reply_target(
+        artifact, action_name, event.platform
+    ):
         meta["reply_to_message_id"] = reply_to_media
         meta["timed_media_message_id"] = reply_to_media
     await _run_promptic_action(

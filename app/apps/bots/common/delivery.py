@@ -116,12 +116,9 @@ def _actions_keyboard(content_type: str, **kwargs) -> kb.InlineKeyboard:
     audio_button = bool(kwargs.get("audio_button", False))
     subtitle_button = bool(kwargs.get("subtitle_button", False))
     # Chapters and key moments carry times: only under a spoken source's own
-    # transcript, and for now only where a time in a reply plays the media.
-    timed_buttons = (
-        kb.is_speech_source(kind)
-        and not facts.derived
-        and facts.platform == "telegram"
-    )
+    # transcript. On Bale a time does not play the media, but the timed text is
+    # still worth having (owner, 2026-12-13).
+    timed_buttons = kb.is_speech_source(kind) and not facts.derived
     keyboard = kb.md_result_keyboard(
         content_type,
         result=facts.result,

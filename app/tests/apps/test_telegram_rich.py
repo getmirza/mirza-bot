@@ -227,10 +227,12 @@ def _buttons(platform: str, source: str, derived: bool) -> list[str]:
     return [b.callback_data for row in keyboard.rows for b in row]
 
 
-def test_chapters_button_only_under_a_voice_transcript_on_telegram() -> None:
+def test_chapters_button_only_under_a_voice_transcript() -> None:
     assert "action:outline" in _buttons("telegram", "voice", derived=False)
     assert "action:outline" in _buttons("telegram", "audio", derived=False)
-    assert "action:outline" not in _buttons("bale", "voice", derived=False)
+    # Bale has no tap-to-play, but the timed text is still worth delivering.
+    assert "action:outline" in _buttons("bale", "voice", derived=False)
+    assert "action:highlights" in _buttons("bale", "audio", derived=False)
     assert "action:outline" not in _buttons("telegram", "voice", derived=True)
     assert "action:outline" not in _buttons("telegram", "pdf", derived=False)
 

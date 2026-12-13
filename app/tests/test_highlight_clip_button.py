@@ -212,6 +212,34 @@ class TestCallback:
         sent_texts = [c.args[1] for c in renderer.send_text.await_args_list]
         assert not any("clip_send_failed" in t or "نتونستم" in t for t in sent_texts[1:])
 
+    async def test_a_renderer_without_video_sends_the_cut_as_a_file(self) -> None:
+        # Bale has no video send: the cut goes out as a file, with its moments.
+        renderer = SimpleNamespace(
+            send_text=AsyncMock(),
+            send_document=AsyncMock(return_value=SimpleNamespace(message_id=88)),
+        )
+        verified, artifact = _patches(_artifact())
+        with (
+            verified,
+            artifact,
+            patch.object(Settings, "highlight_clip_users", "u1"),
+            patch.object(
+                highlight_clip,
+                "request_clip",
+                AsyncMock(
+                    return_value={
+                        "url": "u", "filename": "h.mp4",
+                        "offsets": [0.4, 20.0, None],
+                    }
+                ),
+            ),
+            patch.object(highlight_clip, "download_to_file", AsyncMock(side_effect=_write)),
+        ):
+            await handle_clip_callback("clip:highlights", _event(), _ctx(renderer), "fa")
+        doc = renderer.send_document.await_args
+        assert doc.args[1] == b"mp4" and doc.args[2] == "h.mp4"
+        assert renderer.send_text.await_args.kwargs["reply_to"] == 88
+
     async def test_other_callbacks_are_ignored(self) -> None:
         assert not await handle_clip_callback(
             "audio:get", _event("audio:get"), _ctx(AsyncMock()), "fa"

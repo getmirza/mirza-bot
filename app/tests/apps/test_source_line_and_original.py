@@ -338,6 +338,8 @@ def test_timed_results_reply_to_the_media_so_times_are_tappable() -> None:
     assert chat_callbacks._media_reply_target(voice, "summarize") is None
     assert chat_callbacks._media_reply_target(_artifact(), "outline") is None
     assert chat_callbacks._media_reply_target(None, "outline") is None
+    # A time taps only on Telegram; Bale keeps the normal reply.
+    assert chat_callbacks._media_reply_target(voice, "outline", "bale") is None
 
 
 class _CopyRenderer:
