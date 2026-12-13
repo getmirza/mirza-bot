@@ -267,13 +267,13 @@ def test_video_keyboard_groups_buttons_by_meaning() -> None:
         ["action:summarize", "action:excerpt"],
         ["action:outline", "action:highlights"],
         ["action:structure", "action:minutes"],
-        ["action:translate"],
+        ["action:tree", "action:translate"],
         ["audio:get", "subtitle:menu"],
         ["convert:menu:promptic", "note:save"],
     ]
 
 
-def test_voice_keyboard_text_rows_pair_up_and_translate_stands_last() -> None:
+def test_voice_keyboard_text_rows_pair_up_and_translate_ends_them() -> None:
     rows = _layout(
         has_original=False,
         minutes_button=True,
@@ -283,5 +283,5 @@ def test_voice_keyboard_text_rows_pair_up_and_translate_stands_last() -> None:
     assert rows[1] == ["action:outline", "action:highlights"]
     assert rows[2:4] == [
         ["action:structure", "action:minutes"],
-        ["action:translate"],
+        ["action:tree", "action:translate"],
     ]

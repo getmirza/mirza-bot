@@ -21,6 +21,7 @@ ACTION_PROMPTS = {
     "outline": "outline",
     "highlights": "highlights",
     "excerpt": "excerpt",
+    "tree": "meaning_tree",
 }
 
 # Buttons that were removed but may still sit under old results: a tap answers
@@ -64,6 +65,7 @@ _ACTION_FILE_PREFIXES = {
         "outline": "سرفصل‌ها",
         "highlights": "لحظه‌های مهم",
         "excerpt": "گزیده‌ی سخن",
+        "tree": "درخت معنا",
     },
     "en": {
         "summarize": "summary",
@@ -75,6 +77,7 @@ _ACTION_FILE_PREFIXES = {
         "outline": "chapters",
         "highlights": "highlights",
         "excerpt": "excerpt",
+        "tree": "meaning tree",
     },
 }
 
