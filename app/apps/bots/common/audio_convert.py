@@ -37,6 +37,15 @@ async def _run(argv: list[str], data: bytes) -> bytes | None:
     return out if proc.returncode == 0 and out else None
 
 
+def _ogg_seconds(ogg: bytes) -> int:
+    """Length of an ogg/opus file: the last page's granule position at 48 kHz."""
+    last = ogg.rfind(b"OggS")
+    if last < 0 or len(ogg) < last + 14:
+        return 0
+    granule = int.from_bytes(ogg[last + 6 : last + 14], "little", signed=True)
+    return max(0, round(granule / 48000))
+
+
 async def mp3_to_ogg(mp3: bytes) -> tuple[bytes, int] | None:
     """Return ``(ogg opus bytes, seconds)``, or None when it cannot be done."""
     if not mp3 or not shutil.which("ffmpeg"):
@@ -47,22 +56,4 @@ async def mp3_to_ogg(mp3: bytes) -> tuple[bytes, int] | None:
     )
     if not ogg:
         return None
-    seconds = 0
-    probed = await _run(
-        [
-            "ffprobe",
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "csv=p=0",
-            "pipe:0",
-        ],
-        ogg,
-    )
-    try:
-        seconds = round(float((probed or b"0").decode().strip() or 0))
-    except ValueError:
-        seconds = 0
-    return ogg, seconds
+    return ogg, _ogg_seconds(ogg)
