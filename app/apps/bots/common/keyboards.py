@@ -201,6 +201,8 @@ def md_result_keyboard(
         )
     if quiz_button:
         actions.append(InlineButton(button("quiz"), callback_data="action:quiz"))
+    if not result or len(result.split()) > SHORT_TEXT_WORDS:
+        actions.append(InlineButton(button("tree"), callback_data="action:tree"))
     actions.append(
         InlineButton(button("translate"), callback_data="action:translate")
     )
