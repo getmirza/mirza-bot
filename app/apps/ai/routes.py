@@ -664,6 +664,8 @@ async def _with_action_title(
     locale = actions.label_locale_for(result, locale)
     label = actions.action_label(action_name, locale)
     meta = meta or {}
+    if meta.get("excerpt_none"):
+        return result
     if action_name == "summarize":
         result = separate_summary_ending(result)
     if action_name in {"outline", "highlights"}:
@@ -689,6 +691,22 @@ async def _with_action_title(
     return f"{title}\n{line}\n\n{result}" if line else f"{title}\n\n{result}"
 
 
+async def _checked_excerpt(result: str, meta: dict, locale: str) -> str:
+    """
+    «گزیده‌ی سخن»: only passages of the stored text, here and in what is saved.
+
+    Nothing that cannot be checked is shown; a reply with no true passage
+    becomes a short note (and the title step leaves it alone).
+    """
+    from apps.bots.common.excerpt import verified_excerpt
+
+    verified = await verified_excerpt(result, meta.get("excerpt_source_artifact_id"))
+    if verified is None:
+        meta["excerpt_none"] = True
+        return text("messages.excerpt_none", locale=locale)
+    return verified
+
+
 async def _deliver_completed_content(
     *,
     payload: TaskWebhookPayload,
@@ -711,6 +729,8 @@ async def _deliver_completed_content(
     )
 
     provider_meta = payload.provider_meta or {}
+    if str(meta.get("action_name") or "") == "excerpt":
+        result = artifact_content = await _checked_excerpt(result, meta, str(locale))
     content_type, effective_source_type = resolve_delivered_origin(
         content_type, meta, provider_meta
     )

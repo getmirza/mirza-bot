@@ -19,7 +19,9 @@ from utils.prom import REGISTRY, Counter
 logger = logging.getLogger(__name__)
 
 NOTES_ACTIONS = frozenset({"structure", "format_notes"})
-NON_STUDY_ACTIONS = frozenset({"summarize", "translate", "minutes", "cleanup", "quiz"})
+NON_STUDY_ACTIONS = frozenset(
+    {"summarize", "translate", "minutes", "cleanup", "quiz", "excerpt"}
+)
 VIDEO_SOURCE_EXTENSIONS = frozenset({"mp4", "mov", "mkv", "webm", "avi", "m4v", "video"})
 SOCIAL_VIDEO_SOURCES = frozenset({"x_video", "instagram_video"})
 
@@ -246,6 +248,7 @@ def audit_and_sanitize_keyboard(
         disallowed["action:highlights"] = "highlights_on_non_speech"
     if short_text:
         disallowed["action:summarize"] = "summarize_on_short"
+        disallowed["action:excerpt"] = "summarize_on_short"
 
     violations: list[str] = []
     cleaned_rows: list[list[kb.InlineButton]] = []

@@ -168,17 +168,18 @@ def md_result_keyboard(
         rows.append(
             [InlineButton(button("highlight_clip"), callback_data="clip:highlights")]
         )
-    first_row = []
     if has_original:
-        first_row.append(
-            InlineButton(button("raw_transcript"), callback_data="action:raw_transcript")
+        rows.append(
+            [InlineButton(button("raw_transcript"), callback_data="action:raw_transcript")]
         )
     if not result or len(result.split()) > SHORT_TEXT_WORDS:
-        first_row.append(
-            InlineButton(button("summarize"), callback_data="action:summarize")
+        # Two ways to shorten a text: say it again, or pick its own passages.
+        rows.append(
+            [
+                InlineButton(button("summarize"), callback_data="action:summarize"),
+                InlineButton(button("excerpt"), callback_data="action:excerpt"),
+            ]
         )
-    if first_row:
-        rows.append(first_row)
     # Chapters and key moments are the two ways into a recording's times: one row.
     timed_row = []
     if outline_button:
