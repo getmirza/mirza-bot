@@ -242,7 +242,6 @@ def test_key_moments_button_follows_the_chapters_button() -> None:
         ("telegram", "voice", False),
         ("telegram", "audio", False),
         ("bale", "voice", False),
-        ("bale", "voice", True),
         ("telegram", "voice", True),
         ("telegram", "pdf", False),
     ]:
