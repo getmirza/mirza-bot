@@ -414,9 +414,12 @@ async def _make_and_send(
     usso_uid: str,
     workspace_id: str | None,
 ) -> None:
+    # The title is made while the voice is: it must not add to the wait.
+    title_task = asyncio.create_task(make_title(speech_text, usso_uid))
     try:
         speech = await speak_long_text(speech_text, usso_uid, workspace_id)
     except ListenError as exc:
+        title_task.cancel()
         await ctx.renderer.send_text(
             event.chat_id, text(exc.key, locale=ui_locale), reply_to=event.message_id
         )
@@ -432,7 +435,16 @@ async def _make_and_send(
             )
             if speech.stopped_by == "messages.listen_no_credit":
                 caption += "\n" + text(speech.stopped_by, locale=ui_locale)
-        await _send_audio(event, ctx, speech.audio, speech_text, caption)
+        source_name = await _source_name(event, usso_uid, workspace_id)
+        await _send_audio(
+            event,
+            ctx,
+            speech.audio,
+            speech_text,
+            caption,
+            source_name,
+            await title_task,
+        )
     except Exception:  # the audio was made (and charged): say so
         logger.warning("listen audio could not be sent", exc_info=True)
         await ctx.renderer.send_text(
@@ -442,18 +454,92 @@ async def _make_and_send(
         )
 
 
-def audio_label(speech_text: str) -> tuple[str, str]:
+def audio_label(
+    speech_text: str, source_name: str | None = None, model_title: str | None = None
+) -> tuple[str, str]:
     """
     Return ``(title, short id)`` of a read-aloud text.
 
     Shokouhinia, 13 Dec 2026: the file must not be called "mirza-voice"; it
-    needs a unique id and a name that points to its content. The id is a hash
-    of the text, so the same text always gets the same id.
+    needs a unique id and a name that points to its content. The title is the
+    toolkit's title prompt; if that gave nothing, the one every delivered file
+    gets (resolve_result_base_name): the result's own stored title, else its
+    first heading or line. The id is a hash of the
+    text, so the same text always gets the same id.
     """
-    words = re.sub(r"[^\w\s\u200c]", " ", speech_text).split()
-    title = " ".join(words[:6])[:60].strip() or "audio"
-    short_id = hashlib.sha1(speech_text.encode()).hexdigest()[:6]
-    return title, short_id
+    from apps.bots.common.delivery import (
+        _strip_real_extension,
+        resolve_result_base_name,
+    )
+
+    title = model_title or resolve_result_base_name(
+        hint=source_name, content=speech_text, fallback="audio"
+    )
+    title = _strip_real_extension(title)[:80].strip() or "audio"
+    return title, hashlib.sha1(speech_text.encode()).hexdigest()[:6]
+
+
+TITLE_PROMPT = "file_title"  # the toolkit's naming prompt (also names Qalam files)
+TITLE_TIMEOUT_SECONDS = 8.0
+_TITLE_QUOTES = "\"'«»“”‘’`"
+MAX_TITLE_WORDS = 8
+
+
+def _clean_title(raw: str | None) -> str | None:
+    """One short line out of a model answer: no quotes, label or end dot."""
+    line = next((row for row in (raw or "").splitlines() if row.strip()), "")
+    line = line.strip().lstrip("#").strip(_TITLE_QUOTES + " .،,:;؛!؟?-")
+    words = line.split()
+    return " ".join(words[:MAX_TITLE_WORDS])[:80].strip() or None
+
+
+async def make_title(speech_text: str, user_id: str) -> str | None:
+    """
+    Name the audio with the toolkit's title prompt, or None.
+
+    Owner, 13 Dec 2026: use the proper titling prompt, not the first words. It
+    is a cheap, fast prompt; a slow or failed one only means the caller falls
+    back to the result's stored title.
+    """
+    from apps.ai.clients import PrompticClient
+
+    try:
+        raw = await asyncio.wait_for(
+            PrompticClient.execute_sync(
+                TITLE_PROMPT,
+                {"content": speech_text[:4000], "language": "auto"},
+                user_id=user_id,
+            ),
+            timeout=TITLE_TIMEOUT_SECONDS,
+        )
+    except Exception:
+        logger.info("listen title prompt unavailable", exc_info=True)
+        return None
+    return _clean_title(raw)
+
+
+async def _source_name(
+    event: CallbackEvent, user_id: str, workspace_id: str | None
+) -> str | None:
+    """The stored title of the tapped result, if it has a meaningful one."""
+    try:
+        artifact = await get_artifact_by_platform_message(
+            event.platform,
+            str(event.chat_id),
+            str(event.message_id),
+            user_id=user_id,
+            workspace_id=workspace_id,
+        )
+    except Exception:
+        logger.debug("listen: no stored title", exc_info=True)
+        return None
+    for name in (
+        getattr(artifact, "base_name", None),
+        getattr(artifact, "original_name", None),
+    ):
+        if isinstance(name, str) and name:
+            return name
+    return None
 
 
 async def _send_audio(
@@ -462,9 +548,13 @@ async def _send_audio(
     mp3: bytes,
     speech_text: str,
     caption: str,
+    source_name: str | None = None,
+    model_title: str | None = None,
 ) -> None:
     """Send a voice message; if it cannot be made or sent, the mp3 file."""
-    title, short_id = audio_label(speech_text)
+    from apps.bots.common.delivery import _named_file
+
+    title, short_id = audio_label(speech_text, source_name, model_title)
     voice = await mp3_to_ogg(mp3)
     if voice is not None:
         ogg, seconds = voice
@@ -482,7 +572,7 @@ async def _send_audio(
     await ctx.renderer.send_document(
         event.chat_id,
         mp3,
-        f"{title} - {short_id}.mp3",
+        _named_file(f"{title} - {short_id}", ".mp3"),
         caption=caption,
         reply_to=event.message_id,
     )

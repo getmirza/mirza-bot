@@ -258,12 +258,44 @@ class TestTap:
             await handle_listen_callback("listen:get", _event(), _ctx(renderer), "fa")
         renderer.send_document.assert_awaited_once()
 
-    def test_the_file_name_has_a_title_and_a_stable_id(self) -> None:
-        title, short_id = listen.audio_label("سلام دنیا، این یک متن آزمایشی است.")
-        assert title.startswith("سلام دنیا")
+    def test_the_title_is_the_results_own_stored_title(self) -> None:
+        """Owner, 13 Dec: not the first six words; use the normal titling."""
+        text = "این متن با جمله‌ی بلندی شروع می‌شود که عنوان خوبی نیست"
+        title, short_id = listen.audio_label(text, "خلاصه - گفت‌وگو درباره‌ی مرجعیت")
+        assert title == "خلاصه - گفت‌وگو درباره‌ی مرجعیت"
         assert len(short_id) == 6
-        assert listen.audio_label("سلام دنیا، این یک متن آزمایشی است.")[1] == short_id
+        assert listen.audio_label(text)[1] == short_id
         assert listen.audio_label("متن دیگر")[1] != short_id
+
+    def test_a_long_or_file_like_stored_title_is_trimmed(self) -> None:
+        assert len(listen.audio_label("متن", "کلمه " * 60)[0]) <= 80
+        assert listen.audio_label("متن", "lecture.mp4")[0] == "lecture"
+
+    def test_a_machine_made_name_falls_back_to_the_text(self) -> None:
+        title, _ = listen.audio_label("# تاریخ مرجعیت\n\nمتن", "voice.ogg")
+        assert title == "تاریخ مرجعیت"
+
+    def test_the_title_prompt_wins_over_the_stored_title(self) -> None:
+        title, _ = listen.audio_label("متن", "خلاصه - x", "عنوان از پرامپت")
+        assert title == "عنوان از پرامپت"
+
+    def test_a_model_answer_is_cleaned_to_one_short_line(self) -> None:
+        assert listen._clean_title('"آینده‌ی مرجعیت شیعه."\nتوضیح') == "آینده‌ی مرجعیت شیعه"
+        assert listen._clean_title("   ") is None
+        assert len(listen._clean_title("کلمه " * 30).split()) == 8
+
+    async def test_make_title_uses_the_prompt_and_survives_its_failure(self) -> None:
+        ok = AsyncMock(return_value="عنوان خوب")
+        with patch("apps.ai.clients.PrompticClient.execute_sync", ok):
+            assert await listen.make_title("متن", "u1") == "عنوان خوب"
+        assert ok.await_args.args[0] == "file_title"
+        bad = AsyncMock(side_effect=RuntimeError("down"))
+        with patch("apps.ai.clients.PrompticClient.execute_sync", bad):
+            assert await listen.make_title("متن", "u1") is None
+
+    def test_without_a_stored_title_it_uses_the_heading(self) -> None:
+        title, _ = listen.audio_label("# تاریخ مرجعیت\n\nمتن بلند و ادامه دارد.")
+        assert title == "تاریخ مرجعیت"
 
     async def _tap_with(self, speak: AsyncMock) -> AsyncMock:
         renderer = AsyncMock()
@@ -614,9 +646,3 @@ class TestRequest:
         ):
             await listen.request_speech("سلام", "u1", None)
         assert err.value.key == "messages.listen_failed"
-
-
-def test_a_long_word_cannot_blow_up_the_title_or_split_a_half_space() -> None:
-    title, _ = listen.audio_label("x" * 500 + " دوم")
-    assert len(title) <= 60
-    assert "می\u200cخواهم" in listen.audio_label("می\u200cخواهم این را بشنوم")[0]
