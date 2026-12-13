@@ -267,6 +267,14 @@ class TestTap:
         assert listen.audio_label(text)[1] == short_id
         assert listen.audio_label("متن دیگر")[1] != short_id
 
+    def test_a_long_or_file_like_stored_title_is_trimmed(self) -> None:
+        assert len(listen.audio_label("متن", "کلمه " * 60)[0]) <= 80
+        assert listen.audio_label("متن", "lecture.mp4")[0] == "lecture"
+
+    def test_a_machine_made_name_falls_back_to_the_text(self) -> None:
+        title, _ = listen.audio_label("# تاریخ مرجعیت\n\nمتن", "voice.ogg")
+        assert title == "تاریخ مرجعیت"
+
     def test_the_title_prompt_wins_over_the_stored_title(self) -> None:
         title, _ = listen.audio_label("متن", "خلاصه - x", "عنوان از پرامپت")
         assert title == "عنوان از پرامپت"
@@ -288,7 +296,6 @@ class TestTap:
     def test_without_a_stored_title_it_uses_the_heading(self) -> None:
         title, _ = listen.audio_label("# تاریخ مرجعیت\n\nمتن بلند و ادامه دارد.")
         assert title == "تاریخ مرجعیت"
-
 
     async def _tap_with(self, speak: AsyncMock) -> AsyncMock:
         renderer = AsyncMock()

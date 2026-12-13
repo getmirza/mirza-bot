@@ -467,11 +467,15 @@ def audio_label(
     first heading or line. The id is a hash of the
     text, so the same text always gets the same id.
     """
-    from apps.bots.common.delivery import resolve_result_base_name
+    from apps.bots.common.delivery import (
+        _strip_real_extension,
+        resolve_result_base_name,
+    )
 
     title = model_title or resolve_result_base_name(
         hint=source_name, content=speech_text, fallback="audio"
     )
+    title = _strip_real_extension(title)[:80].strip() or "audio"
     return title, hashlib.sha1(speech_text.encode()).hexdigest()[:6]
 
 
