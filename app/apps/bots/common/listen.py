@@ -24,6 +24,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 
 from apps.bots.common.audio_convert import mp3_to_ogg
+from apps.bots.common.delivery import _named_file
 from apps.bots.common.context import (
     get_artifact_by_platform_message,
     get_message_by_platform_id,
@@ -432,7 +433,8 @@ async def _make_and_send(
             )
             if speech.stopped_by == "messages.listen_no_credit":
                 caption += "\n" + text(speech.stopped_by, locale=ui_locale)
-        await _send_audio(event, ctx, speech.audio, speech_text, caption)
+        source_name = await _source_name(event, usso_uid, workspace_id)
+        await _send_audio(event, ctx, speech.audio, speech_text, caption, source_name)
     except Exception:  # the audio was made (and charged): say so
         logger.warning("listen audio could not be sent", exc_info=True)
         await ctx.renderer.send_text(
@@ -442,18 +444,46 @@ async def _make_and_send(
         )
 
 
-def audio_label(speech_text: str) -> tuple[str, str]:
+def audio_label(speech_text: str, source_name: str | None = None) -> tuple[str, str]:
     """
     Return ``(title, short id)`` of a read-aloud text.
 
     Shokouhinia, 13 Dec 2026: the file must not be called "mirza-voice"; it
-    needs a unique id and a name that points to its content. The id is a hash
-    of the text, so the same text always gets the same id.
+    needs a unique id and a name that points to its content. The title is the
+    one every delivered file gets (resolve_result_base_name): the result's own
+    stored title, else its first heading or line. The id is a hash of the
+    text, so the same text always gets the same id.
     """
-    words = re.sub(r"[^\w\s\u200c]", " ", speech_text).split()
-    title = " ".join(words[:6])[:60].strip() or "audio"
-    short_id = hashlib.sha1(speech_text.encode()).hexdigest()[:6]
-    return title, short_id
+    from apps.bots.common.delivery import resolve_result_base_name
+
+    title = resolve_result_base_name(
+        hint=source_name, content=speech_text, fallback="audio"
+    )
+    return title, hashlib.sha1(speech_text.encode()).hexdigest()[:6]
+
+
+async def _source_name(
+    event: CallbackEvent, user_id: str, workspace_id: str | None
+) -> str | None:
+    """The stored title of the tapped result, if it has a meaningful one."""
+    try:
+        artifact = await get_artifact_by_platform_message(
+            event.platform,
+            str(event.chat_id),
+            str(event.message_id),
+            user_id=user_id,
+            workspace_id=workspace_id,
+        )
+    except Exception:
+        logger.debug("listen: no stored title", exc_info=True)
+        return None
+    for name in (
+        getattr(artifact, "base_name", None),
+        getattr(artifact, "original_name", None),
+    ):
+        if isinstance(name, str) and name:
+            return name
+    return None
 
 
 async def _send_audio(
@@ -462,9 +492,10 @@ async def _send_audio(
     mp3: bytes,
     speech_text: str,
     caption: str,
+    source_name: str | None = None,
 ) -> None:
     """Send a voice message; if it cannot be made or sent, the mp3 file."""
-    title, short_id = audio_label(speech_text)
+    title, short_id = audio_label(speech_text, source_name)
     voice = await mp3_to_ogg(mp3)
     if voice is not None:
         ogg, seconds = voice
@@ -482,7 +513,7 @@ async def _send_audio(
     await ctx.renderer.send_document(
         event.chat_id,
         mp3,
-        f"{title} - {short_id}.mp3",
+        _named_file(f"{title} - {short_id}", ".mp3"),
         caption=caption,
         reply_to=event.message_id,
     )
