@@ -209,8 +209,61 @@ class TestTap:
             )
         speak.assert_awaited_once_with(speakable_text(SUMMARY), "u1", "ws1")
         args = renderer.send_document.await_args
-        assert args.args[:3] == (1, b"mp3", "mirza-voice.mp3")
+        assert args.args[0] == 1
+        assert args.args[1] == b"mp3"
+        assert args.args[2].endswith(".mp3")
+        assert "mirza-voice" not in args.args[2]
         assert args.kwargs["reply_to"] == 2
+
+    async def test_sends_a_voice_message_when_the_audio_converts(self) -> None:
+        """Shokouhinia, 13 Dec: a voice message plays with the speed button."""
+        renderer = AsyncMock()
+        verified, artifact, message = _patches(SUMMARY)
+        with (
+            verified,
+            artifact,
+            message,
+            patch.object(
+                listen,
+                "speak_long_text",
+                AsyncMock(return_value=listen.Speech(b"mp3", 1, 1)),
+            ),
+            patch.object(listen, "mp3_to_ogg", AsyncMock(return_value=(b"ogg", 7))),
+        ):
+            await handle_listen_callback("listen:get", _event(), _ctx(renderer), "fa")
+        voice = renderer.send_voice.await_args
+        assert voice.args[:2] == (1, b"ogg")
+        assert voice.kwargs["duration"] == 7
+        assert voice.kwargs["reply_to"] == 2
+        title, short_id = listen.audio_label(speakable_text(SUMMARY))
+        assert title in voice.kwargs["caption"]
+        assert f"#{short_id}" in voice.kwargs["caption"]
+        renderer.send_document.assert_not_awaited()
+
+    async def test_a_voice_that_cannot_be_sent_falls_back_to_the_file(self) -> None:
+        renderer = AsyncMock()
+        renderer.send_voice.side_effect = RuntimeError("boom")
+        verified, artifact, message = _patches(SUMMARY)
+        with (
+            verified,
+            artifact,
+            message,
+            patch.object(
+                listen,
+                "speak_long_text",
+                AsyncMock(return_value=listen.Speech(b"mp3", 1, 1)),
+            ),
+            patch.object(listen, "mp3_to_ogg", AsyncMock(return_value=(b"ogg", 7))),
+        ):
+            await handle_listen_callback("listen:get", _event(), _ctx(renderer), "fa")
+        renderer.send_document.assert_awaited_once()
+
+    def test_the_file_name_has_a_title_and_a_stable_id(self) -> None:
+        title, short_id = listen.audio_label("سلام دنیا، این یک متن آزمایشی است.")
+        assert title.startswith("سلام دنیا")
+        assert len(short_id) == 6
+        assert listen.audio_label("سلام دنیا، این یک متن آزمایشی است.")[1] == short_id
+        assert listen.audio_label("متن دیگر")[1] != short_id
 
     async def _tap_with(self, speak: AsyncMock) -> AsyncMock:
         renderer = AsyncMock()
@@ -561,3 +614,9 @@ class TestRequest:
         ):
             await listen.request_speech("سلام", "u1", None)
         assert err.value.key == "messages.listen_failed"
+
+
+def test_a_long_word_cannot_blow_up_the_title_or_split_a_half_space() -> None:
+    title, _ = listen.audio_label("x" * 500 + " دوم")
+    assert len(title) <= 60
+    assert "می\u200cخواهم" in listen.audio_label("می\u200cخواهم این را بشنوم")[0]

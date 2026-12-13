@@ -467,6 +467,26 @@ class KurigramEventRenderer:
             **thread_kwargs(chat_id),
         )
 
+    async def send_voice(
+        self,
+        chat_id: int | str,
+        file_data: bytes,
+        caption: str | None = None,
+        reply_to: int | str | None = None,
+        duration: int = 0,
+    ) -> object | None:
+        """Send an ogg/opus voice message (plays with the speed button)."""
+        voice = BytesIO(file_data)
+        voice.name = "voice.ogg"
+        return await self.client.send_voice(
+            _peer_id(chat_id),
+            voice=voice,
+            caption=caption or "",
+            duration=int(duration or 0),
+            reply_to_message_id=int(reply_to) if reply_to else None,
+            **thread_kwargs(chat_id),
+        )
+
     async def send_document(
         self,
         chat_id: int | str,
