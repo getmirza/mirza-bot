@@ -441,6 +441,60 @@ async def test_finish_async_publish_publishes_and_clears_proposal() -> None:
     assert "تصویر پیش‌فرض" not in renderer.edit_message.await_args.args[2]
 
 
+@pytest.mark.asyncio
+async def test_finish_async_publish_accepts_style_written_as_type() -> None:
+    # Real draft (2026-12-13): the model wrote {"_type": "h2"} / {"_type":
+    # "normal"} instead of {"_type": "block", "style": ...}; the quality gate
+    # counted 0 headings and the admin got a needless retry prompt.
+    renderer = AsyncMock()
+    article_json = json.dumps(
+        {
+            "title": "T",
+            "excerpt": "E",
+            "slug": "t",
+            "limitations": ["Not suitable for binary input"],
+            "sources": [
+                {"title": "Docs", "url": "https://example.com/docs"},
+                {"title": "Repo", "url": "https://github.com/example/repo"},
+                {"title": "Release", "url": "https://example.com/releases"},
+            ],
+            "content": [
+                *[
+                    {"_type": "h2", "children": [{"_type": "span", "text": h}]}
+                    for h in ["Problem", "Implementation", "Result"]
+                ],
+                *[
+                    {"_type": "normal", "children": [{"_type": "span", "text": p}]}
+                    for p in ["one", "two", "three", "four", "five", "six"]
+                ],
+                {"_type": "code", "language": "python", "code": "print('ok')"},
+            ],
+        }
+    )
+    publish = AsyncMock(
+        return_value=blog_automation.PublishedArticle(
+            url="https://getmirza.ir/blog/t", image_error=None
+        )
+    )
+    with (
+        patch.object(blog_automation, "_publish", publish),
+        patch.object(blog_automation, "_read_state", return_value={}),
+        patch.object(blog_automation, "_write_state"),
+    ):
+        published = await blog_automation.finish_async_publish(
+            result_text=article_json,
+            meta={"blog_token": "tok"},
+            renderer=renderer,
+            chat_id=1,
+            message_id=2,
+        )
+
+    assert published is True
+    blocks = blog_automation._blocks(publish.await_args.args[0]["content"])
+    assert [b["style"] for b in blocks].count("h2") == 3
+    assert [b["style"] for b in blocks].count("normal") == 6
+
+
 def test_blocks_converts_code_to_blockquote() -> None:
     blocks = blog_automation._blocks(
         [
