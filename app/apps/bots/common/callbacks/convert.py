@@ -382,11 +382,7 @@ async def handle_convert_callback(  # ruff: ignore[complex-structure]
         from apps.bots.common.highlight_clip import wants_clip_button
 
         # Chapters, key moments and the highlight video come back with Back too.
-        timed_ok = (
-            kb.is_speech_source(button_origin)
-            and not derived
-            and event.platform == "telegram"
-        )
+        timed_ok = kb.is_speech_source(button_origin) and not derived
         clip_ok = wants_clip_button(
             action_name=action_name,
             source_kind=button_origin,
