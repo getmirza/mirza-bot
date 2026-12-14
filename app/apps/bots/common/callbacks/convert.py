@@ -309,6 +309,7 @@ async def handle_convert_callback(  # ruff: ignore[complex-structure]
                     metadata.get("content_type") or content_type,
                     metadata.get("source_kind"),
                 ),
+                tree_buttons=_is_tree_result(metadata),
             ),
         )
         return True
@@ -450,6 +451,7 @@ async def handle_convert_callback(  # ruff: ignore[complex-structure]
                     content_type=metadata.get("content_type") or "document",
                     media_url=media_url,
                     current_format=_resolve_current_format(event, metadata),
+                    tree_buttons=_is_tree_result(metadata),
                 ),
             )
             await ctx.renderer.answer_callback(
@@ -477,6 +479,10 @@ async def handle_convert_callback(  # ruff: ignore[complex-structure]
 
     if data == "convert:markdown":
         await _handle_convert_markdown(event, ctx, locale, user_id)
+        return True
+
+    if data in ("convert:tree_png", "convert:tree_pdf"):
+        await _handle_convert_tree(event, ctx, locale, user_id, data.split("_")[-1])
         return True
 
     return False
@@ -600,6 +606,64 @@ async def _handle_convert_pdf(
     except Exception as exc:
         await _notify_convert_failure(
             event, ctx, locale, label="pdf", stage="send", exc=exc
+        )
+
+
+def _is_tree_result(metadata: dict[str, str | None]) -> bool:
+    """A meaning tree: by its action, or by its delivered name as a fallback."""
+    if metadata.get("action_name") == "tree":
+        return True
+    hint = (metadata.get("file_name_hint") or "").lower()
+    return hint.startswith(("درخت معنا", "meaning tree"))
+
+
+async def _handle_convert_tree(
+    event: CallbackEvent,
+    ctx: BotRuntimeContext,
+    locale: str,
+    user_id: str | None,
+    fmt: str,
+) -> None:
+    """Send the meaning tree as a PNG file or a PDF (full size, zoomable)."""
+    await ctx.renderer.answer_callback(event.callback_id, "⏳")
+    metadata = await _result_metadata(event, user_id)
+    content, _artifact_id = await _get_source_markdown(event, ctx, metadata, user_id)
+    if not content:
+        await ctx.renderer.send_text(
+            event.chat_id,
+            text("messages.no_content", locale=locale),
+            reply_to=event.message_id,
+        )
+        return
+    base_name = resolve_result_base_name(
+        hint=metadata.get("file_name_hint"), content=content
+    )
+    try:
+        from utils.clients.toolkit import render_meaning_tree_image
+
+        from apps.bots.common.delivery import _tree_title
+
+        body = await render_meaning_tree_image(
+            content, _tree_title(base_name), fmt=fmt
+        )
+        if not body:
+            raise ValueError("no tree to draw")
+    except Exception as exc:
+        await _notify_convert_failure(
+            event, ctx, locale, label=fmt, stage=_convert_failure_stage(exc), exc=exc
+        )
+        return
+    try:
+        await ctx.renderer.send_document(
+            event.chat_id,
+            file_data=body,
+            file_name=_named_file(base_name, f".{fmt}"),
+            caption="📄 PDF" if fmt == "pdf" else "🖼 PNG",
+            reply_to=event.message_id,
+        )
+    except Exception as exc:
+        await _notify_convert_failure(
+            event, ctx, locale, label=fmt, stage="send", exc=exc
         )
 
 

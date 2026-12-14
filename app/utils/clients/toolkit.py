@@ -117,9 +117,11 @@ async def toolkit_client(
         yield client
 
 
-async def render_meaning_tree_image(markdown: str, title: str = "") -> bytes | None:
+async def render_meaning_tree_image(
+    markdown: str, title: str = "", *, fmt: str = "png"
+) -> bytes | None:
     """
-    Draw a meaning tree (nested list) as a PNG through the AI Toolkit.
+    Draw a meaning tree (nested list) as a PNG (or a PDF) through the AI Toolkit.
 
     None when the text holds no tree to draw (the Toolkit answers 422); any
     other failure raises, and the caller sends the plain text instead.
@@ -127,6 +129,7 @@ async def render_meaning_tree_image(markdown: str, title: str = "") -> bytes | N
     async with toolkit_client(request_timeout=90.0) as client:
         resp = await client.post(
             "/document-convert/meaning-tree-image",
+            params={"format": fmt},
             json={"markdown": markdown, "title": title},
         )
         if resp.status_code == 422:
