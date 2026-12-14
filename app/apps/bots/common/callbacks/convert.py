@@ -641,7 +641,11 @@ async def _handle_convert_tree(
     try:
         from utils.clients.toolkit import render_meaning_tree_image
 
-        body = await render_meaning_tree_image(content, base_name, fmt=fmt)
+        from apps.bots.common.delivery import _tree_title
+
+        body = await render_meaning_tree_image(
+            content, _tree_title(base_name), fmt=fmt
+        )
         if not body:
             raise ValueError("no tree to draw")
     except Exception as exc:

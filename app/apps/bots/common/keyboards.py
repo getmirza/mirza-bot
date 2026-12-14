@@ -329,8 +329,12 @@ def convert_keyboard(
     _ = file_id  # ownership key stays in metadata; viewer gets media_url only
     rows: list[list[InlineButton]] = []
     if tree_buttons:
-        rows.append([InlineButton(button("tree_pdf"), callback_data="convert:tree_pdf")])
-        rows.append([InlineButton(button("tree_png"), callback_data="convert:tree_png")])
+        rows.append([
+            InlineButton(button("tree_pdf"), callback_data="convert:tree_pdf")
+        ])
+        rows.append([
+            InlineButton(button("tree_png"), callback_data="convert:tree_png")
+        ])
     if current_format != "docx":
         rows.append([InlineButton(button("word"), callback_data="convert:docx")])
     if current_format != "md":

@@ -90,3 +90,44 @@ async def test_when_no_tree_can_be_drawn_the_user_is_told_not_left_waiting() -> 
     renderer = await _handle("convert:tree_pdf", AsyncMock(return_value=None))
     renderer.send_document.assert_not_awaited()
     assert renderer.send_text.await_count + renderer.send_inline_text.await_count >= 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("metadata", "has_buttons"),
+    [({"action_name": "tree", "content_type": "promptic"}, True), ({"action_name": "summary", "content_type": "promptic"}, False)],
+)
+async def test_the_convert_menu_of_a_tree_result_shows_the_tree_buttons(metadata: dict, has_buttons: bool) -> None:
+    renderer = AsyncMock()
+    with (
+        patch.object(convert, "_result_metadata", AsyncMock(return_value=metadata)),
+        patch.object(convert, "_ensure_viewer_media_url", AsyncMock(return_value=(None, None))),
+        patch("apps.bots.common.context.patch_result_delivery_metadata", AsyncMock()),
+    ):
+        data = "convert:menu:promptic"
+        assert await convert.handle_convert_callback(data, _event(data), _ctx(renderer), "fa", "u1")
+    shown = _callbacks(renderer.edit_message.await_args.kwargs["inline_keyboard"])
+    assert ("convert:tree_pdf" in shown) is has_buttons
+
+
+@pytest.mark.asyncio
+async def test_the_toolkit_client_asks_for_the_chosen_format() -> None:
+    import httpx
+
+    from utils.clients import toolkit
+
+    response = httpx.Response(200, content=b"PDFBYTES", request=httpx.Request("POST", "http://t"))
+    client = AsyncMock()
+    client.post = AsyncMock(return_value=response)
+    context = AsyncMock()
+    context.__aenter__.return_value = client
+    with patch.object(toolkit, "toolkit_client", return_value=context):
+        assert await toolkit.render_meaning_tree_image(TREE, "t", fmt="pdf") == b"PDFBYTES"
+    assert client.post.await_args.kwargs["params"] == {"format": "pdf"}
+
+
+@pytest.mark.asyncio
+async def test_the_title_inside_the_file_has_no_action_prefix() -> None:
+    render = AsyncMock(return_value=b"BODY")
+    await _handle("convert:tree_pdf", render)
+    assert render.await_args.args[1] == "کابل"
