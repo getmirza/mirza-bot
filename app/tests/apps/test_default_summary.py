@@ -54,17 +54,23 @@ def _meta(bot: str, **extra: object) -> dict:
     }
 
 
-async def _deliver(content_type: str, seconds: int, default_action: str | None):
+async def _deliver(
+    content_type: str,
+    seconds: int,
+    default_action: str | None,
+    provider_extra: dict | None = None,
+    **meta_extra: object,
+):
     from apps.ai.routes import TaskWebhookPayload, _deliver_result_inner
     from apps.bots.common.renderer_registry import register_renderer
 
     register_renderer("bot-default-summary", AsyncMock())
-    meta = _meta("bot-default-summary")
+    meta = _meta("bot-default-summary", **meta_extra)
     payload = TaskWebhookPayload(
         uid="t-1",
         task_status="completed",
         result="raw transcript text",
-        provider_meta={"usage": {"audio_duration_seconds": seconds}},
+        provider_meta={"usage": {"audio_duration_seconds": seconds}, **(provider_extra or {})},
         meta_data={},
     )
     user = type("U", (), {"default_action": default_action})()
@@ -98,6 +104,29 @@ async def test_a_youtube_result_for_this_user_chains_a_persian_summary() -> None
     assert meta["action_name"] == "summarize"
     assert meta["raw_transcript_artifact_id"]  # the original stays one tap away
     assert meta["auto_structure_source_uid"] == "t-1"
+
+
+@pytest.mark.asyncio
+async def test_an_x_video_link_for_this_user_chains_a_persian_summary() -> None:
+    # An X video is a short clip with a known length, yet it is a link: it is
+    # summarised like a YouTube link, whatever its length.
+    promptic, md_result = await _deliver("voice", 20, "summarize", source_type="x_video")
+    promptic.assert_awaited_once()
+    md_result.assert_not_awaited()
+    assert promptic.await_args.kwargs["prompt_name"] == "summarize"
+
+
+@pytest.mark.asyncio
+async def test_an_x_video_link_for_other_users_is_unchanged() -> None:
+    promptic, _ = await _deliver("voice", 20, None, source_type="x_video")
+    promptic.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra", [{"source": "x_post"}, {"has_video": False}])
+async def test_an_x_post_without_video_is_not_summarised(extra: dict) -> None:
+    promptic, _ = await _deliver("voice", 0, "summarize", extra, source_type="x_video")
+    promptic.assert_not_awaited()
 
 
 @pytest.mark.asyncio

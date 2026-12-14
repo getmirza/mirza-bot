@@ -380,6 +380,14 @@ async def _maybe_deliver_auto_structure(
 
     provider_meta = payload.provider_meta or {}
     duration = audio_duration_seconds(provider_meta=provider_meta, meta=meta)
+    from apps.bots.common.keyboard_guard import is_non_video_social_post
+
+    # An X link the toolkit resolved as a text or photo post is not a video.
+    source_type = (
+        ""
+        if is_non_video_social_post(provider_meta)
+        else str(meta.get("source_type") or "")
+    )
     summarize = should_default_summarize(
         default_action=(
             await _default_action_of(meta)
@@ -389,6 +397,7 @@ async def _maybe_deliver_auto_structure(
         content_type=content_type,
         duration_seconds=duration,
         user_prompt="",
+        source_type=source_type,
     )
     # A summary is always made by a follow-up task, so the toolkit's own
     # structured notes are not used for it.

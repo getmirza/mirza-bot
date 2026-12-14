@@ -15,6 +15,8 @@ DEFAULT_SUMMARY_MIN_VOICE_SECONDS = 60.0
 MANUAL_VERIFY_MARKER = "task.3_4.manual_verify"
 _VOICE_CONTENT_TYPES = {"voice", "audio", "video"}
 _YOUTUBE_CONTENT_TYPES = {"youtube"}
+# Link sources that always get the summary, like a YouTube link.
+_LINK_SOURCE_TYPES = {"x_video"}
 
 
 def numeric_seconds(value: object) -> float:
@@ -98,17 +100,18 @@ def should_default_summarize(
     content_type: str,
     duration_seconds: float,
     user_prompt: str,
+    source_type: str = "",
 ) -> bool:
     """
     Whether this user's default is a Persian summary instead of the raw text.
 
-    A YouTube link always gets the summary. A voice, audio or video does too,
+    A YouTube or X video link always gets the summary. A voice, audio or video does too,
     unless it is short or its length is unknown: a short voice note is read as
     text. A user who wrote their own prompt gets what they asked for.
     """
     if default_action != DEFAULT_ACTION_SUMMARIZE or user_prompt.strip():
         return False
-    if content_type in _YOUTUBE_CONTENT_TYPES:
+    if content_type in _YOUTUBE_CONTENT_TYPES or source_type in _LINK_SOURCE_TYPES:
         return True
     if content_type in _VOICE_CONTENT_TYPES:
         return duration_seconds >= DEFAULT_SUMMARY_MIN_VOICE_SECONDS
