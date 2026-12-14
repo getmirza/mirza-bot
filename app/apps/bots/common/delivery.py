@@ -1021,6 +1021,18 @@ def _tree_title(file_name_hint: str | None) -> str:
     return hint
 
 
+# Messengers shrink a photo to about 1280 px on its longest side; a bigger tree
+# picture would turn small and blurry. Past this size it goes out as a file.
+_TREE_PHOTO_MAX_SIDE = 1400
+
+
+def _png_size(data: bytes) -> tuple[int, int] | None:
+    """Width and height from the PNG header, or None when it is not a PNG."""
+    if len(data) < 24 or not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return None
+    return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+
+
 async def _deliver_tree_image(
     renderer: BotRenderer,
     *,
@@ -1069,13 +1081,26 @@ async def _deliver_tree_image(
             free_fallback,
             locale,
         )
-        sent = await send_photo(
-            chat_id,
-            png,
-            caption=caption,
-            reply_to=message_id,
-            inline_keyboard=keyboard,
-        )
+        size = _png_size(png)
+        if size is not None and max(size) > _TREE_PHOTO_MAX_SIDE:
+            # A big tree: the same picture as a file, so it keeps full size
+            # and the reader can zoom in (a photo would be shrunk and blurry).
+            sent = await renderer.send_document(
+                chat_id=chat_id,
+                file_data=png,
+                file_name="meaning-tree.png",
+                caption=escape(caption),  # a document caption is parsed as HTML
+                inline_keyboard=keyboard,
+                reply_to=message_id,
+            )
+        else:
+            sent = await send_photo(
+                chat_id,
+                png,
+                caption=caption,
+                reply_to=message_id,
+                inline_keyboard=keyboard,
+            )
     except Exception:
         logger.exception("meaning tree picture failed; sending the text instead")
         return None
