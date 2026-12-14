@@ -85,7 +85,9 @@ async def test_when_the_picture_fails_the_text_is_sent_as_before(failure: str) -
     with patch("utils.clients.toolkit.render_meaning_tree_image", render):
         await _deliver(renderer)
     renderer.send_photo.assert_not_awaited()
-    assert renderer.send_inline_text.await_count + renderer.send_text.await_count >= 1
+    sent = renderer.send_inline_text.await_args or renderer.send_text.await_args
+    assert sent is not None
+    assert "Big one" in sent.args[1]  # the tree text itself reaches the user
 
 
 @pytest.mark.asyncio
@@ -144,3 +146,47 @@ async def test_toolkit_client_answers_none_for_a_text_with_no_tree() -> None:
     with patch.object(toolkit, "toolkit_client", return_value=manager):
         assert await toolkit.render_meaning_tree_image("plain", "t") is None
     response.raise_for_status.assert_not_called()
+
+
+def test_the_title_loses_the_action_prefix_only_and_keeps_its_own_hyphens() -> None:
+    assert delivery._tree_title("درخت معنا-کابل زیردریایی") == "کابل زیردریایی"
+    assert delivery._tree_title("meaning tree-Real-time systems") == "Real-time systems"
+    assert delivery._tree_title("Real-time systems") == "Real-time systems"
+    assert delivery._tree_title(None) == ""
+
+
+@pytest.mark.asyncio
+async def test_the_free_tier_notice_rides_in_the_caption() -> None:
+    renderer = _renderer()
+    with patch(
+        "utils.clients.toolkit.render_meaning_tree_image", AsyncMock(return_value=PNG)
+    ):
+        await _deliver(renderer, free_fallback=True)
+    caption = renderer.send_photo.await_args.kwargs["caption"]
+    assert caption.startswith("کابل زیردریایی")
+    assert len(caption) > len("کابل زیردریایی") + 10
+
+
+@pytest.mark.asyncio
+async def test_bale_send_photo_posts_a_photo_with_reply_and_buttons() -> None:
+    from apps.bots.bale.renderer import BaleEventRenderer
+
+    bot = MagicMock()
+    bot.token = "123:abc"
+    renderer = BaleEventRenderer(bot, bot_name="b")
+    request = AsyncMock(
+        return_value={"message_id": 8, "chat": {"id": 1, "type": "private"}, "date": 1}
+    )
+    with (
+        patch("telebot.asyncio_helper._process_request", request),
+        patch("apps.bots.bale.bot.mark_visible_send", AsyncMock()),
+    ):
+        await renderer.send_photo(
+            1, PNG, caption="c" * 2000, reply_to=5, inline_keyboard=KEYBOARD
+        )
+    args, kwargs = request.await_args
+    assert args[1] == "sendPhoto"
+    assert kwargs["params"]["reply_to_message_id"] == 5
+    assert len(kwargs["params"]["caption"]) <= 1000
+    assert "reply_markup" in kwargs["params"]
+    assert "photo" in kwargs["files"]

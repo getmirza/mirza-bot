@@ -1012,6 +1012,15 @@ async def deliver_result(
     return outcome
 
 
+def _tree_title(file_name_hint: str | None) -> str:
+    """The source's name from «درخت معنا-<name>», or the hint as it is."""
+    hint = (file_name_hint or "").strip()
+    for prefix in ("درخت معنا", "meaning tree"):
+        if hint.lower().startswith(prefix + "-"):
+            return hint[len(prefix) + 1 :].strip()
+    return hint
+
+
 async def _deliver_tree_image(
     renderer: BotRenderer,
     *,
@@ -1039,7 +1048,12 @@ async def _deliver_tree_image(
     send_photo = getattr(renderer, "send_photo", None)
     if send_photo is None:
         return None
-    title = (file_name_hint or "").split("-", 1)[-1].strip() if file_name_hint else ""
+    title = _tree_title(file_name_hint)
+    caption = title
+    if free_fallback:
+        # The free-tier notice rides with the picture, as it rides with text.
+        notice = html_visible_text(_free_fallback_suffix(locale)).strip()
+        caption = f"{title}\n\n{notice}" if title else notice
     try:
         from utils.clients.toolkit import render_meaning_tree_image
 
@@ -1058,7 +1072,7 @@ async def _deliver_tree_image(
         sent = await send_photo(
             chat_id,
             png,
-            caption=title,
+            caption=caption,
             reply_to=message_id,
             inline_keyboard=keyboard,
         )
