@@ -229,7 +229,12 @@ async def _transform_completed_result(
 ) -> tuple[str, str] | None:
     """Apply caption prompt or long-voice جزوه before the first send."""
     if meta.get("auto_structure_source_uid"):
-        return result, await _original_transcript(meta, user_id)
+        original = await _original_transcript(meta, user_id)
+        if meta.get("auto_summary"):
+            # A summary is its own content (translate, convert and listen act
+            # on it); the transcript stays reachable through its source id.
+            return result, result
+        return result, original
     if user_prompt:
         prompted = await _apply_user_prompt(
             result,
@@ -254,7 +259,12 @@ async def _transform_completed_result(
         try:
             await renderer.send_text(
                 chat_id,
-                text("messages.auto_structure_preparing_original", locale=locale),
+                text(
+                    "messages.auto_summary_preparing_original"
+                    if meta.get("auto_summary")
+                    else "messages.auto_structure_preparing_original",
+                    locale=locale,
+                ),
                 reply_to=meta.get("reply_to_message_id"),
             )
         except Exception:
@@ -371,7 +381,11 @@ async def _maybe_deliver_auto_structure(
     provider_meta = payload.provider_meta or {}
     duration = audio_duration_seconds(provider_meta=provider_meta, meta=meta)
     summarize = should_default_summarize(
-        default_action=await _default_action_of(meta),
+        default_action=(
+            await _default_action_of(meta)
+            if content_type in {"voice", "audio", "video", "youtube"}
+            else None
+        ),
         content_type=content_type,
         duration_seconds=duration,
         user_prompt="",
@@ -397,6 +411,7 @@ async def _maybe_deliver_auto_structure(
     # Notes (جزوه) hold the transcript itself; a summary is a derived result
     # whose original is the stored transcript (button «متن کامل و خام»).
     meta["auto_structured"] = not summarize
+    meta["auto_summary"] = summarize
 
     if notes:
         logger.info(
@@ -833,7 +848,7 @@ async def _deliver_completed_content(
                 user_id=user_id,
                 content_type=content_type,
                 message_content=result
-                if user_prompt or meta.get("auto_structured")
+                if user_prompt or meta.get("auto_structured") or meta.get("auto_summary")
                 else "",
                 toolkit_artifact_id=artifact_id,
                 delivery=delivery,
@@ -888,7 +903,7 @@ async def _deliver_completed_content(
                 user_id=user_id,
                 content_type=content_type,
                 message_content=result
-                if user_prompt or meta.get("auto_structured")
+                if user_prompt or meta.get("auto_structured") or meta.get("auto_summary")
                 else "",
                 toolkit_artifact_id=artifact_id,
                 delivery=delivery,
@@ -949,7 +964,7 @@ async def _deliver_completed_content(
             user_id=user_id,
             content_type=content_type,
             message_content=result
-            if user_prompt or meta.get("auto_structured")
+            if user_prompt or meta.get("auto_structured") or meta.get("auto_summary")
             else "",
             toolkit_artifact_id=artifact_id,
             delivery=delivery,
@@ -1806,8 +1821,9 @@ async def _deliver_original_after_notes_failure(
         raise RuntimeError("Missing transcript delivery chat")
     raw = await _original_transcript(meta, user_id)
     fallback_meta = {
-        **meta,
+        **{k: v for k, v in meta.items() if k not in {"action_name", "derived"}},
         "auto_structured": False,
+        "auto_summary": False,
         "auto_structure_failed": True,
         "file_name_hint": meta.get("transcript_file_name_hint"),
         "task_uid": payload.uid,
@@ -1838,7 +1854,10 @@ async def _deliver_original_after_notes_failure(
     if not delivered or not delivered.get("message_ids"):
         return
     notice = text(
-        "messages.auto_structure_unavailable", locale=str(meta.get("locale") or "fa")
+        "messages.auto_summary_unavailable"
+        if meta.get("auto_summary")
+        else "messages.auto_structure_unavailable",
+        locale=str(meta.get("locale") or "fa"),
     )
     if insufficient:
         notice += "\n\n" + await _insufficient_quota_message(

@@ -80,7 +80,6 @@ async def _deliver(content_type: str, seconds: int, default_action: str | None):
             "apps.bots.common.actions.run_promptic_action",
             AsyncMock(return_value={"uid": "pr-1"}),
         ) as promptic,
-        patch("apps.ai.routes.deliver_text_result", AsyncMock(return_value=DeliveryOutcome(message_id=9)), create=True),
     ):
         await _deliver_result_inner(payload, content_type)
     return promptic, md_result
@@ -88,8 +87,9 @@ async def _deliver(content_type: str, seconds: int, default_action: str | None):
 
 @pytest.mark.asyncio
 async def test_a_youtube_result_for_this_user_chains_a_persian_summary() -> None:
-    promptic, _ = await _deliver("youtube", 1800, "summarize")
+    promptic, md_result = await _deliver("youtube", 1800, "summarize")
     promptic.assert_awaited_once()
+    md_result.assert_not_awaited()  # the raw transcript is not sent first
     kwargs = promptic.await_args.kwargs
     assert kwargs["prompt_name"] == "summarize"
     assert kwargs["target_language"] == "fa"
@@ -110,3 +110,72 @@ async def test_a_short_voice_for_this_user_is_not_summarised() -> None:
 async def test_other_users_are_not_changed() -> None:
     promptic, _ = await _deliver("youtube", 1800, None)
     promptic.assert_not_awaited()
+
+
+def _payload() -> object:
+    from apps.ai.routes import TaskWebhookPayload
+
+    return TaskWebhookPayload(
+        uid="sum-1", task_status="completed", result="the summary", meta_data={}
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("flag", "expected_content"),
+    [("auto_summary", "the summary"), ("auto_structured", "the full transcript")],
+)
+async def test_a_summary_is_its_own_content_notes_keep_the_transcript(
+    flag: str, expected_content: str
+) -> None:
+    """Translate/convert/listen act on the summary; notes (جزوه) hold the transcript."""
+    from apps.ai import routes
+
+    meta = {"auto_structure_source_uid": "t-1", "raw_transcript_artifact_id": "a1", flag: True}
+    with patch.object(routes, "_original_transcript", AsyncMock(return_value="the full transcript")):
+        shown, stored = await routes._transform_completed_result(
+            payload=_payload(),
+            content_type="promptic",
+            meta=meta,
+            result="the summary",
+            user_prompt="",
+            locale="fa",
+            renderer=AsyncMock(),
+            chat_id=1,
+            user_id="u1",
+        )
+    assert shown == "the summary"
+    assert stored == expected_content
+
+
+@pytest.mark.asyncio
+async def test_when_the_summary_fails_the_transcript_is_not_labelled_a_summary() -> None:
+    from apps.ai import routes
+
+    meta = {
+        **_meta("b"),
+        "auto_structure_source_uid": "t-1",
+        "raw_transcript_artifact_id": "a1",
+        "action_name": "summarize",
+        "derived": True,
+        "auto_summary": True,
+        "transcript_file_name_hint": "video.mp4",
+    }
+    ledger = AsyncMock()
+    ledger.collection.return_value.update_one = AsyncMock()
+    ledger.get = AsyncMock(return_value=None)
+    deliver = AsyncMock()
+    renderer = AsyncMock()
+    with (
+        patch.object(routes, "_original_transcript", AsyncMock(return_value="full text")),
+        patch.object(routes, "_deliver_completed_content", deliver),
+        patch("apps.ai.delivery_ledger.collection", ledger.collection),
+        patch("apps.ai.delivery_ledger.get", ledger.get),
+    ):
+        await routes._deliver_original_after_notes_failure(
+            _payload(), meta, renderer, raw_error="boom", insufficient=False
+        )
+    sent_meta = deliver.await_args.kwargs["meta"]
+    assert "action_name" not in sent_meta and "derived" not in sent_meta
+    assert sent_meta["auto_summary"] is False and sent_meta["auto_structured"] is False
+    assert deliver.await_args.kwargs["result"] == "full text"
