@@ -229,7 +229,12 @@ async def _transform_completed_result(
 ) -> tuple[str, str] | None:
     """Apply caption prompt or long-voice جزوه before the first send."""
     if meta.get("auto_structure_source_uid"):
-        return result, await _original_transcript(meta, user_id)
+        original = await _original_transcript(meta, user_id)
+        if meta.get("auto_summary"):
+            # A summary is its own content (translate, convert and listen act
+            # on it); the transcript stays reachable through its source id.
+            return result, result
+        return result, original
     if user_prompt:
         prompted = await _apply_user_prompt(
             result,
@@ -254,7 +259,12 @@ async def _transform_completed_result(
         try:
             await renderer.send_text(
                 chat_id,
-                text("messages.auto_structure_preparing_original", locale=locale),
+                text(
+                    "messages.auto_summary_preparing_original"
+                    if meta.get("auto_summary")
+                    else "messages.auto_structure_preparing_original",
+                    locale=locale,
+                ),
                 reply_to=meta.get("reply_to_message_id"),
             )
         except Exception:
@@ -361,29 +371,47 @@ async def _maybe_deliver_auto_structure(
     from apps.bots.common.auto_structure import (
         MANUAL_VERIFY_MARKER,
         STRUCTURE_PROMPT_NAME,
+        SUMMARY_PROMPT_NAME,
         audio_duration_seconds,
         should_auto_structure_voice,
+        should_default_summarize,
         structured_notes_text,
     )
 
     provider_meta = payload.provider_meta or {}
-    notes = structured_notes_text(provider_meta)
     duration = audio_duration_seconds(provider_meta=provider_meta, meta=meta)
-    if not should_auto_structure_voice(
+    summarize = should_default_summarize(
+        default_action=(
+            await _default_action_of(meta)
+            if content_type in {"voice", "audio", "video", "youtube"}
+            else None
+        ),
+        content_type=content_type,
+        duration_seconds=duration,
+        user_prompt="",
+    )
+    # A summary is always made by a follow-up task, so the toolkit's own
+    # structured notes are not used for it.
+    notes = "" if summarize else structured_notes_text(provider_meta)
+    if not summarize and not should_auto_structure_voice(
         content_type=content_type,
         duration_seconds=duration,
         user_prompt="",
         structured_notes=notes,
     ):
         return result
+    prompt_name = SUMMARY_PROMPT_NAME if summarize else STRUCTURE_PROMPT_NAME
 
     hint = str(meta.get("file_name_hint") or "") or None
     meta["transcript_file_name_hint"] = hint
-    prefixed = action_file_name_hint(STRUCTURE_PROMPT_NAME, hint, locale)
+    prefixed = action_file_name_hint(prompt_name, hint, locale)
     if prefixed:
         meta["file_name_hint"] = prefixed
-    meta["action_name"] = STRUCTURE_PROMPT_NAME
-    meta["auto_structured"] = True
+    meta["action_name"] = prompt_name
+    # Notes (جزوه) hold the transcript itself; a summary is a derived result
+    # whose original is the stored transcript (button «متن کامل و خام»).
+    meta["auto_structured"] = not summarize
+    meta["auto_summary"] = summarize
 
     if notes:
         logger.info(
@@ -428,7 +456,7 @@ async def _maybe_deliver_auto_structure(
     )
     promptic_meta = {
         **meta,
-        "action_name": STRUCTURE_PROMPT_NAME,
+        "action_name": prompt_name,
         "file_name_hint": meta.get("file_name_hint"),
         "origin_content_type": meta.get("origin_content_type") or origin_ct,
         "auto_structure_source_uid": payload.uid,
@@ -436,10 +464,10 @@ async def _maybe_deliver_auto_structure(
     }
     try:
         submitted = await run_promptic_action(
-            prompt_name=STRUCTURE_PROMPT_NAME,
+            prompt_name=prompt_name,
             content=result,
             user_id=user_id,
-            target_language="auto",
+            target_language="fa" if summarize else "auto",
             meta_data=promptic_meta,
             workspace_id=str(meta.get("workspace_id") or "") or None,
         )
@@ -487,6 +515,22 @@ async def _maybe_deliver_auto_structure(
     )
     task_lifecycle.mark_chained()
     return None
+
+
+async def _default_action_of(meta: dict) -> str | None:
+    """The user's own default action (None for almost everyone)."""
+    platform_user_id = meta.get("platform_user_id") or meta.get("telegram_user_id")
+    if not platform_user_id:
+        return None
+    try:
+        from apps.bots.common.onboarding import get_bot_user
+
+        bot_user = await get_bot_user(str(platform_user_id))
+    except Exception:
+        logger.exception("Could not read the user's default action")
+        return None
+    action = getattr(bot_user, "default_action", None) if bot_user else None
+    return action if isinstance(action, str) else None
 
 
 def _restore_transcript_meta(meta: dict, file_name_hint: str | None) -> None:
@@ -804,7 +848,7 @@ async def _deliver_completed_content(
                 user_id=user_id,
                 content_type=content_type,
                 message_content=result
-                if user_prompt or meta.get("auto_structured")
+                if user_prompt or meta.get("auto_structured") or meta.get("auto_summary")
                 else "",
                 toolkit_artifact_id=artifact_id,
                 delivery=delivery,
@@ -859,7 +903,7 @@ async def _deliver_completed_content(
                 user_id=user_id,
                 content_type=content_type,
                 message_content=result
-                if user_prompt or meta.get("auto_structured")
+                if user_prompt or meta.get("auto_structured") or meta.get("auto_summary")
                 else "",
                 toolkit_artifact_id=artifact_id,
                 delivery=delivery,
@@ -920,7 +964,7 @@ async def _deliver_completed_content(
             user_id=user_id,
             content_type=content_type,
             message_content=result
-            if user_prompt or meta.get("auto_structured")
+            if user_prompt or meta.get("auto_structured") or meta.get("auto_summary")
             else "",
             toolkit_artifact_id=artifact_id,
             delivery=delivery,
@@ -1777,8 +1821,9 @@ async def _deliver_original_after_notes_failure(
         raise RuntimeError("Missing transcript delivery chat")
     raw = await _original_transcript(meta, user_id)
     fallback_meta = {
-        **meta,
+        **{k: v for k, v in meta.items() if k not in {"action_name", "derived"}},
         "auto_structured": False,
+        "auto_summary": False,
         "auto_structure_failed": True,
         "file_name_hint": meta.get("transcript_file_name_hint"),
         "task_uid": payload.uid,
@@ -1809,7 +1854,10 @@ async def _deliver_original_after_notes_failure(
     if not delivered or not delivered.get("message_ids"):
         return
     notice = text(
-        "messages.auto_structure_unavailable", locale=str(meta.get("locale") or "fa")
+        "messages.auto_summary_unavailable"
+        if meta.get("auto_summary")
+        else "messages.auto_structure_unavailable",
+        locale=str(meta.get("locale") or "fa"),
     )
     if insufficient:
         notice += "\n\n" + await _insufficient_quota_message(
