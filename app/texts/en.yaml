@@ -61,6 +61,8 @@ buttons:
   word: "📄 Word (DOCX)"
   markdown: "📝 Markdown"
   pdf: "📄 PDF"
+  tree_png: "🖼 Tree image (file)"
+  tree_pdf: "📄 Tree PDF"
   audio_read: "🔊 Audio Read"
   chat_with_ai: "💬 Chat with AI"
   back: "🔙 Back"

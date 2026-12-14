@@ -311,9 +311,13 @@ def convert_keyboard(
     view_callback: bool = True,
     current_format: str | None = None,
     subtitle_button: bool = False,
+    tree_buttons: bool = False,
 ) -> InlineKeyboard:
     """
     Build the conversion and online-view sub-menu keyboard.
+
+    A meaning tree also lists its picture as a file and as a PDF (sharp at any
+    zoom), so a big tree can be read without the messenger shrinking it.
 
     A video result also lists the subtitle file here, next to the other
     output formats, since that is where users look for it.
@@ -324,6 +328,9 @@ def convert_keyboard(
     """
     _ = file_id  # ownership key stays in metadata; viewer gets media_url only
     rows: list[list[InlineButton]] = []
+    if tree_buttons:
+        rows.append([InlineButton(button("tree_pdf"), callback_data="convert:tree_pdf")])
+        rows.append([InlineButton(button("tree_png"), callback_data="convert:tree_png")])
     if current_format != "docx":
         rows.append([InlineButton(button("word"), callback_data="convert:docx")])
     if current_format != "md":
