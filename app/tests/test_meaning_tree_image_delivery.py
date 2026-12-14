@@ -173,7 +173,7 @@ async def test_bale_send_photo_posts_a_photo_with_reply_and_buttons() -> None:
 
     bot = MagicMock()
     bot.token = "123:abc"
-    renderer = BaleEventRenderer(bot, bot_name="b")
+    renderer = BaleEventRenderer(bot)
     request = AsyncMock(
         return_value={"message_id": 8, "chat": {"id": 1, "type": "private"}, "date": 1}
     )
