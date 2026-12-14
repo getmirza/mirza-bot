@@ -31,6 +31,10 @@ class BotUser(UserOwnedEntity):
     preferred_model: str = "openai/gpt-5.6-luna"
     # Speech-to-text engine: "standard" (Soniox) or "economy" (Shenava, 1/10 price).
     preferred_stt_engine: str = "standard"
+    # What the user wants done to a long input by default: None (send the text
+    # as usual) or "summarize" (a Persian summary first, with a button for the
+    # full original text). Set per user by the owner; see auto_structure.py.
+    default_action: str | None = None
     phone_verified: bool = False
     phone_number: str | None = None
     platform: str = "telegram"

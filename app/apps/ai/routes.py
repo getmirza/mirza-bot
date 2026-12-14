@@ -361,29 +361,42 @@ async def _maybe_deliver_auto_structure(
     from apps.bots.common.auto_structure import (
         MANUAL_VERIFY_MARKER,
         STRUCTURE_PROMPT_NAME,
+        SUMMARY_PROMPT_NAME,
         audio_duration_seconds,
         should_auto_structure_voice,
+        should_default_summarize,
         structured_notes_text,
     )
 
     provider_meta = payload.provider_meta or {}
-    notes = structured_notes_text(provider_meta)
     duration = audio_duration_seconds(provider_meta=provider_meta, meta=meta)
-    if not should_auto_structure_voice(
+    summarize = should_default_summarize(
+        default_action=await _default_action_of(meta),
+        content_type=content_type,
+        duration_seconds=duration,
+        user_prompt="",
+    )
+    # A summary is always made by a follow-up task, so the toolkit's own
+    # structured notes are not used for it.
+    notes = "" if summarize else structured_notes_text(provider_meta)
+    if not summarize and not should_auto_structure_voice(
         content_type=content_type,
         duration_seconds=duration,
         user_prompt="",
         structured_notes=notes,
     ):
         return result
+    prompt_name = SUMMARY_PROMPT_NAME if summarize else STRUCTURE_PROMPT_NAME
 
     hint = str(meta.get("file_name_hint") or "") or None
     meta["transcript_file_name_hint"] = hint
-    prefixed = action_file_name_hint(STRUCTURE_PROMPT_NAME, hint, locale)
+    prefixed = action_file_name_hint(prompt_name, hint, locale)
     if prefixed:
         meta["file_name_hint"] = prefixed
-    meta["action_name"] = STRUCTURE_PROMPT_NAME
-    meta["auto_structured"] = True
+    meta["action_name"] = prompt_name
+    # Notes (جزوه) hold the transcript itself; a summary is a derived result
+    # whose original is the stored transcript (button «متن کامل و خام»).
+    meta["auto_structured"] = not summarize
 
     if notes:
         logger.info(
@@ -428,7 +441,7 @@ async def _maybe_deliver_auto_structure(
     )
     promptic_meta = {
         **meta,
-        "action_name": STRUCTURE_PROMPT_NAME,
+        "action_name": prompt_name,
         "file_name_hint": meta.get("file_name_hint"),
         "origin_content_type": meta.get("origin_content_type") or origin_ct,
         "auto_structure_source_uid": payload.uid,
@@ -436,10 +449,10 @@ async def _maybe_deliver_auto_structure(
     }
     try:
         submitted = await run_promptic_action(
-            prompt_name=STRUCTURE_PROMPT_NAME,
+            prompt_name=prompt_name,
             content=result,
             user_id=user_id,
-            target_language="auto",
+            target_language="fa" if summarize else "auto",
             meta_data=promptic_meta,
             workspace_id=str(meta.get("workspace_id") or "") or None,
         )
@@ -487,6 +500,22 @@ async def _maybe_deliver_auto_structure(
     )
     task_lifecycle.mark_chained()
     return None
+
+
+async def _default_action_of(meta: dict) -> str | None:
+    """The user's own default action (None for almost everyone)."""
+    platform_user_id = meta.get("platform_user_id") or meta.get("telegram_user_id")
+    if not platform_user_id:
+        return None
+    try:
+        from apps.bots.common.onboarding import get_bot_user
+
+        bot_user = await get_bot_user(str(platform_user_id))
+    except Exception:
+        logger.exception("Could not read the user's default action")
+        return None
+    action = getattr(bot_user, "default_action", None) if bot_user else None
+    return action if isinstance(action, str) else None
 
 
 def _restore_transcript_meta(meta: dict, file_name_hint: str | None) -> None:

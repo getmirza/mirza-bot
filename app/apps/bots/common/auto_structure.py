@@ -8,6 +8,10 @@ from typing import Any
 from server.config import Settings
 
 STRUCTURE_PROMPT_NAME = "structure"
+SUMMARY_PROMPT_NAME = "summarize"
+DEFAULT_ACTION_SUMMARIZE = "summarize"
+# A voice shorter than this stays plain text even for a user who wants summaries.
+DEFAULT_SUMMARY_MIN_VOICE_SECONDS = 60.0
 MANUAL_VERIFY_MARKER = "task.3_4.manual_verify"
 _VOICE_CONTENT_TYPES = {"voice", "audio", "video"}
 _YOUTUBE_CONTENT_TYPES = {"youtube"}
@@ -86,3 +90,26 @@ def should_auto_structure_voice(
     if user_prompt.strip():
         return False
     return is_long(content_type, duration_seconds)
+
+
+def should_default_summarize(
+    *,
+    default_action: str | None,
+    content_type: str,
+    duration_seconds: float,
+    user_prompt: str,
+) -> bool:
+    """
+    Whether this user's default is a Persian summary instead of the raw text.
+
+    A YouTube link always gets the summary. A voice, audio or video does too,
+    unless it is short or its length is unknown: a short voice note is read as
+    text. A user who wrote their own prompt gets what they asked for.
+    """
+    if default_action != DEFAULT_ACTION_SUMMARIZE or user_prompt.strip():
+        return False
+    if content_type in _YOUTUBE_CONTENT_TYPES:
+        return True
+    if content_type in _VOICE_CONTENT_TYPES:
+        return duration_seconds >= DEFAULT_SUMMARY_MIN_VOICE_SECONDS
+    return False
