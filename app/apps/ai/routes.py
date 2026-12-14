@@ -384,11 +384,13 @@ async def _maybe_deliver_auto_structure(
         default_action=(
             await _default_action_of(meta)
             if content_type in {"voice", "audio", "video", "youtube"}
+            or meta.get("source_type") == "x_video"
             else None
         ),
         content_type=content_type,
         duration_seconds=duration,
         user_prompt="",
+        source_type=str(meta.get("source_type") or ""),
     )
     # A summary is always made by a follow-up task, so the toolkit's own
     # structured notes are not used for it.
