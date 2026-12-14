@@ -831,6 +831,26 @@ async def deliver_result(
             workspace_id=workspace_id,
         )
         file_name_hint = generated_name
+    if action_name == "tree" and include_actions:
+        tree_outcome = await _deliver_tree_image(
+            renderer,
+            chat_id=chat_id,
+            message_id=message_id,
+            result=result,
+            content_type=content_type,
+            user_id=user_id,
+            workspace_id=workspace_id,
+            locale=locale,
+            file_name_hint=file_name_hint,
+            processing_message_id=processing_message_id,
+            artifact_id=artifact_id,
+            free_fallback=free_fallback,
+            audio_button=audio_button,
+            subtitle_button=subtitle_button,
+        )
+        if tree_outcome is not None:
+            tree_outcome.base_name = generated_name
+            return tree_outcome
     rich_outcome = await _deliver_rich_if_eligible(
         renderer,
         chat_id=chat_id,
@@ -990,6 +1010,97 @@ async def deliver_result(
     )
     outcome.base_name = generated_name
     return outcome
+
+
+def _tree_title(file_name_hint: str | None) -> str:
+    """The source's name from «درخت معنا-<name>», or the hint as it is."""
+    hint = (file_name_hint or "").strip()
+    for prefix in ("درخت معنا", "meaning tree"):
+        if hint.lower().startswith(prefix + "-"):
+            return hint[len(prefix) + 1 :].strip()
+    return hint
+
+
+async def _deliver_tree_image(
+    renderer: BotRenderer,
+    *,
+    chat_id: int | str,
+    message_id: int | str,
+    result: str,
+    content_type: str,
+    user_id: str | None,
+    workspace_id: str | None,
+    locale: str,
+    file_name_hint: str | None,
+    processing_message_id: int | str | None,
+    artifact_id: str | None,
+    free_fallback: bool,
+    audio_button: bool,
+    subtitle_button: bool,
+) -> DeliveryOutcome | None:
+    """
+    Send the meaning tree as one picture with the action buttons under it.
+
+    Owner's rule (14 Dec 2026): a tree is looked at, not read as a flat list.
+    None when the picture cannot be made or sent; the caller then sends the
+    text as before, so «درخت معنا» never ends with nothing.
+    """
+    send_photo = getattr(renderer, "send_photo", None)
+    if send_photo is None:
+        return None
+    title = _tree_title(file_name_hint)
+    caption = title
+    if free_fallback:
+        # The free-tier notice rides with the picture, as it rides with text.
+        notice = html_visible_text(_free_fallback_suffix(locale)).strip()
+        caption = f"{title}\n\n{notice}" if title else notice
+    try:
+        from utils.clients.toolkit import render_meaning_tree_image
+
+        png = await render_meaning_tree_image(result, title)
+        if not png:
+            return None
+        keyboard = _result_keyboard(
+            _actions_keyboard(
+                content_type,
+                audio_button=audio_button,
+                subtitle_button=subtitle_button,
+            ),
+            free_fallback,
+            locale,
+        )
+        sent = await send_photo(
+            chat_id,
+            png,
+            caption=caption,
+            reply_to=message_id,
+            inline_keyboard=keyboard,
+        )
+    except Exception:
+        logger.exception("meaning tree picture failed; sending the text instead")
+        return None
+    media_url: str | None = None
+    media_file_id: str | None = None
+    if user_id:
+        try:
+            base_name = _result_name(content_type, user_id, file_name_hint, content=result)
+            media_url, media_file_id = await MediaClient.upload_with_id(
+                result.encode("utf-8"),
+                _markdown_file_name(base_name),
+                user_id=user_id,
+                workspace_id=workspace_id,
+            )
+        except Exception:
+            logger.exception("Failed to upload the tree text for the viewer")
+    await _try_delete(renderer, chat_id, processing_message_id)
+    sent_id = getattr(sent, "id", None) or getattr(sent, "message_id", None)
+    return DeliveryOutcome(
+        message_id=sent_id,
+        media_url=media_url,
+        media_file_id=media_file_id,
+        current_format="md",
+        toolkit_artifact_id=artifact_id,
+    )
 
 
 async def _deliver_as_file(

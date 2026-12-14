@@ -117,6 +117,24 @@ async def toolkit_client(
         yield client
 
 
+async def render_meaning_tree_image(markdown: str, title: str = "") -> bytes | None:
+    """
+    Draw a meaning tree (nested list) as a PNG through the AI Toolkit.
+
+    None when the text holds no tree to draw (the Toolkit answers 422); any
+    other failure raises, and the caller sends the plain text instead.
+    """
+    async with toolkit_client(request_timeout=90.0) as client:
+        resp = await client.post(
+            "/document-convert/meaning-tree-image",
+            json={"markdown": markdown, "title": title},
+        )
+        if resp.status_code == 422:
+            return None
+        resp.raise_for_status()
+        return resp.content
+
+
 def completed_result_or_raise(data: dict, task_uid: str, task_type: str) -> str:
     """Return a completed Toolkit task result or raise a clear pending error."""
     if data.get("task_status") != "completed":

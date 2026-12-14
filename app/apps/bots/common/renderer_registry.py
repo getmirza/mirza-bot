@@ -57,6 +57,17 @@ class BotRenderer(Protocol):
         """Send an ogg/opus voice message."""
         ...
 
+    async def send_photo(
+        self,
+        chat_id: int | str,
+        file_data: bytes,
+        caption: str | None = None,
+        reply_to: int | str | None = None,
+        inline_keyboard: InlineKeyboard | None = None,
+    ) -> object | None:
+        """Send a picture (shown in the chat, not as a file)."""
+        ...
+
     async def delete_message(self, chat_id: int | str, message_id: int | str) -> None:
         """Delete a chat message."""
         ...
