@@ -161,16 +161,17 @@ async def test_when_the_summary_fails_the_transcript_is_not_labelled_a_summary()
         "auto_summary": True,
         "transcript_file_name_hint": "video.mp4",
     }
-    ledger = AsyncMock()
-    ledger.collection.return_value.update_one = AsyncMock()
-    ledger.get = AsyncMock(return_value=None)
+    from unittest.mock import MagicMock
+
+    collection = MagicMock()
+    collection.update_one = AsyncMock()
     deliver = AsyncMock()
     renderer = AsyncMock()
     with (
         patch.object(routes, "_original_transcript", AsyncMock(return_value="full text")),
         patch.object(routes, "_deliver_completed_content", deliver),
-        patch("apps.ai.delivery_ledger.collection", ledger.collection),
-        patch("apps.ai.delivery_ledger.get", ledger.get),
+        patch("apps.ai.delivery_ledger.collection", return_value=collection),
+        patch("apps.ai.delivery_ledger.get", AsyncMock(return_value=None)),
     ):
         await routes._deliver_original_after_notes_failure(
             _payload(), meta, renderer, raw_error="boom", insufficient=False
