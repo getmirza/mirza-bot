@@ -1089,7 +1089,7 @@ async def _deliver_tree_image(
                 chat_id=chat_id,
                 file_data=png,
                 file_name="meaning-tree.png",
-                caption=caption,
+                caption=escape(caption),  # a document caption is parsed as HTML
                 inline_keyboard=keyboard,
                 reply_to=message_id,
             )

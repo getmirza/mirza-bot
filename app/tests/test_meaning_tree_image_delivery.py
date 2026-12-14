@@ -244,3 +244,27 @@ async def test_when_sending_the_file_fails_the_text_is_sent() -> None:
         await _deliver(renderer)
     sent = renderer.send_inline_text.await_args or renderer.send_text.await_args
     assert sent is not None and "Big one" in sent.args[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("side", "document"), [(1400, False), (1401, True)])
+async def test_the_file_switch_is_just_above_1400_px(side: int, document: bool) -> None:
+    renderer = _renderer()
+    with patch(
+        "utils.clients.toolkit.render_meaning_tree_image",
+        AsyncMock(return_value=_png(900, side)),
+    ):
+        await _deliver(renderer)
+    assert (renderer.send_document.await_count == 1) is document
+    assert (renderer.send_photo.await_count == 0) is document
+
+
+@pytest.mark.asyncio
+async def test_a_title_with_html_characters_is_escaped_for_the_file_caption() -> None:
+    renderer = _renderer()
+    with patch(
+        "utils.clients.toolkit.render_meaning_tree_image",
+        AsyncMock(return_value=_png(1882, 2338)),
+    ):
+        await _deliver(renderer, file_name_hint="درخت معنا-A <b & C")
+    assert renderer.send_document.await_args.kwargs["caption"] == "A &lt;b &amp; C"
