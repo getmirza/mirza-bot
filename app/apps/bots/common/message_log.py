@@ -382,6 +382,33 @@ class LoggingRenderer:
         )
         return result
 
+    async def send_photo(
+        self,
+        chat_id: int | str,
+        file_data: bytes,
+        caption: str | None = None,
+        reply_to: int | str | None = None,
+        inline_keyboard: InlineKeyboard | None = None,
+    ) -> object | None:
+        """Send a picture and audit it as an outbound message."""
+        result = await self._renderer.send_photo(
+            chat_id,
+            file_data,
+            caption=caption,
+            reply_to=reply_to,
+            inline_keyboard=inline_keyboard,
+        )
+        await log_outbound(
+            platform=self._platform,
+            bot_name=self._bot_name,
+            chat_id=chat_id,
+            content=caption or "",
+            content_type="photo",
+            message_id=sent_message_id(result, reply_to or chat_id),
+            reply_to_message_id=reply_to,
+        )
+        return result
+
 
 def wrap_logging_renderer(
     renderer: EventRenderer, *, platform: str, bot_name: str

@@ -487,6 +487,30 @@ class KurigramEventRenderer:
             **thread_kwargs(chat_id),
         )
 
+    async def send_photo(
+        self,
+        chat_id: int | str,
+        file_data: bytes,
+        caption: str | None = None,
+        reply_to: int | str | None = None,
+        inline_keyboard: InlineKeyboard | None = None,
+    ) -> object | None:
+        """Send a picture; the caption is plain text and short."""
+        photo = BytesIO(file_data)
+        photo.name = "tree.png"
+        kwargs: dict[str, Any] = {}
+        if reply_to:
+            kwargs["reply_to_message_id"] = int(reply_to)
+        if (markup := _kurigram_markup(inline_keyboard)) is not None:
+            kwargs["reply_markup"] = markup
+        return await self.client.send_photo(
+            _peer_id(chat_id),
+            photo=photo,
+            caption=(caption or "")[:1000],
+            **thread_kwargs(chat_id),
+            **kwargs,
+        )
+
     async def send_document(
         self,
         chat_id: int | str,

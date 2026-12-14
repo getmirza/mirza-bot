@@ -1,0 +1,146 @@
+"""«درخت معنا» arrives as one picture; the text is the fallback."""
+
+from __future__ import annotations
+
+from io import BytesIO
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from apps.bots.common import delivery
+from apps.bots.common.keyboards import InlineButton, InlineKeyboard
+from apps.bots.telegram.renderer import KurigramEventRenderer
+
+TREE = "- Main\n  - Big one\n    - Point\n  - Big two\n"
+PNG = b"\x89PNG\r\n\x1a\nfake"
+KEYBOARD = InlineKeyboard(rows=[[InlineButton("ok", callback_data="ok")]])
+
+
+def _renderer(**extra: object) -> MagicMock:
+    renderer = MagicMock()
+    renderer.platform = "telegram"
+    renderer.send_photo = AsyncMock(return_value=SimpleNamespace(id=77))
+    renderer.send_text = AsyncMock(return_value=SimpleNamespace(id=5))
+    renderer.send_inline_text = AsyncMock(return_value=SimpleNamespace(id=5))
+    renderer.delete_message = AsyncMock()
+    for key, value in extra.items():
+        setattr(renderer, key, value)
+    return renderer
+
+
+async def _deliver(renderer: MagicMock, **kwargs: object) -> object:
+    params: dict[str, object] = {
+        "chat_id": 1,
+        "message_id": 2,
+        "result": TREE,
+        "content_type": "promptic",
+        "user_id": "u1",
+        "locale": "fa",
+        "file_name_hint": "درخت معنا-کابل زیردریایی",
+        "include_actions": True,
+        "action_name": "tree",
+        "processing_message_id": 9,
+    }
+    params.update(kwargs)
+    with (
+        patch.object(delivery.MediaClient, "upload_with_id", AsyncMock(return_value=("u", "f"))),
+        patch.object(delivery, "_deliver_rich_if_eligible", AsyncMock(return_value=None)),
+    ):
+        return await delivery.deliver_result(renderer, **params)
+
+
+@pytest.mark.asyncio
+async def test_a_tree_goes_out_as_one_photo_with_buttons_and_no_text_message() -> None:
+    renderer = _renderer()
+    with patch(
+        "utils.clients.toolkit.render_meaning_tree_image",
+        AsyncMock(return_value=PNG),
+    ) as render:
+        outcome = await _deliver(renderer)
+    render.assert_awaited_once()
+    assert render.await_args.args[0] == TREE
+    renderer.send_photo.assert_awaited_once()
+    args, kwargs = renderer.send_photo.await_args
+    assert args[1] == PNG
+    assert kwargs["reply_to"] == 2
+    assert kwargs["caption"] == "کابل زیردریایی"
+    assert kwargs["inline_keyboard"] is not None
+    renderer.send_text.assert_not_awaited()
+    renderer.send_inline_text.assert_not_awaited()
+    renderer.delete_message.assert_awaited()  # the «در حال انجام» message is removed
+    assert outcome.message_id == 77
+    assert outcome.media_url == "u"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["boom", "none"])
+async def test_when_the_picture_fails_the_text_is_sent_as_before(failure: str) -> None:
+    renderer = _renderer()
+    render = (
+        AsyncMock(side_effect=RuntimeError("toolkit down"))
+        if failure == "boom"
+        else AsyncMock(return_value=None)
+    )
+    with patch("utils.clients.toolkit.render_meaning_tree_image", render):
+        await _deliver(renderer)
+    renderer.send_photo.assert_not_awaited()
+    assert renderer.send_inline_text.await_count + renderer.send_text.await_count >= 1
+
+
+@pytest.mark.asyncio
+async def test_when_sending_the_photo_fails_the_text_is_sent() -> None:
+    renderer = _renderer(send_photo=AsyncMock(side_effect=RuntimeError("rejected")))
+    with patch(
+        "utils.clients.toolkit.render_meaning_tree_image", AsyncMock(return_value=PNG)
+    ):
+        await _deliver(renderer)
+    assert renderer.send_inline_text.await_count + renderer.send_text.await_count >= 1
+
+
+@pytest.mark.asyncio
+async def test_other_actions_never_draw_a_picture() -> None:
+    renderer = _renderer()
+    with patch("utils.clients.toolkit.render_meaning_tree_image", AsyncMock()) as render:
+        await _deliver(renderer, action_name="summarize")
+    render.assert_not_awaited()
+    renderer.send_photo.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_renderer_without_photo_support_falls_back_to_text() -> None:
+    renderer = _renderer()
+    del renderer.send_photo
+    with patch("utils.clients.toolkit.render_meaning_tree_image", AsyncMock()) as render:
+        await _deliver(renderer)
+    render.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_telegram_send_photo_replies_with_buttons_and_a_short_caption() -> None:
+    client = MagicMock()
+    client.send_photo = AsyncMock(return_value=SimpleNamespace(id=3))
+    renderer = KurigramEventRenderer(client, bot_name="t")
+    await renderer.send_photo(
+        10, PNG, caption="x" * 2000, reply_to=4, inline_keyboard=KEYBOARD
+    )
+    kwargs = client.send_photo.await_args.kwargs
+    assert isinstance(kwargs["photo"], BytesIO)
+    assert len(kwargs["caption"]) <= 1000
+    assert kwargs["reply_to_message_id"] == 4
+    assert kwargs["reply_markup"] is not None
+
+
+@pytest.mark.asyncio
+async def test_toolkit_client_answers_none_for_a_text_with_no_tree() -> None:
+    from utils.clients import toolkit
+
+    response = MagicMock(status_code=422)
+    client = MagicMock()
+    client.post = AsyncMock(return_value=response)
+    manager = MagicMock()
+    manager.__aenter__ = AsyncMock(return_value=client)
+    manager.__aexit__ = AsyncMock(return_value=False)
+    with patch.object(toolkit, "toolkit_client", return_value=manager):
+        assert await toolkit.render_meaning_tree_image("plain", "t") is None
+    response.raise_for_status.assert_not_called()

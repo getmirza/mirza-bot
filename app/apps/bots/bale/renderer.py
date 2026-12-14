@@ -515,6 +515,39 @@ class BaleEventRenderer:
         )
         return types.Message.de_json(result)
 
+    async def send_photo(
+        self,
+        chat_id: int | str,
+        file_data: bytes,
+        caption: str | None = None,
+        reply_to: int | str | None = None,
+        inline_keyboard: InlineKeyboard | None = None,
+    ) -> object | None:
+        """Send a picture through Bale's sendPhoto (reply and buttons kept)."""
+        from io import BytesIO
+
+        from telebot import asyncio_helper, types
+
+        from apps.bots.bale.bot import BaleToken, mark_visible_send
+
+        await mark_visible_send()
+        params: dict[str, object] = {
+            "chat_id": chat_id,
+            "caption": (caption or "")[:1000],
+        }
+        if reply_to:
+            params["reply_to_message_id"] = reply_to
+        if (markup := to_inline_markup(inline_keyboard)) is not None:
+            params["reply_markup"] = markup.to_json()
+        result = await asyncio_helper._process_request(
+            BaleToken(str(self.bot.token)),
+            "sendPhoto",
+            method="post",
+            params=params,
+            files={"photo": ("tree.png", BytesIO(file_data))},
+        )
+        return types.Message.de_json(result)
+
     async def send_upload_action(self, chat_id: int | str) -> None:
         """Show an upload-document chat action."""
         try:
