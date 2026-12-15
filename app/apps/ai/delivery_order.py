@@ -36,10 +36,14 @@ _HOLD_PREFIX = "delivery_order_hold:"
 
 
 def _media_id(meta: dict) -> int | None:
-    try:
-        return int(meta.get("media_message_id"))
-    except (TypeError, ValueError):
-        return None
+    # The user's own message id. A reply to an old voice carries that old
+    # voice's media id, so the reply's id comes first.
+    for key in ("reply_to_message_id", "media_message_id"):
+        try:
+            return int(meta.get(key))
+        except (TypeError, ValueError):
+            continue
+    return None
 
 
 def _sent_before(other: dict, other_at: float, meta: dict, mine_at: float) -> bool:
@@ -76,7 +80,11 @@ async def _earlier_pending(task_uid: str, record: dict) -> int:
             "$lt": mine + EARLIER_WINDOW_SECONDS,
         },
     }
-    fields = {"submitted_at": 1, "meta_data.media_message_id": 1}
+    fields = {
+        "submitted_at": 1,
+        "meta_data.reply_to_message_id": 1,
+        "meta_data.media_message_id": 1,
+    }
     rows = await col.find(query, fields).to_list(length=100)
     return sum(
         _sent_before(

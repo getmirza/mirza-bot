@@ -100,6 +100,23 @@ async def test_query_filters_same_chat_pending_and_retry(monkeypatch):
     assert await delivery_order._earlier_pending("t2", _record()) == 0
     assert seen["meta_data.chat_id"] == "c1"
     assert set(seen["delivery_state"]["$in"]) == {"pending", "retry"}
+    # Later submissions must be inside the window: upload end is not send order.
+    assert seen["submitted_at"]["$lt"] > 100.0
+    assert seen["submitted_at"]["$gt"] < 100.0
+
+
+@pytest.mark.asyncio
+async def test_reply_id_wins_over_replied_voice_id(monkeypatch):
+    from apps.ai import delivery_ledger
+
+    row = {
+        "submitted_at": 50.0,
+        "meta_data": {"reply_to_message_id": 16184, "media_message_id": "16184"},
+    }
+    mine = _mine("100", 60.0)  # replies to an old voice (id 100)
+    mine["meta_data"]["reply_to_message_id"] = 16186
+    monkeypatch.setattr(delivery_ledger, "collection", lambda: _col([row], {}))
+    assert await delivery_order._earlier_pending("t", mine) == 1
 
 
 @pytest.mark.asyncio
