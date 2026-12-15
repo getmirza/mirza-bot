@@ -124,9 +124,10 @@ async def test_message_ids_compare_as_numbers(monkeypatch):
     from apps.ai import delivery_ledger
 
     monkeypatch.setattr(
-        delivery_ledger, "collection", lambda: _col([_row("9999", 1.0)], {})
+        delivery_ledger, "collection", lambda: _col([_row("10000", 1.0)], {})
     )
-    assert await delivery_order._earlier_pending("t", _mine("10000", 2.0)) == 0
+    # 10000 was sent after 9999; as text it would sort before it.
+    assert await delivery_order._earlier_pending("t", _mine("9999", 2.0)) == 0
 
 
 @pytest.mark.asyncio
