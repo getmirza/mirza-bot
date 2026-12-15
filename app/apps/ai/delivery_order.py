@@ -35,6 +35,26 @@ POLL_SECONDS = 1.0
 _HOLD_PREFIX = "delivery_order_hold:"
 
 
+def _media_id(meta: dict) -> int | None:
+    try:
+        return int(meta.get("media_message_id"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _sent_before(other: dict, other_at: float, meta: dict, mine_at: float) -> bool:
+    """True when `other` was sent before this task.
+
+    The submit time follows the end of the upload, so a short file gets an
+    earlier one than a long file sent first. The user's message ids follow the
+    order of sending; the submit time is only the fallback.
+    """
+    a, b = _media_id(other), _media_id(meta)
+    if a is not None and b is not None:
+        return a < b
+    return other_at < mine_at
+
+
 async def _earlier_pending(task_uid: str, record: dict) -> int:
     from apps.ai import delivery_ledger
 
@@ -43,15 +63,32 @@ async def _earlier_pending(task_uid: str, record: dict) -> int:
     mine = float(record.get("submitted_at") or 0)
     if chat_id is None or not mine:
         return 0
-    return await delivery_ledger.collection().count_documents(
-        {
-            "task_uid": {"$ne": task_uid},
-            "task_type": record.get("task_type"),
-            "delivery_state": {"$in": ["pending", "retry"]},
-            "meta_data.chat_id": chat_id,
-            "meta_data.message_thread_id": meta.get("message_thread_id"),
-            "submitted_at": {"$lt": mine, "$gt": mine - EARLIER_WINDOW_SECONDS},
-        }
+    rows = (
+        await delivery_ledger.collection()
+        .find(
+            {
+                "task_uid": {"$ne": task_uid},
+                "task_type": record.get("task_type"),
+                "delivery_state": {"$in": ["pending", "retry"]},
+                "meta_data.chat_id": chat_id,
+                "meta_data.message_thread_id": meta.get("message_thread_id"),
+                "submitted_at": {
+                    "$gt": mine - EARLIER_WINDOW_SECONDS,
+                    "$lt": mine + EARLIER_WINDOW_SECONDS,
+                },
+            },
+            {"submitted_at": 1, "meta_data.media_message_id": 1},
+        )
+        .to_list(length=100)
+    )
+    return sum(
+        _sent_before(
+            row.get("meta_data") or {},
+            float(row.get("submitted_at") or 0),
+            meta,
+            mine,
+        )
+        for row in rows
     )
 
 
