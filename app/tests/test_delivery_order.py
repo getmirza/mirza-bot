@@ -61,23 +61,102 @@ async def test_wait_is_capped(monkeypatch):
     await delivery_order.wait_for_earlier("t", _record())
 
 
-@pytest.mark.asyncio
-async def test_query_filters_same_chat_and_earlier(monkeypatch):
-    seen = {}
+class _Rows:
+    def __init__(self, rows):
+        self.rows = rows
 
+    async def to_list(self, length=None):
+        return self.rows
+
+
+def _col(rows, seen):
     class Col:
-        async def count_documents(self, query):
+        def find(self, query, projection=None):
             seen.update(query)
-            return 0
+            return _Rows(rows)
 
+    return Col()
+
+
+def _row(media_id, submitted_at):
+    return {
+        "submitted_at": submitted_at,
+        "meta_data": {"media_message_id": media_id},
+    }
+
+
+def _mine(media_id, submitted_at):
+    rec = _record(submitted_at=submitted_at)
+    rec["meta_data"]["media_message_id"] = media_id
+    return rec
+
+
+@pytest.mark.asyncio
+async def test_query_filters_same_chat_pending_and_retry(monkeypatch):
+    seen = {}
     from apps.ai import delivery_ledger
 
-    monkeypatch.setattr(delivery_ledger, "collection", lambda: Col())
-    n = await delivery_order._earlier_pending("t2", _record(submitted_at=100.0))
-    assert n == 0
+    monkeypatch.setattr(delivery_ledger, "collection", lambda: _col([], seen))
+    assert await delivery_order._earlier_pending("t2", _record()) == 0
     assert seen["meta_data.chat_id"] == "c1"
-    assert seen["submitted_at"]["$lt"] == pytest.approx(100.0)
-    assert "pending" in seen["delivery_state"]["$in"]
+    assert set(seen["delivery_state"]["$in"]) == {"pending", "retry"}
+    # Later submissions must be inside the window: upload end is not send order.
+    assert seen["submitted_at"]["$lt"] > 100.0
+    assert seen["submitted_at"]["$gt"] < 100.0
+
+
+@pytest.mark.asyncio
+async def test_reply_id_wins_over_replied_voice_id(monkeypatch):
+    from apps.ai import delivery_ledger
+
+    row = {
+        "submitted_at": 50.0,
+        "meta_data": {"reply_to_message_id": 16184, "media_message_id": "16184"},
+    }
+    mine = _mine("100", 60.0)  # replies to an old voice (id 100)
+    mine["meta_data"]["reply_to_message_id"] = 16186
+    monkeypatch.setattr(delivery_ledger, "collection", lambda: _col([row], {}))
+    assert await delivery_order._earlier_pending("t", mine) == 1
+
+
+@pytest.mark.asyncio
+async def test_long_voice_sent_first_blocks_short_voice_sent_second(monkeypatch):
+    """
+    The real case: the short file uploads first, so its submit time is earlier.
+
+    The long file was sent first, so its message id is smaller.
+    """
+    from apps.ai import delivery_ledger
+
+    long_row = _row("16184", 100.273)
+    short_row = _row("16185", 100.015)
+    seen = {}
+    # The short one asks: the long one (sent first) is pending -> must wait.
+    monkeypatch.setattr(delivery_ledger, "collection", lambda: _col([long_row], seen))
+    assert await delivery_order._earlier_pending("short", _mine("16185", 100.015)) == 1
+    # The long one asks: the short one (sent second) must not block it.
+    monkeypatch.setattr(delivery_ledger, "collection", lambda: _col([short_row], seen))
+    assert await delivery_order._earlier_pending("long", _mine("16184", 100.273)) == 0
+
+
+@pytest.mark.asyncio
+async def test_message_ids_compare_as_numbers(monkeypatch):
+    from apps.ai import delivery_ledger
+
+    monkeypatch.setattr(
+        delivery_ledger, "collection", lambda: _col([_row("10000", 1.0)], {})
+    )
+    # 10000 was sent after 9999; as text it would sort before it.
+    assert await delivery_order._earlier_pending("t", _mine("9999", 2.0)) == 0
+
+
+@pytest.mark.asyncio
+async def test_without_message_ids_falls_back_to_submit_time(monkeypatch):
+    from apps.ai import delivery_ledger
+
+    rows = [_row(None, 90.0), _row(None, 120.0)]
+    monkeypatch.setattr(delivery_ledger, "collection", lambda: _col(rows, {}))
+    assert await delivery_order._earlier_pending("t", _mine(None, 100.0)) == 1
 
 
 class FakeRedis:
@@ -144,19 +223,3 @@ async def test_held_poll_delivery_keeps_task_pending():
     ):
         await task_poller._handle_poll_completed(task, data, "Transcribe", "voice")
     remove.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_retry_state_counts_as_earlier(monkeypatch):
-    seen = {}
-
-    class Col:
-        async def count_documents(self, query):
-            seen.update(query)
-            return 0
-
-    from apps.ai import delivery_ledger
-
-    monkeypatch.setattr(delivery_ledger, "collection", lambda: Col())
-    await delivery_order._earlier_pending("t2", _record())
-    assert "retry" in seen["delivery_state"]["$in"]
