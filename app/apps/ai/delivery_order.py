@@ -43,7 +43,8 @@ def _media_id(meta: dict) -> int | None:
 
 
 def _sent_before(other: dict, other_at: float, meta: dict, mine_at: float) -> bool:
-    """True when `other` was sent before this task.
+    """
+    Say whether `other` was sent before this task.
 
     The submit time follows the end of the upload, so a short file gets an
     earlier one than a long file sent first. The user's message ids follow the
@@ -63,24 +64,20 @@ async def _earlier_pending(task_uid: str, record: dict) -> int:
     mine = float(record.get("submitted_at") or 0)
     if chat_id is None or not mine:
         return 0
-    rows = (
-        await delivery_ledger.collection()
-        .find(
-            {
-                "task_uid": {"$ne": task_uid},
-                "task_type": record.get("task_type"),
-                "delivery_state": {"$in": ["pending", "retry"]},
-                "meta_data.chat_id": chat_id,
-                "meta_data.message_thread_id": meta.get("message_thread_id"),
-                "submitted_at": {
-                    "$gt": mine - EARLIER_WINDOW_SECONDS,
-                    "$lt": mine + EARLIER_WINDOW_SECONDS,
-                },
-            },
-            {"submitted_at": 1, "meta_data.media_message_id": 1},
-        )
-        .to_list(length=100)
-    )
+    col = delivery_ledger.collection()
+    query = {
+        "task_uid": {"$ne": task_uid},
+        "task_type": record.get("task_type"),
+        "delivery_state": {"$in": ["pending", "retry"]},
+        "meta_data.chat_id": chat_id,
+        "meta_data.message_thread_id": meta.get("message_thread_id"),
+        "submitted_at": {
+            "$gt": mine - EARLIER_WINDOW_SECONDS,
+            "$lt": mine + EARLIER_WINDOW_SECONDS,
+        },
+    }
+    fields = {"submitted_at": 1, "meta_data.media_message_id": 1}
+    rows = await col.find(query, fields).to_list(length=100)
     return sum(
         _sent_before(
             row.get("meta_data") or {},

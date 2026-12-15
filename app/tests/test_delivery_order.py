@@ -104,8 +104,11 @@ async def test_query_filters_same_chat_pending_and_retry(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_long_voice_sent_first_blocks_short_voice_sent_second(monkeypatch):
-    """The real case: the short file uploads first, so its submit time is
-    earlier, but the long file was sent first (smaller message id)."""
+    """
+    The real case: the short file uploads first, so its submit time is earlier.
+
+    The long file was sent first, so its message id is smaller.
+    """
     from apps.ai import delivery_ledger
 
     long_row = _row("16184", 100.273)
