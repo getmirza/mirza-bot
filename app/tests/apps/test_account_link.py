@@ -36,7 +36,7 @@ class FakeRedis:
         self.d[key] = str(int(self.d.get(key, 0)) + 1)
         return int(self.d[key])
 
-    async def expire(self, key, seconds):
+    async def expire(self, key, seconds, nx=False):
         return True
 
 

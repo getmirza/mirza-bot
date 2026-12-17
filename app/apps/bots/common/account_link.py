@@ -154,8 +154,9 @@ async def _existing_account(platform: str, messenger_id: str) -> str:
 async def _count(key: str, window: int) -> int:
     redis = get_redis()
     count = await redis.incr(key)
-    if count == 1:
-        await redis.expire(key, window)
+    # On every count, only if unset: a lost first call cannot leave a
+    # counter that never expires.
+    await redis.expire(key, window, nx=True)
     return count
 
 

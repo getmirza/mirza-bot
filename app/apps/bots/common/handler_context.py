@@ -257,6 +257,9 @@ async def _onboard_locked(
     from apps.bots.common.account_link import has_pending
 
     if await has_pending(event.platform, messenger_id):
+        await ctx.renderer.send_text(
+            event.chat_id, text("messages.link_waiting", locale=locale)
+        )
         return False
     existing = await get_bot_user(messenger_id)
     if existing is not None and existing.usso_user_id:
