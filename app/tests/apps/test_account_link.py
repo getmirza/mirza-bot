@@ -16,11 +16,12 @@ class FakeRedis:
     def __init__(self):
         self.d = {}
 
-    async def set(self, key, value, nx=False, ex=None):
+    async def set(self, key, value, nx=False, ex=None, get=False):
         if nx and key in self.d:
             return None
+        previous = self.d.get(key)
         self.d[key] = str(value)
-        return True
+        return previous if get else True
 
     async def get(self, key):
         return self.d.get(key)
@@ -62,7 +63,7 @@ def env(monkeypatch):
     async def client():
         yield usso
 
-    async def get_bot_user(mid):
+    async def get_bot_user(platform, mid):
         return users.get(mid)
 
     async def save_linked(event, uid):
@@ -71,7 +72,7 @@ def env(monkeypatch):
     notify = AsyncMock()
     monkeypatch.setattr(al, "get_redis", lambda: redis)
     monkeypatch.setattr(al, "usso_accounts_client", client)
-    monkeypatch.setattr(al, "get_bot_user", get_bot_user)
+    monkeypatch.setattr(al, "_get_bot_user", get_bot_user)
     monkeypatch.setattr(al, "_save_linked_bot_user", save_linked)
     monkeypatch.setattr(al, "invalidate_usso_user_cache", AsyncMock())
     monkeypatch.setattr(al, "_notify_source", notify)
@@ -291,3 +292,87 @@ def test_products_show_the_other_messenger(platform, shown, hidden):
     urls = [b.url for row in mirza_products_keyboard(platform).rows for b in row]
     assert any(shown in u for u in urls)
     assert not any(hidden in u for u in urls)
+
+
+@pytest.mark.asyncio
+async def test_a_burst_of_guesses_is_limited(env, monkeypatch):
+    import asyncio
+
+    looked = []
+    real = al.peek_code
+
+    async def slow_peek(code):
+        looked.append(code)
+        await asyncio.sleep(0.01)
+        return await real(code)
+
+    monkeypatch.setattr(al, "peek_code", slow_peek)
+    await asyncio.gather(*[
+        al.handle_message(_msg(f"اتصال {n:08d}"), env.ctx, "fa") for n in range(50)
+    ])
+    assert len(looked) == al.MAX_FAILURES
+
+
+@pytest.mark.asyncio
+async def test_guesses_from_many_accounts_hit_the_global_limit(env, monkeypatch):
+    monkeypatch.setattr(al, "MAX_GLOBAL_ATTEMPTS", 3)
+    for uid in range(3):
+        await al.handle_message(_msg("اتصال 00000000", uid=uid), env.ctx, "fa")
+    code = await _code()
+    await al.handle_message(_msg(f"اتصال {code}", uid=99), env.ctx, "fa")
+    env.ctx.renderer.send_inline_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_pending_is_set_before_the_slow_account_lookup(env, monkeypatch):
+    seen = []
+
+    async def lookup(platform, mid):
+        seen.append(await al.has_pending(platform, mid))
+        return ""
+
+    monkeypatch.setattr(al, "_existing_account", lookup)
+    code = await _code()
+    await al.handle_message(_msg(f"اتصال {code}"), env.ctx, "fa")
+    assert seen == [True]
+
+
+@pytest.mark.asyncio
+async def test_pending_stays_while_the_account_is_being_attached(env, monkeypatch):
+    seen = []
+    key = al._PENDING_KEY.format("bale", "77")
+
+    async def ensure(uid, kind, value, meta_data=None):
+        seen.append(key in env.redis.d)
+
+    code = await _code()
+    await al.handle_message(_msg(f"اتصال {code}"), env.ctx, "fa")
+    monkeypatch.setattr(env.usso, "ensure_identifier", ensure)
+    await al.handle_callback(_cb("acctlink:yes"), env.ctx, "fa")
+    assert seen == [True]
+    assert key not in env.redis.d
+
+
+@pytest.mark.asyncio
+async def test_unsynced_phone_account_is_never_taken_over(env):
+    env.users["77"] = SimpleNamespace(usso_user_id="", phone_verified=True)
+    code = await _code()
+    await al.handle_message(_msg(f"اتصال {code}"), env.ctx, "fa")
+    env.ctx.renderer.send_inline_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_two_taps_at_once_leave_one_live_code(env):
+    import asyncio
+
+    codes = await asyncio.gather(_code(), _code())
+    live = [c for c in codes if await al.peek_code(c)]
+    assert len(live) == 1
+
+
+@pytest.mark.asyncio
+async def test_pending_for_a_dead_code_does_not_block(env):
+    code = await _code()
+    await al.handle_message(_msg(f"اتصال {code}"), env.ctx, "fa")
+    await _code()
+    assert not await al.has_pending("bale", "77")

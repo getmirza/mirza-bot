@@ -228,10 +228,13 @@ async def onboard_or_prompt(
             event.chat_id, text("messages.link_waiting", locale=locale)
         )
         return False
-    key = f"{event.platform}:{messenger_id}"
-    lock = _signup_locks.setdefault(key, asyncio.Lock())
-    async with lock:
+    async with signup_lock(event.platform, messenger_id):
         return await _onboard_locked(ctx, event, locale, messenger_id)
+
+
+def signup_lock(platform: str, messenger_id: str) -> asyncio.Lock:
+    """One lock per messenger user for everything that may create its account."""
+    return _signup_locks.setdefault(f"{platform}:{messenger_id}", asyncio.Lock())
 
 
 async def _onboard_locked(
@@ -251,6 +254,10 @@ async def _onboard_locked(
     status, verified = await resolve_verified_user(event)
     if status == VerifiedUserStatus.ok and verified is not None:
         return True
+    from apps.bots.common.account_link import has_pending
+
+    if await has_pending(event.platform, messenger_id):
+        return False
     existing = await get_bot_user(messenger_id)
     if existing is not None and existing.usso_user_id:
         # A known account USSO no longer finds by messenger id: recover it by

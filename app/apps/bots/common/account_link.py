@@ -24,7 +24,7 @@ from apps.accounts.handlers import (
 from apps.bots.common import keyboards as kb
 from apps.bots.common import models
 from apps.bots.common.events import CallbackEvent, MessageEvent
-from apps.bots.common.onboarding import detect_locale, get_bot_user
+from apps.bots.common.onboarding import detect_locale
 from server.config import Settings
 from server.db import get_redis, redis_text
 from utils.i18n import text
@@ -34,11 +34,15 @@ logger = logging.getLogger(__name__)
 CODE_TTL_SECONDS = 600
 MAX_FAILURES = 5
 FAILURE_WINDOW_SECONDS = 3600
+# All users together: a flood of guesses from many accounts pauses the feature.
+MAX_GLOBAL_ATTEMPTS = 300
+GLOBAL_WINDOW_SECONDS = 600
 
 _CODE_KEY = "acctlink:code:{}"
 _OWNER_KEY = "acctlink:owner:{}"
 _PENDING_KEY = "acctlink:pending:{}:{}"
-_FAILURE_KEY = "acctlink:fail:{}:{}"
+_ATTEMPT_KEY = "acctlink:try:{}:{}"
+_GLOBAL_ATTEMPT_KEY = "acctlink:try:all"
 
 _DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 _TYPED_RE = re.compile(r"^اتصال\s+((?:\d\s*){8})$")
@@ -70,9 +74,6 @@ async def issue_code(uid: str, platform: str, *, chat_id: int | str, label: str)
     redis = get_redis()
     if redis is None:
         raise RuntimeError("Redis unavailable")
-    previous = redis_text(await redis.getdel(_OWNER_KEY.format(uid)))
-    if previous:
-        await redis.delete(_CODE_KEY.format(previous))
     record = json.dumps({
         "uid": uid,
         "platform": platform,
@@ -84,7 +85,14 @@ async def issue_code(uid: str, platform: str, *, chat_id: int | str, label: str)
         if await redis.set(
             _CODE_KEY.format(code), record, nx=True, ex=CODE_TTL_SECONDS
         ):
-            await redis.set(_OWNER_KEY.format(uid), code, ex=CODE_TTL_SECONDS)
+            # One atomic swap: two taps at once still leave a single live code.
+            previous = redis_text(
+                await redis.set(
+                    _OWNER_KEY.format(uid), code, ex=CODE_TTL_SECONDS, get=True
+                )
+            )
+            if previous and previous != code:
+                await redis.delete(_CODE_KEY.format(previous))
             return code
     raise RuntimeError("could not allocate a link code")
 
@@ -99,18 +107,43 @@ async def peek_code(code: str) -> dict | None:
 
 
 async def has_pending(platform: str, messenger_id: str) -> bool:
-    """Say whether this messenger user has an unanswered connect question."""
+    """Say whether this messenger user has an unanswered, still usable question."""
     redis = get_redis()
     if redis is None:
         return False
-    return bool(await redis.get(_PENDING_KEY.format(platform, messenger_id)))
+    key = _PENDING_KEY.format(platform, messenger_id)
+    code = redis_text(await redis.get(key))
+    if not code:
+        return False
+    if await peek_code(code) is None:
+        await redis.delete(key)
+        return False
+    return True
+
+
+async def _get_bot_user(platform: str, messenger_id: str) -> models.BotUser | None:
+    """Find the local record on this platform only; ids repeat across messengers."""
+    query: dict = {"platform": platform, "platform_user_id": messenger_id}
+    if platform == "telegram":
+        query = {
+            "platform": platform,
+            "$or": [
+                {"platform_user_id": messenger_id},
+                {"telegram_user_id": messenger_id},
+            ],
+        }
+    return await models.BotUser.find_one(query)
 
 
 async def _existing_account(platform: str, messenger_id: str) -> str:
-    """Find the USSO uid this messenger user already has; empty when none."""
-    bot_user = await get_bot_user(messenger_id)
-    if bot_user is not None and bot_user.usso_user_id:
-        return str(bot_user.usso_user_id)
+    """Find the account this messenger user already has; empty when none."""
+    bot_user = await _get_bot_user(platform, messenger_id)
+    if bot_user is not None:
+        if bot_user.usso_user_id:
+            return str(bot_user.usso_user_id)
+        if bot_user.phone_verified:
+            # Signed up during a USSO outage: not synced yet, but theirs.
+            return f"local:{messenger_id}"
     async with usso_accounts_client() as usso:
         user = await usso.get_user_by_identifier(
             usso_identifier_type_for_platform(platform), messenger_id
@@ -118,21 +151,43 @@ async def _existing_account(platform: str, messenger_id: str) -> str:
     return str(user.uid) if user else ""
 
 
-async def _record_failure(platform: str, messenger_id: str) -> None:
+async def _count(key: str, window: int) -> int:
     redis = get_redis()
-    if redis is None:
-        return
-    key = _FAILURE_KEY.format(platform, messenger_id)
-    if await redis.incr(key) == 1:
-        await redis.expire(key, FAILURE_WINDOW_SECONDS)
+    count = await redis.incr(key)
+    if count == 1:
+        await redis.expire(key, window)
+    return count
 
 
-async def _too_many_failures(platform: str, messenger_id: str) -> bool:
-    redis = get_redis()
-    if redis is None:
+async def _attempt_allowed(platform: str, messenger_id: str) -> bool:
+    """Count the attempt before the code is looked at, so a burst cannot pass."""
+    mine = await _count(
+        _ATTEMPT_KEY.format(platform, messenger_id), FAILURE_WINDOW_SECONDS
+    )
+    if mine > MAX_FAILURES:
         return False
-    raw = redis_text(await redis.get(_FAILURE_KEY.format(platform, messenger_id)))
-    return int(raw or 0) >= MAX_FAILURES
+    return (
+        await _count(_GLOBAL_ATTEMPT_KEY, GLOBAL_WINDOW_SECONDS) <= MAX_GLOBAL_ATTEMPTS
+    )
+
+
+async def _check_request(
+    code: str, platform: str, messenger_id: str
+) -> tuple[str | None, dict | None]:
+    """Decide whether this code may be offered here: (refusal key, code record)."""
+    record = await peek_code(code)
+    if record is None:
+        return "link_invalid", None
+    if record["platform"] == platform:
+        return "link_same_messenger", None
+    try:
+        existing = await _existing_account(platform, messenger_id)
+    except Exception:
+        logger.exception("account link: lookup failed")
+        return "link_error", None
+    if not existing:
+        return None, record
+    return ("link_already" if existing == record["uid"] else "link_has_account"), None
 
 
 async def handle_message(event: MessageEvent, ctx: object, locale: str) -> bool:
@@ -150,28 +205,19 @@ async def handle_message(event: MessageEvent, ctx: object, locale: str) -> bool:
         )
         return True
 
-    if get_redis() is None:
+    redis = get_redis()
+    if redis is None:
         return await say("link_error")
-    if await _too_many_failures(platform, messenger_id):
+    if not await _attempt_allowed(platform, messenger_id):
         return await say("link_too_many")
-    record = await peek_code(code)
-    if record is None:
-        await _record_failure(platform, messenger_id)
-        return await say("link_invalid")
-    if record["platform"] == platform:
-        return await say("link_same_messenger")
-    try:
-        existing = await _existing_account(platform, messenger_id)
-    except Exception:
-        logger.exception("account link: lookup failed")
-        return await say("link_error")
-    if existing:
-        return await say(
-            "link_already" if existing == record["uid"] else "link_has_account"
-        )
-    await get_redis().set(
-        _PENDING_KEY.format(platform, messenger_id), code, ex=CODE_TTL_SECONDS
-    )
+    # Pending first, before any slow call: a message arriving in parallel must
+    # already see it and not sign up a second account.
+    pending = _PENDING_KEY.format(platform, messenger_id)
+    await redis.set(pending, code, ex=CODE_TTL_SECONDS)
+    refusal, record = await _check_request(code, platform, messenger_id)
+    if refusal:
+        await redis.delete(pending)
+        return await say(refusal)
     await ctx.renderer.send_inline_text(
         event.chat_id,
         text(
@@ -187,7 +233,7 @@ async def handle_message(event: MessageEvent, ctx: object, locale: str) -> bool:
 
 async def _save_linked_bot_user(event: CallbackEvent, uid: str) -> None:
     messenger_id = str(event.sender.id)
-    bot_user = await get_bot_user(messenger_id)
+    bot_user = await _get_bot_user(event.platform, messenger_id)
     if bot_user is None:
         language_code = event.metadata.get("language_code")
         bot_user = models.BotUser(
@@ -226,40 +272,45 @@ async def _notify_source(record: dict, platform: str, locale: str) -> None:
         )
 
 
-async def _confirm(event: CallbackEvent, ctx: object, locale: str) -> str:
-    """Use the pending code. Returns the message key to answer with."""
+async def _confirm(event: CallbackEvent) -> tuple[str, dict | None]:
+    """Use the pending code. Returns the answer's message key and the code record."""
     redis = get_redis()
     if redis is None:
-        return "link_error"
+        return "link_error", None
     platform, messenger_id = event.platform, str(event.sender.id)
-    code = redis_text(await redis.getdel(_PENDING_KEY.format(platform, messenger_id)))
+    pending = _PENDING_KEY.format(platform, messenger_id)
+    code = redis_text(await redis.get(pending))
     if not code:
-        return "link_invalid"
-    raw = redis_text(await redis.getdel(_CODE_KEY.format(code)))
-    if not raw:
-        return "link_invalid"
-    record = json.loads(raw)
-    uid = record["uid"]
-    if record["platform"] == platform:
-        return "link_same_messenger"
-    identifier_type = usso_identifier_type_for_platform(platform)
+        return "link_invalid", None
+    # The pending key stays until the account is attached, so nothing signs
+    # this user up in the meantime.
     try:
-        existing = await _existing_account(platform, messenger_id)
-        if existing and existing != uid:
-            return "link_has_account"
-        async with usso_accounts_client() as usso:
-            await usso.ensure_identifier(uid, identifier_type, messenger_id)
-        await _save_linked_bot_user(event, uid)
-        await invalidate_usso_user_cache({
-            "identifier_type": identifier_type,
-            "identifier": messenger_id,
-        })
-    except Exception:
-        logger.exception("account link: attaching %s failed", identifier_type)
-        return "link_error"
-    logger.info("account link: %s connected to account %s", identifier_type, uid)
-    await _notify_source(record, platform, locale)
-    return "link_done"
+        raw = redis_text(await redis.getdel(_CODE_KEY.format(code)))
+        if not raw:
+            return "link_invalid", None
+        record = json.loads(raw)
+        uid = record["uid"]
+        if record["platform"] == platform:
+            return "link_same_messenger", None
+        identifier_type = usso_identifier_type_for_platform(platform)
+        try:
+            existing = await _existing_account(platform, messenger_id)
+            if existing and existing != uid:
+                return "link_has_account", None
+            async with usso_accounts_client() as usso:
+                await usso.ensure_identifier(uid, identifier_type, messenger_id)
+            await _save_linked_bot_user(event, uid)
+            await invalidate_usso_user_cache({
+                "identifier_type": identifier_type,
+                "identifier": messenger_id,
+            })
+        except Exception:
+            logger.exception("account link: attaching %s failed", identifier_type)
+            return "link_error", None
+        logger.info("account link: %s connected to account %s", identifier_type, uid)
+        return "link_done", record
+    finally:
+        await redis.delete(pending)
 
 
 async def _send_code(event: CallbackEvent, ctx: object, locale: str) -> None:
@@ -318,7 +369,12 @@ async def handle_callback(event: CallbackEvent, ctx: object, locale: str) -> boo
             await redis.delete(_PENDING_KEY.format(event.platform, str(sender.id)))
         key = "link_cancelled"
     elif action == "yes":
-        key = await _confirm(event, ctx, locale)
+        from apps.bots.common.handler_context import signup_lock
+
+        async with signup_lock(event.platform, str(sender.id)):
+            key, record = await _confirm(event)
+        if record is not None:
+            await _notify_source(record, event.platform, locale)
     else:
         return True
     extra = {"reply_keyboard": kb.main_menu_keyboard()} if key == "link_done" else {}
