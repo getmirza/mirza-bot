@@ -251,11 +251,14 @@ async def _submit_promptic_action(
             reply_to=event.message_id,
         )
         return
-    target_lang = (
-        actions.resolve_translate_target_language(content, ui_locale)
-        if action_name == "translate"
-        else "auto"
-    )
+    if action_name == "translate":
+        target_lang = actions.resolve_translate_target_language(content, ui_locale)
+    elif action_name == "summarize":
+        # The user's language, like the automatic summary; "auto" would
+        # summarize an English text in English.
+        target_lang = ui_locale
+    else:
+        target_lang = "auto"
     action_key = action_requests.key(
         event.platform,
         ctx.bot_name,
