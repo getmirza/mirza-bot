@@ -198,10 +198,11 @@ async def test_start_redeems_gift_for_verified_user() -> None:
     # The redeemed-gift reply now also appends the user's new balance (see
     # _redeem_gift_and_notify), so it's no longer an exact match.
     assert any(
-        text("messages.gift_redeemed", locale="fa") in message
+        text("messages.gift_received", locale="fa") in message
         for _chat, message in renderer.sent
     )
-    assert len(renderer.sent) >= 2
+    # One message: the gift text is the welcome, no second menu message.
+    assert len(renderer.sent) == 1
 
 
 @pytest.mark.asyncio
@@ -425,7 +426,7 @@ async def test_contact_passes_referral_and_redeems_pending_gift() -> None:
     # The redeemed-gift reply now also appends the user's new balance, so
     # it's no longer an exact match.
     assert any(
-        text("messages.gift_redeemed", locale="fa") in message
+        text("messages.onboarding_gift", locale="fa") in message
         for _chat, message in renderer.sent
     )
 
@@ -453,14 +454,13 @@ async def test_redeem_gift_and_notify_appends_balance_on_success() -> None:
             AsyncMock(return_value="موجودی شما: <b>25</b> سکه"),
         ) as mock_balance,
     ):
-        await _redeem_gift_and_notify(
+        line = await _redeem_gift_and_notify(
             event, _ctx(renderer), "fa", "bonus", "usso-1", "ws-1"
         )
 
     mock_balance.assert_awaited_once_with("usso-1", locale="fa", workspace_id="ws-1")
-    sent_text = renderer.sent[-1][1]
-    assert text("messages.gift_redeemed", locale="fa") in sent_text
-    assert "موجودی شما: <b>25</b> سکه" in sent_text
+    assert line == "موجودی شما: <b>25</b> سکه"
+    assert renderer.sent == []
 
 
 @pytest.mark.asyncio

@@ -301,6 +301,34 @@ class LoggingRenderer:
             reply_to_message_id=reply_to,
         )
 
+    async def send_rich_html(
+        self,
+        chat_id: int | str,
+        html_value: str,
+        reply_to: int | str | None = None,
+        reply_keyboard: ReplyKeyboard | None = None,
+        *,
+        is_rtl: bool = False,
+    ) -> object | None:
+        """Send Telegram Rich HTML and audit it (only on success)."""
+        result = await self._renderer.send_rich_html(
+            chat_id,
+            html_value,
+            reply_to=reply_to,
+            reply_keyboard=reply_keyboard,
+            is_rtl=is_rtl,
+        )
+        await log_outbound(
+            platform=self._platform,
+            bot_name=self._bot_name,
+            chat_id=chat_id,
+            content=html_value,
+            content_type="text",
+            message_id=sent_message_id(result, reply_to or chat_id),
+            reply_to_message_id=reply_to,
+        )
+        return result
+
     async def send_rich_text(
         self,
         chat_id: int | str,

@@ -88,21 +88,33 @@ async def _accept_invite_and_notify(
     invite_token: str,
     usso_uid: str,
     bot_user: BotUser,
-) -> None:
-    """Redeem a team-invite token and tell the user the outcome."""
+    *,
+    announce: bool = True,
+) -> str | None:
+    """
+    Redeem a team-invite token and tell the user the outcome.
+
+    Returns the team name on success. With ``announce=False`` the caller
+    announces the success itself; a failure is always reported here.
+    """
     success, name_or_error, _workspace_id = await team_invites.accept_invite(
         token=invite_token, invitee_usso_uid=usso_uid, bot_user=bot_user
     )
     if success:
-        await ctx.renderer.send_text(
-            event.chat_id,
-            text("messages.team_invite_accepted", locale=locale, name=name_or_error),
-        )
+        if announce:
+            await ctx.renderer.send_text(
+                event.chat_id,
+                text(
+                    "messages.team_invite_accepted", locale=locale, name=name_or_error
+                ),
+            )
+        return name_or_error
     else:
         await ctx.renderer.send_text(
             event.chat_id,
             text(f"messages.{name_or_error}", locale=locale),
         )
+        return None
 
 
 async def _redeem_gift_and_notify(
@@ -112,8 +124,13 @@ async def _redeem_gift_and_notify(
     gift_code: str,
     usso_uid: str,
     workspace_id: str | None = None,
-) -> None:
-    """Redeem a gift code and tell the user the returned outcome."""
+) -> str | None:
+    """
+    Redeem a gift code and tell the user a failed outcome.
+
+    When the gift was granted, returns the new balance line and sends nothing:
+    the caller sends it under its welcome message.
+    """
     try:
         result = await ShopClient.redeem_gift_code(
             gift_code, usso_uid, workspace_id=workspace_id
@@ -129,19 +146,16 @@ async def _redeem_gift_and_notify(
             "invalid_code": "messages.gift_invalid_code",
             "code_exhausted": "messages.gift_code_exhausted",
         }.get(status if isinstance(status, str) else "", "messages.gift_redeem_error")
-    reply_text = text(message_key, locale=locale)
     if message_key == "messages.gift_redeemed":
         from apps.bots.common.billing import fetch_balance
 
-        balance_line = await fetch_balance(
-            usso_uid, locale=locale, workspace_id=workspace_id
-        )
-        reply_text = f"{reply_text}\n\n{balance_line}"
+        return await fetch_balance(usso_uid, locale=locale, workspace_id=workspace_id)
     await ctx.renderer.send_text(
         event.chat_id,
-        reply_text,
+        text(message_key, locale=locale),
         reply_to=event.message_id,
     )
+    return None
 
 
 async def _handle_start_command(
@@ -178,8 +192,9 @@ async def _handle_start_command(
         await _accept_invite_and_notify(
             event, ctx, locale, invite_token, verified.usso_uid, verified.bot_user
         )
+    balance_line = None
     if gift_code and verified is not None:
-        await _redeem_gift_and_notify(
+        balance_line = await _redeem_gift_and_notify(
             event,
             ctx,
             locale,
@@ -187,7 +202,16 @@ async def _handle_start_command(
             verified.usso_uid,
             getattr(verified.bot_user, "telegram_workspace_id", None),
         )
-    await send_main_menu(ctx, event.chat_id, locale, reply_to=event.message_id)
+    await send_main_menu(
+        ctx,
+        event.chat_id,
+        locale,
+        reply_to=event.message_id,
+        message_key=(
+            "messages.start" if balance_line is None else "messages.gift_received"
+        ),
+        extra=balance_line or "",
+    )
 
 
 async def _handle_gift_command(

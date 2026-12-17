@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import html
+import logging
+
 from apps.accounts.clients import usso_accounts_client
 from apps.bots.common import billing, settings
 from apps.bots.common import keyboards as kb
@@ -15,8 +18,11 @@ from apps.bots.common.handler_context import (
 )
 from apps.bots.common.models import BotUser
 from apps.bots.common.onboarding import detect_locale
+from server.config import Settings
 from utils.i18n import text
 from utils.version import app_version
+
+logger = logging.getLogger(__name__)
 
 
 async def resolve_locale(event: MessageEvent) -> str:
@@ -34,13 +40,47 @@ async def send_main_menu(
     *,
     reply_to: int | str | None = None,
     message_key: str = "messages.start",
+    name: str = "",
+    extra: str = "",
 ) -> None:
-    """Send the main reply keyboard menu to a chat."""
+    """
+    Send the main reply keyboard menu to a chat.
+
+    On Telegram a ``<message_key>_rich`` text goes out as a rich message;
+    Bale, and any rich send that fails, get the plain text.
+    """
+    values = {"name": html.escape(name)} if name else {}
+    plain = text(message_key, locale=locale, **values).rstrip()
+    keyboard = kb.main_menu_keyboard()
+    rich_key = f"{message_key}_rich"
+    rich = text(rich_key, locale=locale, **values)
+    if (
+        ctx.platform == "telegram"
+        and Settings.telegram_rich_enabled
+        and rich != rich_key
+    ):
+        try:
+            await ctx.renderer.send_rich_html(  # type: ignore[attr-defined]
+                chat_id,
+                f"{rich}<p>{extra}</p>" if extra else rich,
+                reply_to=reply_to,
+                reply_keyboard=keyboard,
+                is_rtl=locale == "fa",
+            )
+        except Exception:
+            logger.warning(
+                "Rich %s failed for chat %s; sending plain text",
+                message_key,
+                chat_id,
+                exc_info=True,
+            )
+        else:
+            return
     await ctx.renderer.send_text(
         chat_id,
-        text(message_key, locale=locale),
+        f"{plain}\n\n{extra}" if extra else plain,
         reply_to=reply_to,
-        reply_keyboard=kb.main_menu_keyboard(),
+        reply_keyboard=keyboard,
     )
 
 
