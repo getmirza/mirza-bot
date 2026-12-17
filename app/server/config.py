@@ -154,6 +154,17 @@ class Settings(config.Settings):
     # Public pricing page
     pricing_url: str = os.getenv("PRICING_URL", "https://getmirza.ir/pricing")
 
+    # Public links of Mirza's bots and apps, shown in the bot.
+    telegram_bot_url: str = os.getenv("TELEGRAM_BOT_URL", "https://t.me/mirzabenevisbot")
+    bale_bot_url: str = os.getenv("BALE_BOT_URL", "https://ble.ir/mirzabenevis_bot")
+    website_url: str = os.getenv("WEBSITE_URL", "https://getmirza.ir")
+    qalam_app_url: str = os.getenv(
+        "QALAM_APP_URL", "https://getmirza.ir/app/beta/mirza-qalam.apk"
+    )
+    keyboard_app_url: str = os.getenv(
+        "KEYBOARD_APP_URL", "https://getmirza.ir/app/beta/keyboard/mirza-keyboard.apk"
+    )
+
     # Shop and SaaS service URLs
     shop_base_url: str = os.getenv("SHOP_BASE_URL", "https://getmirza.ir/api/shop/v1")
     shop_catalog_tenant: str = os.getenv(

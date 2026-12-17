@@ -84,11 +84,28 @@ async def handle_menu_action(
         balance_msg = await billing.fetch_balance(
             usso_uid, locale=locale, workspace_id=workspace_id
         )
+        if action == "account" and event.chat_type == "private":
+            await ctx.renderer.send_inline_text(
+                event.chat_id,
+                balance_msg,
+                kb.account_keyboard(event.platform),
+                reply_to=event.message_id,
+            )
+            return True
         await ctx.renderer.send_text(
             event.chat_id,
             balance_msg,
             reply_to=event.message_id,
             reply_keyboard=kb.main_menu_keyboard(),
+        )
+        return True
+
+    if action == "mirza_products":
+        await ctx.renderer.send_inline_text(
+            event.chat_id,
+            text("messages.mirza_products", locale=locale),
+            kb.mirza_products_keyboard(event.platform),
+            reply_to=event.message_id,
         )
         return True
 

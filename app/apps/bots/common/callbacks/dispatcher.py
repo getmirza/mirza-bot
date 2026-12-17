@@ -86,13 +86,14 @@ async def _handle_callback_event(
             )
 
         data = event.data or ""
-        from apps.bots.common import support
+        from apps.bots.common import account_link, support
         from apps.bots.common.feedback_cases import handle_status_callback
 
         from apps.bots.common import trace_view
 
         if (
             await support.handle_callback(event, ctx, locale)
+            or await account_link.handle_callback(event, ctx, locale)
             or await handle_status_callback(event, ctx)
             or await trace_view.handle_callback(event, ctx)
         ):
