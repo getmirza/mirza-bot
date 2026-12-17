@@ -126,8 +126,9 @@ async def test_new_user_gets_the_offer_after_the_welcome(flag, calls) -> None:
 
 
 @pytest.mark.asyncio
-async def test_start_try_link_opens_the_trial_even_while_it_is_off() -> None:
+async def test_start_try_link_welcomes_then_opens_the_trial() -> None:
     ctx = _ctx()
+    order = []
     event = SimpleNamespace(
         platform="telegram", chat_id=9, message_id=1, chat_type="private",
         sender=Sender(id=9), metadata={},
@@ -137,9 +138,16 @@ async def test_start_try_link_opens_the_trial_even_while_it_is_off() -> None:
         patch.object(
             messages, "resolve_verified_user", AsyncMock(return_value=("ok", verified))
         ),
-        patch.object(messages, "send_main_menu", AsyncMock()) as menu,
-        patch.object(trial, "send_offer", AsyncMock(return_value=True)) as offer,
+        patch.object(
+            messages,
+            "send_main_menu",
+            AsyncMock(side_effect=lambda *a, **k: order.append("welcome")),
+        ),
+        patch.object(
+            trial,
+            "send_offer",
+            AsyncMock(side_effect=lambda *a, **k: order.append("trial")),
+        ),
     ):
         await messages._handle_start_command(event, ctx, "/start try", "fa")
-    offer.assert_awaited_once()
-    menu.assert_not_awaited()
+    assert order == ["welcome", "trial"]
