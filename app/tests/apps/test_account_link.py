@@ -76,14 +76,10 @@ def env(monkeypatch):
     monkeypatch.setattr(al, "invalidate_usso_user_cache", AsyncMock())
     monkeypatch.setattr(al, "_notify_source", notify)
     ctx = SimpleNamespace(
-        renderer=SimpleNamespace(
-            send_text=AsyncMock(), send_inline_text=AsyncMock()
-        ),
+        renderer=SimpleNamespace(send_text=AsyncMock(), send_inline_text=AsyncMock()),
         platform="bale",
     )
-    return SimpleNamespace(
-        redis=redis, usso=usso, users=users, ctx=ctx, notify=notify
-    )
+    return SimpleNamespace(redis=redis, usso=usso, users=users, ctx=ctx, notify=notify)
 
 
 def _msg(text, platform="bale", chat_type="private", uid=77):
@@ -188,7 +184,7 @@ async def test_confirm_without_a_pending_code_does_nothing(env):
 
 @pytest.mark.asyncio
 async def test_existing_other_account_is_never_taken_over(env):
-    env.usso.owners[("bale_id", "77")] = "acc-2"
+    env.usso.owners["bale_id", "77"] = "acc-2"
     code = await _code()
     assert await al.handle_message(_msg(f"اتصال {code}"), env.ctx, "fa")
     env.ctx.renderer.send_inline_text.assert_not_awaited()
@@ -207,7 +203,7 @@ async def test_local_account_is_never_taken_over(env):
 async def test_account_created_between_code_and_confirm_blocks_the_link(env):
     code = await _code()
     await al.handle_message(_msg(f"اتصال {code}"), env.ctx, "fa")
-    env.usso.owners[("bale_id", "77")] = "acc-2"
+    env.usso.owners["bale_id", "77"] = "acc-2"
     await al.handle_callback(_cb("acctlink:yes"), env.ctx, "fa")
     assert env.usso.owners == {("bale_id", "77"): "acc-2"}
     assert "77" not in env.users

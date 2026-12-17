@@ -56,7 +56,7 @@ def parse_code(text_value: str) -> str | None:
 
 
 def other_platform(platform: str) -> str:
-    """The messenger a user on *platform* can connect."""
+    """Name the messenger a user on *platform* can connect."""
     return "telegram" if platform == "bale" else "bale"
 
 
@@ -73,12 +73,17 @@ async def issue_code(uid: str, platform: str, *, chat_id: int | str, label: str)
     previous = redis_text(await redis.getdel(_OWNER_KEY.format(uid)))
     if previous:
         await redis.delete(_CODE_KEY.format(previous))
-    record = json.dumps(
-        {"uid": uid, "platform": platform, "chat_id": str(chat_id), "label": label}
-    )
+    record = json.dumps({
+        "uid": uid,
+        "platform": platform,
+        "chat_id": str(chat_id),
+        "label": label,
+    })
     for _ in range(10):
         code = f"{secrets.randbelow(10**8):08d}"
-        if await redis.set(_CODE_KEY.format(code), record, nx=True, ex=CODE_TTL_SECONDS):
+        if await redis.set(
+            _CODE_KEY.format(code), record, nx=True, ex=CODE_TTL_SECONDS
+        ):
             await redis.set(_OWNER_KEY.format(uid), code, ex=CODE_TTL_SECONDS)
             return code
     raise RuntimeError("could not allocate a link code")
@@ -94,7 +99,7 @@ async def peek_code(code: str) -> dict | None:
 
 
 async def has_pending(platform: str, messenger_id: str) -> bool:
-    """True while this messenger user has an unanswered connect question."""
+    """Say whether this messenger user has an unanswered connect question."""
     redis = get_redis()
     if redis is None:
         return False
@@ -102,7 +107,7 @@ async def has_pending(platform: str, messenger_id: str) -> bool:
 
 
 async def _existing_account(platform: str, messenger_id: str) -> str:
-    """The USSO uid this messenger user already has, or ""."""
+    """Find the USSO uid this messenger user already has; empty when none."""
     bot_user = await get_bot_user(messenger_id)
     if bot_user is not None and bot_user.usso_user_id:
         return str(bot_user.usso_user_id)
@@ -245,9 +250,10 @@ async def _confirm(event: CallbackEvent, ctx: object, locale: str) -> str:
         async with usso_accounts_client() as usso:
             await usso.ensure_identifier(uid, identifier_type, messenger_id)
         await _save_linked_bot_user(event, uid)
-        await invalidate_usso_user_cache(
-            {"identifier_type": identifier_type, "identifier": messenger_id}
-        )
+        await invalidate_usso_user_cache({
+            "identifier_type": identifier_type,
+            "identifier": messenger_id,
+        })
     except Exception:
         logger.exception("account link: attaching %s failed", identifier_type)
         return "link_error"
