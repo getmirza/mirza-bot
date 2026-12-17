@@ -63,11 +63,51 @@ def main_menu_keyboard() -> ReplyKeyboard:
                 ReplyButton(button("invite")),
                 ReplyButton(button("saved")),
             ],
-            [ReplyButton(button("support"))],
+            [ReplyButton(button("mirza_products")), ReplyButton(button("support"))],
         ],
         # Collapse the menu after a tap so it does not cover the chat and
         # result buttons; the keyboard icon in the input bar reopens it.
         one_time=True,
+    )
+
+
+def mirza_products_keyboard(platform: str) -> InlineKeyboard:
+    """Links to the rest of Mirza: the other messenger's bot, the apps, the site."""
+    other = "telegram" if platform == "bale" else "bale"
+    other_url = Settings.telegram_bot_url if other == "telegram" else Settings.bale_bot_url
+    links = [
+        (f"product_bot_{other}", other_url),
+        ("product_qalam", Settings.qalam_app_url),
+        ("product_keyboard", Settings.keyboard_app_url),
+        ("product_website", Settings.website_url),
+    ]
+    return InlineKeyboard(
+        rows=[[InlineButton(button(key), url=url)] for key, url in links]
+    )
+
+
+def account_keyboard(platform: str) -> InlineKeyboard:
+    """The connect button under the account message."""
+    other = "telegram" if platform == "bale" else "bale"
+    return InlineKeyboard(
+        rows=[[InlineButton(button(f"link_to_{other}"), callback_data="acctlink:new")]]
+    )
+
+
+def link_open_keyboard(target: str, url: str) -> InlineKeyboard:
+    """Open the other messenger's bot with the code already filled in."""
+    return InlineKeyboard(
+        rows=[[InlineButton(button(f"link_open_{target}"), url=url)]]
+    )
+
+
+def link_confirm_keyboard() -> InlineKeyboard:
+    """Yes / no under the connect question."""
+    return InlineKeyboard(
+        rows=[
+            [InlineButton(button("link_yes"), callback_data="acctlink:yes")],
+            [InlineButton(button("link_no"), callback_data="acctlink:no")],
+        ]
     )
 
 

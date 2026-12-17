@@ -1,4 +1,16 @@
 buttons:
+  mirza_products: "🧩 Mirza products"
+  product_bot_bale: "💬 Mirza on Bale"
+  product_bot_telegram: "💬 Mirza on Telegram"
+  product_qalam: "✍️ Qalam app (Android)"
+  product_keyboard: "⌨️ Voice keyboard (Android)"
+  product_website: "🌐 Mirza website"
+  link_to_bale: "🔗 Connect Mirza on Bale"
+  link_to_telegram: "🔗 Connect Mirza on Telegram"
+  link_open_bale: "Open Mirza on Bale"
+  link_open_telegram: "Open Mirza on Telegram"
+  link_yes: "Yes, it is my account. Connect"
+  link_no: "No"
   listen: "🔊 Listen"
   raw_transcript: "📄 Raw Transcript"
   get_audio: "🎧 Get audio"
@@ -74,6 +86,42 @@ buttons:
   support_cancel: "Cancel"
 
 messages:
+  messenger_bale: "Bale"
+  messenger_telegram: "Telegram"
+  mirza_products: |
+    Mirza is more than this bot:
+
+    💬 The same bot on the other messenger
+    ✍️ Qalam: record a meeting and get the text, on your phone
+    ⌨️ Voice keyboard: speak in any app and it is typed
+    🌐 Website: your files, account and invoices
+  link_code: |
+    To use this same account and coins on {messenger}:
+
+    1. Tap the button below.
+    2. Confirm there.
+
+    If the button does not work, send this to Mirza on {messenger}:
+    <code>اتصال {code}</code>
+
+    Works once, for 10 minutes. Do not share it: whoever has it joins your account.
+  link_confirm: |
+    Connect this chat to this Mirza account?
+    {messenger} account: {name}
+
+    ⚠️ Confirm only if you got this code yourself just now. If someone else sent it, tap No: otherwise the files you send here go to their account.
+  link_waiting: "First answer the question above: connect or not?"
+  link_done: "Connected. Your coins and files are the same in both places."
+  link_notice: |
+    🔗 Mirza on {messenger} was connected to your account.
+    If this was not you, tell support now.
+  link_cancelled: "OK, not connected."
+  link_invalid: "This code is wrong or has expired. Get a new one from your account page."
+  link_too_many: "Too many wrong codes. Try again in an hour."
+  link_same_messenger: "This code is for the other messenger. Send it there."
+  link_already: "This chat is already connected to that account."
+  link_has_account: "You already have a separate account here and I cannot merge two accounts yet. Message support."
+  link_error: "I could not connect it now. Get a new code in a few minutes and try again."
   auto_structure_preparing_original: "Sorry, I couldn't prepare the notes. I'm sending the full transcript instead."
   auto_structure_unavailable: "The notes couldn't be prepared, but I've sent the full transcript so you can still use it."
   auto_summary_unavailable: "The summary couldn't be prepared, but I've sent the full transcript so you can still use it."

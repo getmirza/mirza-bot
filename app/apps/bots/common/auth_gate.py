@@ -215,6 +215,8 @@ def _identity_verified(bot_user: models.BotUser, platform: str) -> bool:
     """Return True for a verified phone or a contactless-signup messenger."""
     if bot_user.phone_verified:
         return True
+    if getattr(bot_user, "linked_by_code", False) and bot_user.usso_user_id:
+        return True
     return allows_contactless_signup(platform) and bool(bot_user.usso_user_id)
 
 

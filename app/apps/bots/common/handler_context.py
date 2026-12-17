@@ -220,6 +220,14 @@ async def onboard_or_prompt(
         await prompt_contact(ctx, event, locale)
         return False
     messenger_id = str(sender.id)
+    from apps.bots.common.account_link import has_pending
+
+    if await has_pending(event.platform, messenger_id):
+        # They opened a connect link: an account made now would be a second one.
+        await ctx.renderer.send_text(
+            event.chat_id, text("messages.link_waiting", locale=locale)
+        )
+        return False
     key = f"{event.platform}:{messenger_id}"
     lock = _signup_locks.setdefault(key, asyncio.Lock())
     async with lock:

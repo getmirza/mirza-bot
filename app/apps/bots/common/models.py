@@ -36,6 +36,9 @@ class BotUser(UserOwnedEntity):
     # full original text). Set per user by the owner; see auto_structure.py.
     default_action: str | None = None
     phone_verified: bool = False
+    # Joined this messenger to an existing account with a one-time code
+    # (bots/common/account_link.py), which stands in for a shared phone.
+    linked_by_code: bool = False
     phone_number: str | None = None
     platform: str = "telegram"
     # When a send failed because the user blocked the bot (removed when they

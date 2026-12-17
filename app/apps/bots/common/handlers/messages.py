@@ -926,6 +926,10 @@ async def _handle_message_event(
     # who has not shared a phone number yet).
     if await support.handle_message(event, ctx, text_value, locale):
         return
+    from apps.bots.common import account_link
+
+    if await account_link.handle_message(event, ctx, locale):
+        return
     if await _handle_early_message(event, ctx, text_value, locale):
         return
     if not context.should_respond_in_group(

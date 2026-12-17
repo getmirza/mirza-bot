@@ -14,6 +14,7 @@ MENU_ACTIONS: dict[str, str] = {
     button("invite"): "invite",
     button("pricing"): "pricing",
     button("saved"): "saved",
+    button("mirza_products"): "mirza_products",
     "راهنما": "help",
     "حساب من": "account",
     "خرید اعتبار": "purchase",
