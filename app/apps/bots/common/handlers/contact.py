@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 
 from apps.ai import request_events
-from apps.bots.common import referrals, team_invites
+from apps.bots.common import referrals, team_invites, trial
 from apps.bots.common.auth_gate import resolve_verified_user
 from apps.bots.common.events import CallbackEvent, MessageEvent
 from apps.bots.common.handler_context import (
@@ -212,3 +212,5 @@ async def finish_onboarding(
         name=team_name or "",
         extra="" if message_key == "messages.onboarding_team" else balance_line,
     )
+    if trial.should_offer(is_new, message_key):
+        await trial.send_offer(ctx, event.chat_id, locale)
