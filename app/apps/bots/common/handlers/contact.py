@@ -81,7 +81,9 @@ async def handle_contact_event(
         )
         return
 
-    await finish_onboarding(event, ctx, locale, bot_user, is_new)
+    await finish_onboarding(
+        event, ctx, locale, bot_user, is_new, referred=bool(referral_code)
+    )
 
 
 def _is_private_chat(event: MessageEvent | CallbackEvent) -> bool:
@@ -91,12 +93,29 @@ def _is_private_chat(event: MessageEvent | CallbackEvent) -> bool:
     return event.sender is not None and str(event.chat_id) == str(event.sender.id)
 
 
+def _welcome_key(
+    is_new: bool, team_name: str | None, gifted: bool, referred: bool
+) -> str:
+    """Pick the welcome text from who arrived and through which link."""
+    if not is_new:
+        return "messages.gift_received" if gifted else "messages.start"
+    if team_name:
+        return "messages.onboarding_team"
+    if gifted:
+        return "messages.onboarding_gift"
+    if referred:
+        return "messages.onboarding_referral"
+    return "messages.onboarding_success"
+
+
 async def finish_onboarding(
     event: MessageEvent | CallbackEvent,
     ctx: BotRuntimeContext,
     locale: str,
     bot_user: BotUser,
     is_new: bool,
+    *,
+    referred: bool = False,
 ) -> None:
     """Shared after-signup steps: log, notify, pending invite/gift, menu."""
     messenger_id = event_user_id(event)
@@ -126,10 +145,21 @@ async def finish_onboarding(
         if messenger_id
         else None
     )
+    private = _is_private_chat(event)
+    team_name = None
     if invite_token and bot_user.usso_user_id:
-        await _accept_invite_and_notify(
-            event, ctx, locale, invite_token, bot_user.usso_user_id, bot_user
+        team_name = await _accept_invite_and_notify(
+            event,
+            ctx,
+            locale,
+            invite_token,
+            bot_user.usso_user_id,
+            bot_user,
+            announce=not (is_new and private),
         )
+
+    gifted = False
+    balance_line = ""
 
     gift_code = (
         await referrals.pop_pending_gift(event.platform, messenger_id)
@@ -150,28 +180,35 @@ async def finish_onboarding(
             if result.get("status") == "rewarded":
                 from apps.bots.common.billing import fetch_balance
 
+                gifted = True
                 balance_line = await fetch_balance(
                     bot_user.usso_user_id,
                     locale=locale,
                     workspace_id=bot_user.telegram_workspace_id,
-                )
-                reward_text = text("messages.gift_redeemed", locale=locale)
-                await ctx.renderer.send_text(
-                    event.chat_id,
-                    f"{reward_text}\n\n{balance_line}",
-                    reply_to=event.message_id,
                 )
         except Exception:
             logger.exception(
                 "Failed to redeem pending gift code for %s", bot_user.usso_user_id
             )
 
-    if not _is_private_chat(event):
+    gift_text = text("messages.gift_redeemed", locale=locale)
+    if balance_line:
+        gift_text = f"{gift_text}\n\n{balance_line}"
+    if not private:
+        if gifted:
+            await ctx.renderer.send_text(
+                event.chat_id, gift_text, reply_to=event.message_id
+            )
         return
+    message_key = _welcome_key(is_new, team_name, gifted, referred)
+    if gifted and message_key == "messages.onboarding_team":
+        await ctx.renderer.send_text(event.chat_id, gift_text)
     await send_main_menu(
         ctx,
         event.chat_id,
         locale,
         reply_to=event.message_id,
-        message_key="messages.onboarding_success",
+        message_key=message_key,
+        name=team_name or "",
+        extra="" if message_key == "messages.onboarding_team" else balance_line,
     )

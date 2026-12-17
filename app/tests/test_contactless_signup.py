@@ -274,3 +274,94 @@ async def test_typed_phone_is_not_rejected_on_telegram() -> None:
         )
     assert handled is False
     ctx.renderer.send_contact_request.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("is_new", "referred", "team", "gifted", "message_key"),
+    [
+        (True, False, None, False, "messages.onboarding_success"),
+        (True, True, None, False, "messages.onboarding_referral"),
+        (True, False, None, True, "messages.onboarding_gift"),
+        (True, False, "Acme", False, "messages.onboarding_team"),
+        (False, False, None, False, "messages.start"),
+        (False, True, None, False, "messages.start"),
+        (False, False, None, True, "messages.gift_received"),
+    ],
+)
+async def test_welcome_depends_on_who_arrives_and_how(
+    is_new: bool, referred: bool, team: str | None, gifted: bool, message_key: str
+) -> None:
+    from apps.bots.common.handlers import contact
+
+    ctx = _ctx("telegram")
+    status = {"status": "rewarded" if gifted else "invalid_code"}
+    with (
+        patch.object(contact, "send_main_menu", AsyncMock()) as menu,
+        patch.object(
+            contact.team_invites,
+            "pop_pending_invite",
+            AsyncMock(return_value="tok" if team else None),
+        ),
+        patch.object(
+            contact, "_accept_invite_and_notify", AsyncMock(return_value=team)
+        ),
+        patch.object(
+            contact.referrals, "pop_pending_gift", AsyncMock(return_value="code")
+        ),
+        patch.object(
+            contact.ShopClient, "redeem_gift_code", AsyncMock(return_value=status)
+        ),
+        patch("apps.bots.common.admin_notify.notify_admin_new_signup", AsyncMock()),
+        patch("apps.bots.common.billing.fetch_balance", AsyncMock(return_value="bal")),
+    ):
+        await contact.finish_onboarding(
+            _event(),
+            ctx,
+            "fa",
+            BotUser(user_id="u", usso_user_id="u", telegram_workspace_id="w"),
+            is_new,
+            referred=referred,
+        )
+    assert menu.await_args.kwargs["message_key"] == message_key
+    ctx.renderer.send_text.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("platform", "rich_fails", "rich_calls", "plain_calls"),
+    [("telegram", False, 1, 0), ("telegram", True, 1, 1), ("bale", False, 0, 1)],
+)
+async def test_welcome_is_rich_on_telegram_and_plain_otherwise(
+    platform: str, rich_fails: bool, rich_calls: int, plain_calls: int
+) -> None:
+    from apps.bots.common.handlers import menu
+
+    ctx = _ctx(platform)
+    ctx.renderer.send_rich_html = AsyncMock(
+        side_effect=RuntimeError("rejected") if rich_fails else None
+    )
+    ctx.renderer.send_text = AsyncMock()
+    with patch.object(menu.Settings, "telegram_rich_enabled", True):
+        await menu.send_main_menu(
+            ctx, 1, "fa", message_key="messages.onboarding_team", name="<A&B>"
+        )
+    assert ctx.renderer.send_rich_html.await_count == rich_calls
+    assert ctx.renderer.send_text.await_count == plain_calls
+    for call in (
+        *ctx.renderer.send_rich_html.await_args_list,
+        *ctx.renderer.send_text.await_args_list,
+    ):
+        assert "&lt;A&amp;B&gt;" in call.args[1]
+        assert call.kwargs["reply_keyboard"] is not None
+
+
+@pytest.mark.parametrize(("locale", "gift"), [("fa", "۵۰ سکه"), ("en", "50 coins")])
+def test_only_new_user_welcomes_promise_the_signup_gift(locale: str, gift: str) -> None:
+    from utils.i18n import text
+
+    for key in ("onboarding_success", "onboarding_referral"):
+        assert gift in text(f"messages.{key}", locale=locale)
+        assert gift in text(f"messages.{key}_rich", locale=locale)
+    for key in ("start", "gift_received", "onboarding_team", "onboarding_gift"):
+        assert gift not in text(f"messages.{key}", locale=locale)

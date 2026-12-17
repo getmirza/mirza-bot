@@ -719,7 +719,6 @@ def test_main_menu_and_help_show_support():
     assert button("support") in labels
     for locale in ("fa", "en"):
         assert "/support" in text("messages.help", locale=locale)
-        assert "/support" in text("messages.start", locale=locale)
         assert "@mahdikiani" in text("messages.help", locale=locale)
 
 

@@ -290,7 +290,9 @@ async def _onboard_locked(
         return False
     from apps.bots.common.handlers.contact import finish_onboarding
 
-    await finish_onboarding(event, ctx, locale, bot_user, is_new)
+    await finish_onboarding(
+        event, ctx, locale, bot_user, is_new, referred=bool(referral_code)
+    )
     return True
 
 

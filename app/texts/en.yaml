@@ -129,20 +129,8 @@ messages:
   link_access_denied: "I can't read this link right now. You can paste the text or send the file here so I can work on it."
   youtube_transcript_language: "I couldn't find a transcript in the language spoken in this video, and I don't want to give you a wrong translation. Send the audio or video file here and I'll transcribe it from the sound."
   start: |
-    Hi. Send text, a file, voice, video, image, PDF, a YouTube link, or a Google Drive link.
-
-    I can chat, read files, transcribe audio, and summarize or translate results.
-
-    Approximate cost (unit: coins):
-    • Chat and actions like summarize or translate: depends on text size and model; usually under one coin up to a few coins
-    • Speech to text: about 1.2 coins per minute
-    • Image or PDF text extraction: about 1.2 coins per page
-    • Webpage or YouTube link: about 1.2 coins per request
-
-    More detail:
-    /help
-
-    Problem? Tap 💬 Support or send /support and the answer arrives here. You can also message @mahdikiani on Telegram.
+    Hi, welcome back.
+    Send your voice message, file, photo or link 👇
   start_contact: |
     Hi, welcome.
 
@@ -373,7 +361,82 @@ messages:
   insufficient_quota_task_detailed: "This needs about <b>{required}</b> {unit}, but you only have <b>{quota}</b> {unit}. Top up at least <b>{shortfall}</b> {unit} more and try again."
   insufficient_quota_postpaid: "Not enough credit for this. You only have <b>{headroom}</b> {unit} of headroom left, and your debt is <b>{debt}</b> {unit}. Top up a bit and try again."
   insufficient_quota_postpaid_detailed: "This needs about <b>{required}</b> {unit}, but you only have <b>{headroom}</b> {unit} of headroom left (debt: <b>{debt}</b> {unit}). Top up at least <b>{shortfall}</b> {unit} more and try again."
-  onboarding_success: "You're all set. Send text, files, voice, video, or links. Cost estimates are in the welcome message and Help."
+  onboarding_success: |
+    Hi, I'm Mirza. 👋
+    Anything you don't have time to listen to or read, give it to me.
+
+    🎙 Voice message or meeting → text and summary
+    🔗 YouTube video → summary
+    📄 Photo or PDF → its text
+
+    🎁 You have 50 coins as a gift: about 40 minutes of voice, for 14 days.
+    A minute of voice, a photo or PDF page, or a link: about 1.2 coins.
+    After the gift is used up, your usage goes on a periodic invoice.
+
+    <b>Forward the last voice message someone sent you, right here 👇</b>
+  onboarding_success_rich: |
+    <h3>Hi, I'm Mirza 👋</h3>
+    <p>Anything you don't have time to listen to or read, give it to me.</p>
+    <ul><li>🎙 Voice message or meeting → text and summary</li><li>🔗 YouTube video → summary</li><li>📄 Photo or PDF → its text</li></ul>
+    <p><b>Forward the last voice message someone sent you, right here 👇</b></p>
+    <details><summary>🎁 You have 50 coins as a gift: about 40 minutes of voice, for 14 days</summary><p>It costs about:</p>
+    <table bordered striped><tr><th>Task</th><th>Coins</th></tr>
+    <tr><td>A minute of voice to text</td><td>1.2</td></tr>
+    <tr><td>A photo or PDF page</td><td>1.2</td></tr>
+    <tr><td>A YouTube or web link</td><td>1.2</td></tr></table>
+    <p>After the gift is used up, your usage goes on a periodic invoice.</p></details>
+  onboarding_referral: |
+    Hi, I'm Mirza. 👋
+    A friend sent you my way. I turn the voice messages you don't feel like playing into text and a summary.
+
+    🎁 You have 50 coins as a gift: about 40 minutes of voice, for 14 days.
+    A minute of voice, a photo or PDF page, or a link: about 1.2 coins.
+    After the gift is used up, your usage goes on a periodic invoice.
+
+    <b>Try me with your first unplayed voice message: forward it here 👇</b>
+  onboarding_referral_rich: |
+    <h3>Hi, I'm Mirza 👋</h3>
+    <p>A friend sent you my way. I turn the voice messages you don't feel like playing into text and a summary.</p>
+    <p><b>Try me with your first unplayed voice message: forward it here 👇</b></p>
+    <details><summary>🎁 You have 50 coins as a gift: about 40 minutes of voice, for 14 days</summary><p>It costs about:</p>
+    <table bordered striped><tr><th>Task</th><th>Coins</th></tr>
+    <tr><td>A minute of voice to text</td><td>1.2</td></tr>
+    <tr><td>A photo or PDF page</td><td>1.2</td></tr>
+    <tr><td>A YouTube or web link</td><td>1.2</td></tr></table>
+    <p>After the gift is used up, your usage goes on a periodic invoice.</p></details>
+  onboarding_gift: |
+    🎁 Your gift is here
+    I'm Mirza. The gift is already in your account; there is nothing you need to do to get it.
+
+    A minute of voice, a photo or PDF page, or a link: about 1.2 coins.
+    After the gift is used up, your usage goes on a periodic invoice.
+
+    <b>Spend it: send a voice message or audio file and get its text and a summary 👇</b>
+  onboarding_gift_rich: |
+    <h3>🎁 Your gift is here</h3>
+    <p>I'm Mirza. The gift is already in your account; there is nothing you need to do to get it.</p>
+    <p><b>Spend it: send a voice message or audio file and get its text and a summary 👇</b></p>
+    <details><summary>What can I do with coins?</summary><p>It costs about:</p>
+    <table bordered striped><tr><th>Task</th><th>Coins</th></tr>
+    <tr><td>A minute of voice to text</td><td>1.2</td></tr>
+    <tr><td>A photo or PDF page</td><td>1.2</td></tr>
+    <tr><td>A YouTube or web link</td><td>1.2</td></tr></table>
+    <p>After the gift is used up, your usage goes on a periodic invoice.</p></details>
+  onboarding_team: |
+    Welcome to the “{name}” team
+    I'm Mirza. I turn your meeting recordings and work files into text and summaries.
+
+    <b>Send your first meeting file here 👇</b>
+  onboarding_team_rich: |
+    <h3>Welcome to the “{name}” team</h3>
+    <p>I'm Mirza. I turn your meeting recordings and work files into text and summaries.</p>
+    <p><b>Send your first meeting file here 👇</b></p>
+  gift_received: |
+    🎁 Your gift is here
+    It's in your account. You can start spending it now.
+  gift_received_rich: |
+    <h3>🎁 Your gift is here</h3>
+    <p>It's in your account. You can start spending it now.</p>
   onboarding_error: "There was a problem verifying your phone number. Please try again in a moment."
   contact_mismatch: "Please share your own phone number using the button."
   typed_phone_rejected: "Please tap “Share Contact” on the keyboard below to send your number; don't type it here."

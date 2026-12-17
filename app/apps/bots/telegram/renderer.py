@@ -247,6 +247,26 @@ class KurigramEventRenderer:
             **thread_kwargs(chat_id),
         )
 
+    async def send_rich_html(
+        self,
+        chat_id: int | str,
+        html_value: str,
+        reply_to: int | str | None = None,
+        reply_keyboard: ReplyKeyboard | None = None,
+        *,
+        is_rtl: bool = False,
+    ) -> object | None:
+        """Send Rich HTML with a reply keyboard. Raises so callers can fall back."""
+        return await self.client.send_rich_message(
+            _peer_id(chat_id),
+            InputRichMessage(html=html_value, is_rtl=is_rtl or None),
+            reply_parameters=(
+                ReplyParameters(message_id=int(reply_to)) if reply_to else None
+            ),
+            reply_markup=_kurigram_markup(reply_keyboard),
+            **thread_kwargs(chat_id),
+        )
+
     async def send_text(
         self,
         chat_id: int | str,
