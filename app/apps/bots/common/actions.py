@@ -241,6 +241,6 @@ def processing_text_for_callback(data: str | None, locale: str = "fa") -> str:
         return processing_status_text("chat_voice", locale=locale)
     if raw == "chat:transcript":
         return processing_status_text("chat_transcript", locale=locale)
-    if raw.startswith("support:"):
+    if raw.startswith(("support:", "trial:")):
         return ""  # instant; the bot answers with a message
     return processing_status_text(None, locale=locale)

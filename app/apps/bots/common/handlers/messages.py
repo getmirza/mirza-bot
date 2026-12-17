@@ -192,6 +192,12 @@ async def _handle_start_command(
         await _accept_invite_and_notify(
             event, ctx, locale, invite_token, verified.usso_uid, verified.bot_user
         )
+    from apps.bots.common import trial
+
+    if trial.is_start_payload(text_value) and await trial.send_offer(
+        ctx, event.chat_id, locale
+    ):
+        return
     balance_line = None
     if gift_code and verified is not None:
         balance_line = await _redeem_gift_and_notify(
