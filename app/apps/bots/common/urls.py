@@ -13,7 +13,7 @@ from apps.bots.common.caption_classify import classify_attachment_caption
 from apps.bots.common.delivery import deliver_md_result
 from apps.bots.common.events import MessageEvent
 from apps.bots.common.handler_context import BotRuntimeContext, sent_message_id
-from apps.bots.common.link_router import classify_urls_in_text
+from apps.bots.common.link_router import LinkKind, classify_url, classify_urls_in_text, social_platform_for_url
 from utils.i18n import text
 
 logger = logging.getLogger(__name__)
@@ -143,9 +143,16 @@ async def _submit_async_urls(
 ) -> None:
     """Enqueue file/YouTube toolkit tasks for each async URL."""
     for url in async_urls:
+        # Completed Toolkit tasks, 2026-12-18: YouTube p90 19.7s (64), X median 57s (49).
+        source = "youtube" if classify_url(url) == LinkKind.youtube else social_platform_for_url(url)
+        notice, err_key = {
+            "youtube": ("messages.wait_youtube", "messages.youtube_link_error"),
+            "x": ("messages.wait_x", "messages.x_video_link_error"),
+            "instagram": ("messages.wait_instagram", "messages.instagram_link_error"),
+        }.get(source, ("messages.processing", "messages.file_processing_error"))
         processing_msg = await ctx.renderer.send_text(
             event.chat_id,
-            text("messages.processing", locale=locale),
+            text(notice, locale=locale),
             reply_to=event.message_id,
         )
         task_uid = await media_flow.submit_url(
@@ -161,13 +168,6 @@ async def _submit_async_urls(
         )
         if task_uid:
             continue
-        err_key = (
-            "messages.youtube_link_error"
-            if "youtube.com" in url.lower() or "youtu.be" in url.lower()
-            else "messages.x_video_link_error"
-            if "x.com" in url.lower() or "twitter.com" in url.lower()
-            else "messages.file_processing_error"
-        )
         await ctx.renderer.edit_message(
             event.chat_id,
             sent_message_id(processing_msg, event.message_id),

@@ -48,7 +48,7 @@ async def fetch_balance(
             )
             debt = format_quota(data.get("outstanding_debt", 0))
             return text(
-                "messages.balance_postpaid",
+                "messages.balance_overdue" if data.get("overdue") is True else "messages.balance_postpaid",
                 locale=locale,
                 leftover=leftover,
                 headroom=headroom,

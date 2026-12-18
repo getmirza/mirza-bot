@@ -1419,6 +1419,9 @@ async def _insufficient_quota_message(
         logger.exception("Failed to fetch quota for insufficient-quota message")
         return text("messages.insufficient_credits", locale=locale)
 
+    if billing_mode == "postpaid" and data.get("overdue") is True:
+        return text("messages.credit_overdue", locale=locale)
+
     match = _INSUFFICIENT_QUOTA_DETAIL_RE.search(raw_error)
     if match:
         try:
@@ -1876,7 +1879,7 @@ async def _deliver_original_after_notes_failure(
             raw_error=raw_error,
         )
     try:
-        if insufficient:
+        if insufficient and not notice.endswith(text("messages.credit_overdue", locale=str(meta.get("locale") or "fa"))):
             await renderer.send_inline_text(
                 chat_id,
                 notice,
@@ -1920,7 +1923,10 @@ async def _show_task_error(
             )
 
             await notify_admin_openrouter_credits_exhausted(renderer, chat_id)
-        keyboard = kb.buy_credits_keyboard() if insufficient else None
+        show_purchase = insufficient and error_text != text(
+            "messages.credit_overdue", locale=str(meta.get("locale") or "fa")
+        )
+        keyboard = kb.buy_credits_keyboard() if show_purchase else None
         await renderer.edit_message(
             chat_id,
             message_id,
