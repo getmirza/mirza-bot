@@ -939,6 +939,15 @@ def _is_long_paste_for_actions(cleaned: str) -> bool:
     return len(text_value) >= 180 and len(lines) >= 6
 
 
+def _is_own_sticker(event: MessageEvent) -> bool:
+    """True for a sticker the user sent; a sticker borrowed by a reply is not."""
+    return (
+        event.content_type == "sticker"
+        and event.file is not None
+        and "source_message_id" not in event.file.metadata
+    )
+
+
 async def handle_message_event(event: MessageEvent, ctx: BotRuntimeContext) -> None:
     """Route one message with task-local topic context."""
     from apps.bots.common.conversation import topic_scope
@@ -957,6 +966,8 @@ async def _handle_message_event(
     if await _reject_bot_sender(event, ctx, await resolve_locale(event)):
         return
     await log_inbound(event, bot_name=ctx.bot_name)
+    if _is_own_sticker(event):
+        return
     text_value = (event.text or event.caption or "").strip()
     locale = await resolve_locale(event)
     # Support channel first: the owner's replies in the admin chat, the

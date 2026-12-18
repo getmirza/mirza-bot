@@ -159,6 +159,26 @@ async def test_handle_message_start_command() -> None:
 
 
 @pytest.mark.asyncio
+async def test_sticker_message_is_not_processed() -> None:
+    renderer = FakeRenderer()
+    event = MessageEvent(
+        chat_id=100,
+        message_id=10,
+        content_type="sticker",
+        file=FileRef(file_id="s1", file_name="sticker.webp", mime_type="image/webp"),
+        sender=Sender(id=123),
+    )
+    resolve = AsyncMock(return_value=_ok_verified(telegram_user_id="123"))
+
+    with patch("apps.bots.common.handlers.messages.resolve_verified_user", resolve):
+        await handle_message_event(event, _context(renderer))
+
+    resolve.assert_not_called()
+    assert renderer.typing == []
+    assert renderer.sent == []
+
+
+@pytest.mark.asyncio
 async def test_handle_message_start_without_user_requests_contact() -> None:
     """Bale still signs up with a shared contact."""
     renderer = FakeRenderer()
