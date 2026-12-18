@@ -16,6 +16,7 @@ from apps.bots.common.auth_gate import VerifiedUserStatus, resolve_verified_user
 from apps.bots.common.caption_classify import (
     CaptionClassification,
     classify_attachment_caption,
+    is_long_caption,
     is_transcription_request,
 )
 from apps.bots.common.delivery import deliver_md_result
@@ -570,6 +571,15 @@ async def _classify_caption(
     if event.metadata.get("forwarded") and caption.strip():
         return CaptionClassification(
             kind="metadata", caption=caption.strip(), source="forwarded"
+        )
+    # Only for a file sent in this very message: a long typed reply to an earlier
+    # file (or a long question beside a link) is still a question to answer.
+    own_file = event.file is not None and media_source_message_id(event) == str(
+        event.message_id
+    )
+    if own_file and is_long_caption(caption):
+        return CaptionClassification(
+            kind="metadata", caption=caption.strip(), source="long"
         )
     return await classify_attachment_caption(
         caption, user_id=user_id, workspace_id=workspace_id
