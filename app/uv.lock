@@ -1006,7 +1006,7 @@ wheels = [
 
 [[package]]
 name = "mirza-bot"
-version = "0.2.125"
+version = "0.2.126"
 source = { virtual = "." }
 dependencies = [
     { name = "aiocache" },
