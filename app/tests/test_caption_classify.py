@@ -60,6 +60,63 @@ async def test_metadata_heuristics(caption: str) -> None:
     complete.assert_not_awaited()
 
 
+LONG_MESSAGE_CAPTION = (
+    "نسخه اولیه متن کاملی که مدتها می خواستم برای قاعده ربح بنویسم، این شد.\n\n"
+    "قاعده ربح در کنار قاعده اکل مال بالباطل دو پایه را تشکیل می دهند.\n\n"
+    "طبعاً متن چون اولیه است هنوز نیاز به ویرایش دارد. مثلا فصل بیست و هفتمش "
+    "هنوز سه نسخه دارد که پیراسته نشده.\n\n"
+    "ولی متن، به صورت تفصیلی و واضحی حواشی قاعده را می کاود و آن را اثبات و "
+    "بیان و بررسی می کند.\n\n"
+    "دعا می کنم انشاء الله وقتی باز بشود و یک مرور و ویراست نهایی تر هم بزنم"
+)
+
+
+def _event(*, source_message_id: str | None = None) -> MessageEvent:
+    metadata = {"source_message_id": source_message_id} if source_message_id else {}
+    return MessageEvent(
+        platform="bale",
+        chat_id=5,
+        message_id=10,
+        sender=Sender(id=5),
+        text=None,
+        file=FileRef(file_id="f", file_name="a.docx", metadata=metadata),
+        chat_type="private",
+    )
+
+
+@pytest.mark.asyncio
+async def test_long_caption_of_own_file_is_a_message_not_an_instruction() -> None:
+    """A long caption holds words like «بررسی» yet orders nothing (2026-12-18)."""
+    from apps.bots.common.handlers.messages import _classify_caption
+
+    assert len(LONG_MESSAGE_CAPTION) > 300
+    ctx = SimpleNamespace(bot_username="mirzabenevis_bot")
+    with patch(
+        "apps.bots.common.caption_classify.CompletionClient.complete", AsyncMock()
+    ) as complete:
+        result = await _classify_caption(
+            _event(), LONG_MESSAGE_CAPTION, ctx, user_id="u", workspace_id=None
+        )
+
+    assert result.kind == "metadata"
+    assert result.source == "long"
+    assert result.caption == LONG_MESSAGE_CAPTION
+    complete.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_long_reply_to_an_earlier_file_is_still_a_question() -> None:
+    from apps.bots.common.handlers.messages import _classify_caption
+
+    ctx = SimpleNamespace(bot_username="mirzabenevis_bot")
+    long_question = "لطفا این فایل را خلاصه کن و " + "بخش‌های مهم را بیاور " * 20
+    assert len(long_question) > 300
+    result = await _classify_caption(
+        _event(source_message_id="3"), long_question, ctx, user_id="u", workspace_id=None
+    )
+    assert result.kind == "instruction"
+
+
 @pytest.mark.asyncio
 async def test_url_query_question_mark_is_not_instruction() -> None:
     """Instagram/share URLs contain ``?`` and must not force instruction."""

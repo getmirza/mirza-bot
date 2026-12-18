@@ -22,7 +22,7 @@ class CaptionClassification:
 
     kind: CaptionKind
     caption: str
-    source: Literal["empty", "heuristic", "llm", "fallback", "forwarded"]
+    source: Literal["empty", "heuristic", "llm", "fallback", "forwarded", "long"]
 
 
 _URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
@@ -60,6 +60,10 @@ _DATE_RE = re.compile(
     r"nov(?:ember)?|dec(?:ember)?)\s+\d{2,4}\b)",
     re.IGNORECASE,
 )
+# A caption this long is a message in its own right (a note to friends, a post
+# draft), not an order for the file; short messages are answered, long ones are
+# content to process first.
+LONG_CAPTION_CHARS = 300
 _KIND_RE = re.compile(r'"kind"\s*:\s*"(instruction|metadata)"', re.IGNORECASE)
 
 
@@ -90,6 +94,11 @@ def is_transcription_request(caption: str | None) -> bool:
         .strip()
     )
     return not normalized or bool(_TRANSCRIBE_REQUEST_RE.match(normalized))
+
+
+def is_long_caption(caption: str | None) -> bool:
+    """Return True when a caption is too long to be an order for its file."""
+    return len((caption or "").strip()) >= LONG_CAPTION_CHARS
 
 
 def _strip_urls(caption: str) -> str:
@@ -193,5 +202,6 @@ __all__ = [
     "CaptionClassification",
     "CaptionKind",
     "classify_attachment_caption",
+    "is_long_caption",
     "is_transcription_request",
 ]
