@@ -131,7 +131,7 @@ messages:
     هرچی داری بفرست 👇
   trial:
     # "on": new users get the sample voice after their welcome. Hot-reloaded.
-    enabled: "off"
+    enabled: "on"
     invite: |
       ویس دم دستت نیست؟ با همین امتحانم کن 👆
     transcript: |
