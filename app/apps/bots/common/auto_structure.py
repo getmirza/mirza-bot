@@ -103,7 +103,7 @@ def should_default_summarize(
     source_type: str = "",
 ) -> bool:
     """
-    Whether this user's default is a Persian summary instead of the raw text.
+    Whether this user's default is a summary (in the input's language) instead of the raw text.
 
     A YouTube or X video link always gets the summary. A voice, audio or video does too,
     unless it is short or its length is unknown: a short voice note is read as

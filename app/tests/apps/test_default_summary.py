@@ -1,4 +1,4 @@
-"""A user whose default is «summarize» gets a Persian summary first (owner, 14 Dec 2026)."""
+"""A user whose default is «summarize» gets a summary first, in the input language (owner, 14 Dec 2026)."""
 
 from __future__ import annotations
 
@@ -59,6 +59,7 @@ async def _deliver(
     seconds: int,
     default_action: str | None,
     provider_extra: dict | None = None,
+    result: str = "raw transcript text",
     **meta_extra: object,
 ):
     from apps.ai.routes import TaskWebhookPayload, _deliver_result_inner
@@ -69,7 +70,7 @@ async def _deliver(
     payload = TaskWebhookPayload(
         uid="t-1",
         task_status="completed",
-        result="raw transcript text",
+        result=result,
         provider_meta={"usage": {"audio_duration_seconds": seconds}, **(provider_extra or {})},
         meta_data={},
     )
@@ -92,14 +93,15 @@ async def _deliver(
 
 
 @pytest.mark.asyncio
-async def test_a_youtube_result_for_this_user_chains_a_persian_summary() -> None:
-    promptic, md_result = await _deliver("youtube", 1800, "summarize")
+@pytest.mark.parametrize("text", ["raw transcript text", "متن خام پیاده‌شده از ویدیو"])
+async def test_a_youtube_result_for_this_user_chains_a_summary(text: str) -> None:
+    promptic, md_result = await _deliver("youtube", 1800, "summarize", result=text)
     promptic.assert_awaited_once()
     md_result.assert_not_awaited()  # the raw transcript is not sent first
     kwargs = promptic.await_args.kwargs
     assert kwargs["prompt_name"] == "summarize"
-    assert kwargs["target_language"] == "fa"
-    assert kwargs["content"] == "raw transcript text"
+    assert kwargs["target_language"] == "auto"  # follows the input language
+    assert kwargs["content"] == text
     meta = kwargs["meta_data"]
     assert meta["action_name"] == "summarize"
     assert meta["raw_transcript_artifact_id"]  # the original stays one tap away
@@ -107,7 +109,7 @@ async def test_a_youtube_result_for_this_user_chains_a_persian_summary() -> None
 
 
 @pytest.mark.asyncio
-async def test_an_x_video_link_for_this_user_chains_a_persian_summary() -> None:
+async def test_an_x_video_link_for_this_user_chains_a_summary() -> None:
     # An X video is a short clip with a known length, yet it is a link: it is
     # summarised like a YouTube link, whatever its length.
     promptic, md_result = await _deliver("voice", 20, "summarize", source_type="x_video")

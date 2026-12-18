@@ -476,7 +476,8 @@ async def _maybe_deliver_auto_structure(
             prompt_name=prompt_name,
             content=result,
             user_id=user_id,
-            target_language="fa" if summarize else "auto",
+            # "auto": the output follows the input language (owner rule).
+            target_language="auto",
             meta_data=promptic_meta,
             workspace_id=str(meta.get("workspace_id") or "") or None,
         )
