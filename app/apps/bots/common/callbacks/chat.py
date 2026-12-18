@@ -253,11 +253,9 @@ async def _submit_promptic_action(
         return
     if action_name == "translate":
         target_lang = actions.resolve_translate_target_language(content, ui_locale)
-    elif action_name == "summarize":
-        # The user's language, like the automatic summary; "auto" would
-        # summarize an English text in English.
-        target_lang = ui_locale
     else:
+        # "auto": the toolkit detects the source script, so the summary
+        # follows the input language, like the automatic summary.
         target_lang = "auto"
     action_key = action_requests.key(
         event.platform,

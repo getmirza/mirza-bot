@@ -1,8 +1,7 @@
 """
-The «خلاصه‌کردن» button summarizes in the user's language.
-
-It used to send ``auto``, so an English text got an English summary while
-the automatic summary of the same text was Persian.
+The «خلاصه‌کردن» button sends ``auto`` so the summary follows the input
+language (Persian text -> Persian, English text -> English), like the
+automatic summary. It must not use the UI locale.
 """
 
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -16,8 +15,8 @@ from apps.bots.common.callbacks.chat import handle_action_callback
 @pytest.mark.parametrize(
     ("action", "preferred", "expected"),
     [
-        ("summarize", "fa", "fa"),
-        ("summarize", "en", "en"),
+        ("summarize", "fa", "auto"),
+        ("summarize", "en", "auto"),
         ("outline", "fa", "auto"),
         ("highlights", "fa", "auto"),
         ("minutes", "fa", "auto"),
