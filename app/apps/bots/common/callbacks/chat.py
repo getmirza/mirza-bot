@@ -254,8 +254,8 @@ async def _submit_promptic_action(
     if action_name == "translate":
         target_lang = actions.resolve_translate_target_language(content, ui_locale)
     else:
-        # "auto": the toolkit detects the source script, so the summary
-        # follows the input language, like the automatic summary.
+        # "auto": the toolkit detects the source script, so the output
+        # follows the input language (not the UI locale).
         target_lang = "auto"
     action_key = action_requests.key(
         event.platform,

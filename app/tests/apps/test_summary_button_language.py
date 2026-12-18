@@ -1,7 +1,7 @@
 """
 The «خلاصه‌کردن» button sends ``auto`` so the summary follows the input
-language (Persian text -> Persian, English text -> English), like the
-automatic summary. It must not use the UI locale.
+language (Persian text -> Persian, English text -> English). It must not
+use the UI locale.
 """
 
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -10,21 +10,25 @@ import pytest
 
 from apps.bots.common.callbacks.chat import handle_action_callback
 
+EN = "The council voted to raise the bus fare."
+FA = "شورای شهر درباره افزایش قیمت بلیت اتوبوس رأی داد."
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("action", "preferred", "expected"),
+    ("action", "preferred", "expected", "content"),
     [
-        ("summarize", "fa", "auto"),
-        ("summarize", "en", "auto"),
-        ("outline", "fa", "auto"),
-        ("highlights", "fa", "auto"),
-        ("minutes", "fa", "auto"),
-        ("format_notes", "fa", "auto"),
+        ("summarize", "fa", "auto", EN),
+        ("summarize", "en", "auto", EN),
+        ("summarize", "en", "auto", FA),
+        ("outline", "fa", "auto", EN),
+        ("highlights", "fa", "auto", EN),
+        ("minutes", "fa", "auto", EN),
+        ("format_notes", "fa", "auto", EN),
     ],
 )
 async def test_action_button_target_language(
-    action: str, preferred: str, expected: str
+    action: str, preferred: str, expected: str, content: str
 ) -> None:
     renderer = AsyncMock()
     renderer.send_text = AsyncMock(return_value=MagicMock(id=55))
@@ -38,7 +42,7 @@ async def test_action_button_target_language(
         ),
         patch(
             f"{chat}.get_content",
-            AsyncMock(return_value="The council voted to raise the bus fare."),
+            AsyncMock(return_value=content),
         ),
         patch(
             "apps.bots.common.context.get_artifact_by_platform_message",
