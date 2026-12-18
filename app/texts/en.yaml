@@ -161,6 +161,10 @@ messages:
 
     Final cost can vary a little. Check Balance or Buy Credits for your remaining coins.
   thinking: "Thinking..."
+  wait_youtube: "Fetching YouTube captions usually takes under 20 seconds. I’ll send the result here."
+  wait_x: "Transcribing this X video typically takes about a minute, but it can take over 20 minutes. No need to resend."
+  wait_instagram: "Checking access to the Instagram video. For private posts, send the file instead."
+  instagram_link_error: "I couldn’t start processing this Instagram link. Send a public post link or the video file."
   processing: "Processing..."
   audio_preparing: "🎧 Preparing the audio, one moment..."
   audio_caption: "🎧 Audio of the video (free)"
