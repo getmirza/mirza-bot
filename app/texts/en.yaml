@@ -283,6 +283,7 @@ messages:
   result_sent_as_file: "✅ The result has been sent as a file"
   account_error: "Could not fetch account data. Please try again."
   balance: "Your balance: <b>{quota}</b> {unit}"
+  balance_overdue: "Available balance is zero until you settle the overdue invoice.\nPrepaid balance: {leftover} {unit}\nBlocked credit: {headroom} {unit}\nOutstanding usage: {debt} {unit}"
   balance_postpaid: |
     Remaining prepaid balance: <b>{leftover}</b> {unit}
     Credit available to use: <b>{headroom}</b> {unit}
@@ -361,6 +362,7 @@ messages:
   openrouter_unavailable: "The AI system has run out of credits, and the admin has been notified. Please try again later."
   insufficient_quota_task: "Not enough coins for this. Your balance is <b>{quota}</b> {unit} — top up and try again."
   insufficient_quota_task_detailed: "This needs about <b>{required}</b> {unit}, but you only have <b>{quota}</b> {unit}. Top up at least <b>{shortfall}</b> {unit} more and try again."
+  credit_overdue: "An overdue invoice is blocking your remaining credit. Please settle the invoice first."
   insufficient_quota_postpaid: "Not enough credit for this. You only have <b>{headroom}</b> {unit} of headroom left, and your debt is <b>{debt}</b> {unit}. Top up a bit and try again."
   insufficient_quota_postpaid_detailed: "This needs about <b>{required}</b> {unit}, but you only have <b>{headroom}</b> {unit} of headroom left (debt: <b>{debt}</b> {unit}). Top up at least <b>{shortfall}</b> {unit} more and try again."
   onboarding_success: |

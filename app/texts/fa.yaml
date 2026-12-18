@@ -303,6 +303,7 @@ messages:
   result_sent_as_file: "✅ پاسخ به‌صورت فایل ارسال شد."
   account_error: "نتونستم اطلاعات حسابت رو بگیرم. یه کم بعد دوباره امتحان کن."
   balance: "موجودیت: <b>{quota}</b> {unit}"
+  balance_overdue: "به خاطر صورتحساب عقب‌افتاده، موجودی قابل استفاده فعلا صفره. اول صورتحساب رو تسویه کن.\nشارژ و هدیه: {leftover} {unit}\nاعتبار مسدود: {headroom} {unit}\nمصرف تسویه‌نشده: {debt} {unit}"
   balance_postpaid: |
     باقی‌موندهٔ شارژ و هدیه‌هات: <b>{leftover}</b> {unit}
     اعتبار باقی‌مونده تا سقفت: <b>{headroom}</b> {unit}
@@ -445,6 +446,7 @@ messages:
   openrouter_unavailable: "این بار سرویس پاسخ‌گویی از سمت ما به مشکل خورده؛ ربطی به موجودی حسابت نداره. یه کم بعد دوباره امتحان کن."
   insufficient_quota_task: "اعتبارت برای این درخواست کافی نیست؛ الان <b>{quota}</b> {unit} داری. برای ادامه، «خرید سکه» رو بزن و حسابت رو شارژ کن."
   insufficient_quota_task_detailed: "این درخواست حدود <b>{required}</b> {unit} می‌خواد و الان <b>{quota}</b> {unit} داری؛ <b>{shortfall}</b> {unit} کم داری. از «خرید سکه» حسابت رو شارژ کن."
+  credit_overdue: "به خاطر صورتحساب عقب‌افتاده، فعلا نمی‌تونی از باقی‌مانده‌ی سقف اعتبارت استفاده کنی. اول صورتحساب رو تسویه کن."
   insufficient_quota_postpaid: "اعتبارت برای این درخواست کافی نیست؛ الان در مجموع <b>{quota}</b> {unit} می‌تونی استفاده کنی. از سقف اعتبارت <b>{headroom}</b> {unit} مونده و <b>{debt}</b> {unit} مصرف تسویه‌نشده داری. برای ادامه، «خرید سکه» رو بزن و حسابت رو شارژ کن."
   insufficient_quota_postpaid_detailed: "این درخواست حدود <b>{required}</b> {unit} می‌خواد و الان در مجموع <b>{quota}</b> {unit} می‌تونی استفاده کنی؛ <b>{shortfall}</b> {unit} کم داری. از سقف اعتبارت <b>{headroom}</b> {unit} مونده و <b>{debt}</b> {unit} مصرف تسویه‌نشده داری. از «خرید سکه» حسابت رو شارژ کن."
   link_summarize_prompt: |

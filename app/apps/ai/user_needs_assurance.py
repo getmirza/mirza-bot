@@ -56,6 +56,8 @@ _PROCESSING_PREFIXES = (
 _ERROR_SNIPPETS = (
     "فعلاً نمی‌تونم این لینک رو بخونم",
     "I can't read this link right now",
+    "به خاطر صورتحساب عقب‌افتاده",
+    "An overdue invoice is blocking",
     "اعتبارت برای این درخواست کافی نیست",
     "از «خرید سکه» حسابت رو شارژ کن",
     "خطایی رخ داد",

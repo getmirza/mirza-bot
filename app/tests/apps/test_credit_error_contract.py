@@ -69,3 +69,27 @@ def test_new_credit_messages_do_not_count_as_delivered_results():
     for key in ("insufficient_credits", "insufficient_quota_task", "insufficient_quota_postpaid"):
         value = text(f"messages.{key}", locale="fa", quota="0", unit="سکه", headroom="0", debt="10")
         assert not is_satisfying_reply(content=value, content_type="text")
+
+
+@pytest.mark.parametrize("detail", ["", "insufficient_quota:0:10"])
+async def test_overdue_blocks_unused_credit(detail):
+    from apps.ai.routes import _insufficient_quota_message
+    from apps.ai.user_needs_assurance import is_satisfying_reply
+
+    snapshot = {"billing_mode": "postpaid", "available": "0",
+                "remaining_headroom": "25000", "overdue": True}
+    with patch("utils.clients.finance.SaasClient.get_quota", AsyncMock(return_value=snapshot)):
+        message = await _insufficient_quota_message("owner", "fa", raw_error=detail)
+    assert "عقب‌افتاده" in message and "تسویه" in message
+    assert "شارژ" not in message
+    assert not is_satisfying_reply(content=message, content_type="text")
+
+
+async def test_overdue_balance_explains_block():
+    from apps.bots.common.billing import fetch_balance
+
+    snapshot = {"billing_mode": "postpaid", "available": "0", "leftover": "0",
+                "remaining_headroom": "25000", "overdue": True, "outstanding_debt": "500"}
+    with patch("utils.clients.finance.SaasClient.get_quota", AsyncMock(return_value=snapshot)):
+        message = await fetch_balance("owner")
+    assert "تسویه کن" in message and "500" in message

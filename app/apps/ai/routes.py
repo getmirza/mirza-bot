@@ -1419,6 +1419,9 @@ async def _insufficient_quota_message(
         logger.exception("Failed to fetch quota for insufficient-quota message")
         return text("messages.insufficient_credits", locale=locale)
 
+    if billing_mode == "postpaid" and data.get("overdue") is True:
+        return text("messages.credit_overdue", locale=locale)
+
     match = _INSUFFICIENT_QUOTA_DETAIL_RE.search(raw_error)
     if match:
         try:
