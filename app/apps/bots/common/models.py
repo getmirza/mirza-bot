@@ -35,6 +35,7 @@ class BotUser(UserOwnedEntity):
     # as usual) or "summarize" (a Persian summary first, with a button for the
     # full original text). Set per user by the owner; see auto_structure.py.
     default_action: str | None = None
+    confirm_media: bool = False
     phone_verified: bool = False
     # Joined this messenger to an existing account with a one-time code
     # (bots/common/account_link.py), which stands in for a shared phone.

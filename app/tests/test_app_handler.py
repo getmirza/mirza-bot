@@ -396,7 +396,7 @@ async def test_async_url_uses_processing_message_for_webhook_delivery() -> None:
 
     assert renderer.typing == [100]
     assert renderer.send_text.await_args.args[1] == text(
-        "messages.processing", locale="fa"
+        "messages.wait_youtube", locale="fa"
     )
     assert submit_mock.await_args.kwargs["response_message_id"] == 77
 

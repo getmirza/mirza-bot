@@ -75,6 +75,12 @@ async def _handle_callback_event(
     if await _reject_bot_sender(event, ctx, locale):
         return
 
+    if (event.data or "").startswith("summary_vote:"):
+        from apps.bots.common.summary_votes import handle_vote
+
+        await handle_vote(event, ctx, locale)
+        return
+
     async with keep_typing(
         ctx.renderer, event.chat_id, bot_name=ctx.bot_name
     ):
@@ -86,6 +92,11 @@ async def _handle_callback_event(
             )
 
         data = event.data or ""
+        if re.fullmatch(r"media_ok:(go|cancel):[a-f0-9]{32}", data):
+            from apps.bots.common.processing_confirmation import handle
+
+            await handle(event, ctx, locale)
+            return
         from apps.bots.common import account_link, support
         from apps.bots.common.feedback_cases import handle_status_callback
 

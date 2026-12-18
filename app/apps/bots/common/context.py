@@ -987,3 +987,41 @@ async def message_for_credit_failure(
     return failure_reply(
         t("messages.insufficient_credits", locale=locale), "insufficient_credits"
     )
+
+
+async def recent_summary(
+    event: MessageEvent, question: str, bot: str, user: str, workspace: str
+) -> str | None:
+    """Resolve a short private follow-up only to this bot's latest summary."""
+    from datetime import UTC, datetime, timedelta
+
+    if event.chat_type != "private" or event.reply_to or not bot or not user:
+        return None
+    phrase = " ".join(question.replace("‌", " ").split()).rstrip("؟?.!").lower()
+    if not re.fullmatch(
+        r"(?:پیام (?:کلی|اصلی)|نکته اصلی|منظور)(?: اش|ش| این خلاصه| این متن)? (?:چی بود|چه بود|چیه|چیست)"
+        r"|(?:این خلاصه|خلاصه قبلی) (?:رو|را) (?:بیشتر توضیح بده|کوتاه تر کن)"
+        r"|what (?:was|is) (?:the|its) main (?:point|message)",
+        phrase,
+    ):
+        return None
+    try:
+        async with asyncio.timeout(2):
+            latest = await models.Message.get_pymongo_collection().find_one(
+                {"platform": event.platform, "platform_chat_id": str(event.chat_id),
+                 "user_id": user, "role": "assistant",
+                 "created_at": {"$gte": datetime.now(UTC) - timedelta(minutes=10)}},
+                sort=[("created_at", -1), ("_id", -1)],
+            )
+            if not latest or latest.get("is_deleted") or latest.get("workspace_id") != workspace:
+                return None
+            meta = latest.get("meta_data") or {}
+            if meta.get("action_name") != "summarize" or meta.get("bot_name") != bot:
+                return None
+            artifact = await models.Artifact.get(latest["artifact_id"])
+            if (artifact and not artifact.is_deleted and artifact.user_id == user
+                    and artifact.workspace_id == workspace):
+                return artifact.content[:12000]
+    except Exception:
+        logger.warning("Recent summary lookup unavailable", exc_info=True)
+    return None

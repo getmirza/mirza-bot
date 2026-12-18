@@ -140,6 +140,7 @@ def settings_language_keyboard(current_lang: str = "fa") -> InlineKeyboard:
                 for lang in LANGUAGES
             ],
             [InlineButton(button("stt_engine"), callback_data="settings:stt:menu")],
+            [InlineButton("تأیید پیش از پردازش" if current_lang == "fa" else "Confirm before processing", callback_data="settings:confirm:menu")],
         ]
     )
 

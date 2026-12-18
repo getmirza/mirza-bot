@@ -837,6 +837,13 @@ async def _handle_chat_text(
             )
             return
         prebuilt["messages"] = chain.messages
+    elif summary := await context.recent_summary(
+        event, cleaned, ctx.bot_name, usso_uid, workspace_id or usso_uid
+    ):
+        prebuilt["messages"] = [
+            {"role": "assistant", "content": summary},
+            {"role": "user", "content": cleaned},
+        ]
 
     try:
         response = await context.chat_completion(
@@ -1065,6 +1072,12 @@ async def _route_verified_message(
     if menu_action and await handle_menu_action(
         menu_action, event, ctx, locale, usso_uid, bot_user
     ):
+        return True
+    # Pending consent is checked before classification, downloads or paid work.
+    if event.chat_type == "private" and getattr(bot_user, "confirm_media", False) is True and (event.file or contains_valid_urls(text_value)):
+        from apps.bots.common.processing_confirmation import ask
+
+        await ask(event, ctx, text_value, usso_uid, workspace_id, locale)
         return True
     if event.file:
         await _handle_attachment(

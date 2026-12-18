@@ -610,6 +610,7 @@ async def _store_completed_delivery(
             "source_kind": meta.get("source_type"),
             "origin_content_type": meta.get("origin_content_type") or content_type,
             "action_name": meta.get("action_name"),
+            "bot_name": meta.get("bot_name"),
             "derived": bool(meta.get("derived")),
             "auto_structured": bool(meta.get("auto_structured")),
             "duration_seconds": meta.get("duration_seconds"),

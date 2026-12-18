@@ -74,6 +74,36 @@ async def handle_settings_callback(
         )
         return True
 
+    if data in {"settings:confirm:menu", "settings:confirm:on", "settings:confirm:off"}:
+        user = await settings.get_bot_user(user_id) if user_id else None
+        fa = locale == "fa"
+        if not user or user.platform != event.platform or str(event.chat_id) != str(user_id):
+            await ctx.renderer.send_text(
+                event.chat_id,
+                "این تنظیم رو در گفتگوی خصوصی بات تغییر بده." if fa else "Open settings in your private chat with the bot.",
+            )
+            return True
+        mode = data.rsplit(":", 1)[-1]
+        if mode != "menu":
+            user.confirm_media = mode == "on"
+            await user.save()
+        choices = [
+            ("on", "قبل از پردازش بپرس" if fa else "Ask first"),
+            ("off", "پردازش فوری" if fa else "Process immediately"),
+        ]
+        rows = [[kb.InlineButton(
+            ("✅ " if user.confirm_media == (option == "on") else "") + label,
+            callback_data=f"settings:confirm:{option}",
+        )] for option, label in choices]
+        rows.append([kb.InlineButton("بازگشت" if fa else "Back", callback_data="settings:lang:menu")])
+        await ctx.renderer.edit_message(
+            event.chat_id, event.message_id,
+            "در گفتگوی خصوصی، قبل از پردازش فایل، صدا و لینک ازت اجازه بگیرم؟" if fa
+            else "Ask before processing files, voice messages and links in private chat?",
+            inline_keyboard=kb.InlineKeyboard(rows=rows),
+        )
+        return True
+
     if data.startswith("settings:stt:"):
         await _handle_stt_callback(data, event, ctx, locale, user_id)
         return True

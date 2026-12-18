@@ -52,6 +52,7 @@ class _ButtonFacts:
     platform: str | None = None
     clip_button: bool = False
     listen_button: bool = False
+    summary: bool = False
 
 
 # What the buttons under a result depend on: the delivered text, its origin,
@@ -105,6 +106,7 @@ def _set_button_facts(
                 user_id=user_id,
             ),
             listen_button=wants_listen_button(result),
+            summary=action_name == "summarize",
         )
     )
 
@@ -145,6 +147,11 @@ def _actions_keyboard(content_type: str, **kwargs) -> kb.InlineKeyboard:
         provider_meta=facts.provider_meta,
         task_uid=facts.task_uid,
     )
+    if facts.summary:
+        sanitized.rows.append([
+            kb.InlineButton("👍 مفید بود", callback_data="summary_vote:up"),
+            kb.InlineButton("👎 مفید نبود", callback_data="summary_vote:down"),
+        ])
     return sanitized
 
 
