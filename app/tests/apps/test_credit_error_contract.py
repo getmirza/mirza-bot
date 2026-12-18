@@ -8,7 +8,7 @@ from apps.ai.routes import TaskWebhookPayload, _notify_task_error
 from utils.i18n import text
 
 
-@pytest.mark.parametrize("mode", ["prepaid", "postpaid"])
+@pytest.mark.parametrize("mode", ["prepaid", "postpaid", "overdue"])
 async def test_quota_failure_shows_balance_and_buy_button_without_auto_retry(mode):
     renderer = AsyncMock()
     meta = {
@@ -30,7 +30,8 @@ async def test_quota_failure_shows_balance_and_buy_button_without_auto_retry(mod
         patch("apps.ai.routes._notify_admin_task_error", AsyncMock()) as admin,
         patch("apps.ai.recovery.recover_failed_task", AsyncMock(return_value="wrong generic error")) as retry,
         patch("utils.clients.finance.SaasClient.get_quota", AsyncMock(return_value={
-            "billing_mode": mode, "available": "3", "remaining_headroom": "1",
+            "overdue": mode == "overdue",
+            "billing_mode": "postpaid" if mode == "overdue" else mode, "available": "3", "remaining_headroom": "1",
             "outstanding_debt": "9", "unit": "سکه",
         })) as quota,
     ):
@@ -39,6 +40,10 @@ async def test_quota_failure_shows_balance_and_buy_button_without_auto_retry(mod
     admin.assert_not_awaited()
     quota.assert_awaited_once_with("coin", "owner", workspace_id="team")
     message = renderer.edit_message.await_args.args[2]
+    if mode == "overdue":
+        assert "تسویه" in message
+        assert renderer.edit_message.await_args.kwargs["inline_keyboard"] is None
+        return
     assert all(number in message for number in ("3", "10", "7"))
     assert "شارژ" in message
     assert "تیم فنی" not in message
