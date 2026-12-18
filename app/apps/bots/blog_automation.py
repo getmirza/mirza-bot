@@ -713,6 +713,22 @@ def _parse_json(value: str) -> dict[str, object]:
     return parsed
 
 
+def _canonicalize_style_types(article: dict[str, object]) -> None:
+    """Rewrite {"_type": "h2"} shorthand to {"_type": "block", "style": "h2"}.
+
+    The model occasionally puts the block style in ``_type``. Both the quality
+    gate and ``_blocks`` only read the canonical shape, so without this a
+    complete draft is rejected as having no headings or paragraphs.
+    """
+    content = article.get("content")
+    if not isinstance(content, list):
+        return
+    for item in content:
+        if isinstance(item, dict) and item.get("_type") in _ALLOWED_BLOCK_STYLES:
+            item.setdefault("style", item["_type"])
+            item["_type"] = "block"
+
+
 def _span(text: str) -> dict[str, object]:
     return {"_type": "span", "text": text[:20000]}
 
@@ -895,6 +911,7 @@ async def finish_async_publish(
             inline_keyboard=_retry_keyboard(str(meta.get("blog_token") or "")),
         )
         return False
+    _canonicalize_style_types(article)
     topic = meta.get("blog_topic")
     if topic and not article.get("topic"):
         article["topic"] = topic
