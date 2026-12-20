@@ -428,6 +428,7 @@ class TestSubtitleVideo:
         ("status", "key"),
         [
             (402, "messages.subtitle_video_no_credit"),
+            (404, "messages.subtitle_video_unavailable"),
             (422, "messages.subtitle_video_unsuitable"),
             (429, "messages.subtitle_video_rate_limited"),
             (502, "messages.subtitle_video_failed"),
@@ -573,3 +574,34 @@ def test_delivery_metadata_carries_the_source_kind() -> None:
         base_name=None,
     )
     assert _delivery_meta_from_artifact(artifact)["source_kind"] == "youtube"
+
+
+class TestSubtitleVideoDownloadFailure:
+    async def test_a_failed_download_says_the_video_failed_not_the_highlight_clip(
+        self,
+    ) -> None:
+        from apps.bots.common.highlight_clip import HighlightClipError
+
+        renderer = AsyncMock()
+        artifact = _artifact("voice", source_kind="mp4", source_task_uid="tr-1")
+        verified, looked_up, _ = _patches(artifact)
+        made = AsyncMock(return_value={"url": "http://media/v"})
+        with (
+            verified,
+            looked_up,
+            patch.object(subtitle_export, "request_subtitle_video", made),
+            patch(
+                "apps.bots.common.action_requests.claim", AsyncMock(return_value=True)
+            ),
+            patch("apps.bots.common.action_requests.release", AsyncMock()),
+            patch(
+                "apps.bots.common.highlight_clip.download_to_file",
+                AsyncMock(side_effect=HighlightClipError("messages.clip_failed")),
+            ),
+        ):
+            await handle_subtitle_callback(
+                "subv:orig:2", _event("subv:orig:2", message_id=5), _ctx(renderer), "fa"
+            )
+
+        shown = renderer.edit_message.await_args.kwargs["text"]
+        assert "هایلایت" not in shown and "زیرنویس" in shown

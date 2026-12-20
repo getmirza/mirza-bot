@@ -60,7 +60,7 @@ VIDEO_SOURCE_KINDS = frozenset({
 # A video the user sent as a file is kept in Media, so only it can be burned.
 BURNABLE_SOURCE_KINDS = frozenset({"mp4", "mov", "mkv", "webm", "avi", "m4v"})
 EXPORT_TIMEOUT_SECONDS = 600.0
-# One local re-encode of up to three hours, queued behind others.
+# One local re-encode of up to one hour, queued behind others.
 VIDEO_TIMEOUT_SECONDS = 2700.0
 
 
@@ -313,6 +313,7 @@ async def handle_subtitle_callback(
 def _video_failure_key(status_code: int) -> str:
     return {
         402: "messages.subtitle_video_no_credit",
+        404: "messages.subtitle_video_unavailable",
         429: "messages.subtitle_video_rate_limited",
         422: "messages.subtitle_video_unsuitable",
     }.get(status_code, "messages.subtitle_video_failed")
@@ -386,8 +387,10 @@ async def _send_subtitle_video(
                 )
                 await download_to_file(str(export["url"]), video)
             except Exception as exc:
-                key = getattr(exc, "key", "messages.subtitle_video_failed")
-                if not isinstance(exc, SubtitleExportError):
+                if isinstance(exc, SubtitleExportError):
+                    key = exc.key
+                else:
+                    key = "messages.subtitle_video_failed"
                     logger.warning("subtitle video failed", exc_info=True)
                 await ctx.renderer.edit_message(
                     event.chat_id, event.message_id, text=text(key, locale=ui_locale)
