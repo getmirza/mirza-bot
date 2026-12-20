@@ -12,7 +12,8 @@ from pydantic import BaseModel
 
 from apps.bots.common import models
 from apps.bots.common.billing import fetch_balance, format_quota
-from apps.bots.common.renderer_registry import find_renderer
+from apps.bots.common.renderer_registry import find_renderer, get_renderer_for_platform
+from server.config import Settings
 from server.db import get_redis
 from utils.i18n import text
 from utils.webhook_auth import require_purchase_notify_key
@@ -101,4 +102,84 @@ async def purchase_charged(payload: PurchaseChargedPayload) -> dict[str, str]:
     from apps.ai.replay import replay_recent_failed_tasks_for_user
 
     asyncio.create_task(replay_recent_failed_tasks_for_user(payload.user_id))
+    return {"status": "sent"}
+
+
+class OwnerPaymentItem(BaseModel):
+    """One purchased line."""
+
+    name: str
+    quantity: str = "1"
+
+
+class OwnerPaymentPayload(BaseModel):
+    """What the shop sends for every paid basket, so the owner hears about it."""
+
+    user_id: str
+    purchase_id: str
+    amount: str
+    currency: str
+    items: list[OwnerPaymentItem]
+
+
+_OWNER_CLAIM_PREFIX = "owner_payment:"
+_CURRENCY_FA = {"IRR": "ریال", "IRT": "تومان", "USD": "دلار", "USDT": "تتر"}
+_PERSIAN_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+
+
+def _money(amount: str, currency: str) -> str:
+    try:
+        number = Decimal(amount)
+        shown = f"{number:,.0f}" if number == number.to_integral() else f"{number:,}"
+    except (InvalidOperation, ValueError):
+        shown = amount
+    return f"{shown} {_CURRENCY_FA.get(currency.upper(), currency)}".translate(
+        _PERSIAN_DIGITS
+    )
+
+
+def owner_payment_message(
+    payload: OwnerPaymentPayload, contact: str | None = None
+) -> str:
+    """Persian notice for the owner: who paid, how much, and what they bought."""
+    lines = ["پرداخت تازه", f"مبلغ: {_money(payload.amount, payload.currency)}"]
+    lines.append("خرید:")
+    for item in payload.items:
+        quantity = item.quantity.translate(_PERSIAN_DIGITS)
+        lines.append(f"- {item.name}" + (f" ×{quantity}" if quantity != "۱" else ""))
+    lines += [
+        "",
+        f"کاربر: {contact}" if contact else "کاربر:",
+        payload.user_id,
+        "شناسه‌ی پرداخت:",
+        payload.purchase_id,
+    ]
+    return "\n".join(lines)
+
+
+@router.post("/owner-payment-notice")
+async def owner_payment_notice(payload: OwnerPaymentPayload) -> dict[str, str]:
+    """Tell the owner (admin chat) that someone paid: user, amount, purchase."""
+    if not Settings.admin_chat_id:
+        logger.warning("Owner payment notice skipped: ADMIN_CHAT_ID is not set")
+        return {"status": "skipped"}
+    renderer = get_renderer_for_platform("telegram")
+    if renderer is None:
+        logger.warning("Payment %s not announced to owner: no renderer", payload.purchase_id)
+        return {"status": "skipped"}
+    redis = get_redis()
+    if redis is not None and not await redis.set(
+        f"{_OWNER_CLAIM_PREFIX}{payload.purchase_id}",
+        "1",
+        nx=True,
+        ex=_CLAIM_TTL_SECONDS,
+    ):
+        return {"status": "duplicate"}
+    bot_user = await models.BotUser.find_one({"usso_user_id": payload.user_id})
+    contact = bot_user.phone_number if bot_user else None
+    chat_id = Settings.admin_chat_id
+    await renderer.send_text(
+        int(chat_id) if chat_id.isdecimal() else chat_id,
+        owner_payment_message(payload, contact),
+    )
     return {"status": "sent"}
