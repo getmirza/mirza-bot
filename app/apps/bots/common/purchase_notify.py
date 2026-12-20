@@ -145,8 +145,8 @@ def owner_payment_message(
     lines = ["پرداخت تازه", f"مبلغ: {_money(payload.amount, payload.currency)}"]
     lines.append("خرید:")
     for item in payload.items:
-        quantity = item.quantity.translate(_PERSIAN_DIGITS)
-        lines.append(f"- {item.name}" + (f" ×{quantity}" if quantity != "۱" else ""))
+        count = f" (تعداد: {item.quantity.translate(_PERSIAN_DIGITS)})"
+        lines.append(f"- {item.name}" + (count if item.quantity != "1" else ""))
     lines += [
         "",
         f"کاربر: {contact}" if contact else "کاربر:",
@@ -165,7 +165,9 @@ async def owner_payment_notice(payload: OwnerPaymentPayload) -> dict[str, str]:
         return {"status": "skipped"}
     renderer = get_renderer_for_platform("telegram")
     if renderer is None:
-        logger.warning("Payment %s not announced to owner: no renderer", payload.purchase_id)
+        logger.warning(
+            "Payment %s not announced to owner: no renderer", payload.purchase_id
+        )
         return {"status": "skipped"}
     redis = get_redis()
     if redis is not None and not await redis.set(
