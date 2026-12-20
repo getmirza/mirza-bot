@@ -113,3 +113,15 @@ async def test_same_purchase_is_announced_once(
     assert first.json() == {"status": "sent"}
     assert second.json() == {"status": "duplicate"}
     assert len(renderer.sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_store_purchase_shows_store_and_unknown_price(
+    client: httpx.AsyncClient, renderer: FakeRenderer
+) -> None:
+    body = PAYLOAD | {"amount": "", "source": "مایکت"}
+    await client.post("/billing/owner-payment-notice", json=body, headers=KEY)
+
+    ((_, message),) = renderer.sent
+    assert "پرداخت تازه از مایکت" in message
+    assert "مبلغ: نامشخص" in message

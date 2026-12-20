@@ -117,8 +117,11 @@ class OwnerPaymentPayload(BaseModel):
 
     user_id: str
     purchase_id: str
+    # Empty when the store's price is not known (a Myket coin pack).
     amount: str
     currency: str
+    # Persian store name for Bazaar and Myket purchases; empty for the gateway.
+    source: str = ""
     items: list[OwnerPaymentItem]
 
 
@@ -142,7 +145,11 @@ def owner_payment_message(
     payload: OwnerPaymentPayload, contact: str | None = None
 ) -> str:
     """Persian notice for the owner: who paid, how much, and what they bought."""
-    lines = ["پرداخت تازه", f"مبلغ: {_money(payload.amount, payload.currency)}"]
+    amount = _money(payload.amount, payload.currency) if payload.amount else "نامشخص"
+    lines = [
+        f"پرداخت تازه از {payload.source}" if payload.source else "پرداخت تازه",
+        f"مبلغ: {amount}",
+    ]
     lines.append("خرید:")
     for item in payload.items:
         count = f" (تعداد: {item.quantity.translate(_PERSIAN_DIGITS)})"
