@@ -252,6 +252,204 @@ class TestRequest:
         assert error.value.key == key
 
 
+class TestSubtitleVideo:
+    """The video with its subtitles on it, for a video the user sent as a file."""
+
+    def _video_patches(self, artifact: object | None, export: AsyncMock | None = None):
+        verified, looked_up, _ = _patches(artifact)
+        return (
+            verified,
+            looked_up,
+            patch.object(
+                subtitle_export,
+                "request_subtitle_video",
+                export
+                or AsyncMock(
+                    return_value={
+                        "url": "http://media/v",
+                        "filename": "subtitled_x.orig.mp4",
+                        "duration_s": 61.0,
+                        "language": "orig",
+                        "usage_amount": 1.0,
+                    }
+                ),
+            ),
+            patch("apps.bots.common.action_requests.claim", AsyncMock(return_value=True)),
+            patch("apps.bots.common.action_requests.release", AsyncMock()),
+            patch(
+                "apps.bots.common.highlight_clip.download_to_file",
+                AsyncMock(side_effect=lambda url, path: path.write_bytes(b"mp4")),
+            ),
+        )
+
+    @pytest.mark.parametrize(
+        ("source_kind", "offered"),
+        [("mp4", True), ("mov", True), ("youtube", False), ("x_video", False), (None, False)],
+    )
+    def test_only_a_video_file_can_be_burned(
+        self, source_kind: str | None, offered: bool
+    ) -> None:
+        assert subtitle_export.wants_video_option(source_kind) is offered
+
+    def test_picker_offers_the_video_button_only_when_asked_and_not_inside_itself(
+        self,
+    ) -> None:
+        def data(**kwargs: bool) -> list[str]:
+            keyboard = subtitle_export.language_keyboard(77, "fa", **kwargs)
+            return [b.callback_data for row in keyboard.rows for b in row]
+
+        assert data(video_option=True)[-1] == "subv:menu:77"
+        assert "subv:menu:77" not in data()
+        video_picker = data(video=True, video_option=True)
+        assert video_picker[0] == "subv:orig:77"
+        assert "subv:fa:77" in video_picker
+        assert "subv:menu:77" not in video_picker
+        assert all(len(d.encode()) <= 64 for d in video_picker)
+
+    async def test_the_srt_menu_of_a_file_video_gets_the_video_button(self) -> None:
+        renderer = AsyncMock()
+        artifact = _artifact("voice", source_kind="mp4", source_task_uid="tr-1")
+        verified, looked_up, *_ = self._video_patches(artifact)
+        with verified, looked_up:
+            await handle_subtitle_callback(
+                "subtitle:menu", _event(), _ctx(renderer), "fa"
+            )
+
+        keyboard = renderer.send_inline_text.await_args.args[2]
+        assert keyboard.rows[-1][0].callback_data == "subv:menu:2"
+
+    async def test_a_link_video_gets_no_video_button(self) -> None:
+        renderer = AsyncMock()
+        verified, looked_up, *_ = self._video_patches(_artifact())
+        with verified, looked_up:
+            await handle_subtitle_callback(
+                "subtitle:menu", _event(), _ctx(renderer), "fa"
+            )
+
+        keyboard = renderer.send_inline_text.await_args.args[2]
+        data = [b.callback_data for row in keyboard.rows for b in row]
+        assert not any(d.startswith("subv:") for d in data)
+
+    async def test_the_video_menu_sends_the_video_language_picker(self) -> None:
+        renderer = AsyncMock()
+        artifact = _artifact("voice", source_kind="mp4", source_task_uid="tr-1")
+        verified, looked_up, *_ = self._video_patches(artifact)
+        with verified, looked_up:
+            await handle_subtitle_callback(
+                "subv:menu:2", _event("subv:menu:2"), _ctx(renderer), "fa"
+            )
+
+        keyboard = renderer.send_inline_text.await_args.args[2]
+        assert keyboard.rows[0][0].callback_data == "subv:orig:2"
+
+    async def test_the_video_is_made_sent_to_the_result_and_the_picker_removed(
+        self,
+    ) -> None:
+        renderer = AsyncMock()
+        artifact = _artifact("voice", source_kind="mp4", source_task_uid="tr-1")
+        verified, looked_up, request, claim, release, download = self._video_patches(
+            artifact
+        )
+        with verified, looked_up, request as requested, claim, release, download:
+            await handle_subtitle_callback(
+                "subv:orig:2", _event("subv:orig:2", message_id=5), _ctx(renderer), "fa"
+            )
+
+        requested.assert_awaited_once_with("tr-1", "u1", None)
+        renderer.send_video.assert_awaited_once()
+        args = renderer.send_video.await_args
+        assert args.args[2] == "subtitled_x.orig.mp4"
+        assert args.kwargs["reply_to"] == 2
+        assert "1" in args.kwargs["caption"]  # the cost line
+        renderer.delete_message.assert_awaited_once_with(1, 5)
+
+    async def test_a_translation_asks_for_its_language(self) -> None:
+        renderer = AsyncMock()
+        artifact = _artifact("voice", source_kind="mp4", source_task_uid="tr-1")
+        verified, looked_up, request, claim, release, download = self._video_patches(
+            artifact
+        )
+        with verified, looked_up, request as requested, claim, release, download:
+            await handle_subtitle_callback(
+                "subv:en:2", _event("subv:en:2"), _ctx(renderer), "fa"
+            )
+
+        requested.assert_awaited_once_with("tr-1", "u1", "en")
+
+    async def test_a_link_video_is_refused_even_if_the_button_is_forged(self) -> None:
+        renderer = AsyncMock()
+        verified, looked_up, request, *_ = self._video_patches(_artifact())
+        with verified, looked_up, request as requested:
+            await handle_subtitle_callback(
+                "subv:orig:2", _event("subv:orig:2"), _ctx(renderer), "fa"
+            )
+
+        requested.assert_not_awaited()
+        renderer.send_text.assert_awaited_once()
+
+    async def test_a_second_tap_while_it_is_being_made_starts_nothing(self) -> None:
+        renderer = AsyncMock()
+        artifact = _artifact("voice", source_kind="mp4", source_task_uid="tr-1")
+        verified, looked_up, request, _, release, download = self._video_patches(
+            artifact
+        )
+        busy = patch(
+            "apps.bots.common.action_requests.claim", AsyncMock(return_value=False)
+        )
+        with verified, looked_up, request as requested, busy, release, download:
+            await handle_subtitle_callback(
+                "subv:orig:2", _event("subv:orig:2"), _ctx(renderer), "fa"
+            )
+
+        requested.assert_not_awaited()
+        renderer.send_video.assert_not_awaited()
+
+    async def test_a_refusal_replaces_the_picker_with_the_reason_and_frees_the_slot(
+        self,
+    ) -> None:
+        renderer = AsyncMock()
+        artifact = _artifact("voice", source_kind="mp4", source_task_uid="tr-1")
+        failing = AsyncMock(
+            side_effect=SubtitleExportError("messages.subtitle_video_no_credit")
+        )
+        verified, looked_up, request, claim, release, download = self._video_patches(
+            artifact, failing
+        )
+        with verified, looked_up, request, claim, release as released, download:
+            await handle_subtitle_callback(
+                "subv:orig:2", _event("subv:orig:2", message_id=5), _ctx(renderer), "fa"
+            )
+
+        renderer.send_video.assert_not_awaited()
+        assert "اعتبار" in renderer.edit_message.await_args.kwargs["text"]
+        released.assert_awaited_once()
+
+    @pytest.mark.parametrize(
+        ("status", "key"),
+        [
+            (402, "messages.subtitle_video_no_credit"),
+            (404, "messages.subtitle_video_unavailable"),
+            (422, "messages.subtitle_video_unsuitable"),
+            (429, "messages.subtitle_video_rate_limited"),
+            (502, "messages.subtitle_video_failed"),
+        ],
+    )
+    async def test_status_maps_to_message(self, status: int, key: str) -> None:
+        response = httpx.Response(status, request=httpx.Request("POST", "http://t"))
+        client = AsyncMock()
+        client.post = AsyncMock(return_value=response)
+        context = MagicMock()
+        context.__aenter__ = AsyncMock(return_value=client)
+        context.__aexit__ = AsyncMock(return_value=None)
+        with (
+            patch.object(subtitle_export, "toolkit_client", return_value=context),
+            pytest.raises(SubtitleExportError) as error,
+        ):
+            await subtitle_export.request_subtitle_video("t", "u", "fa")
+
+        assert error.value.key == key
+
+
 class TestConvertMenu:
     """
     The convert menu offers subtitles, and Back keeps the result's buttons.
@@ -376,3 +574,34 @@ def test_delivery_metadata_carries_the_source_kind() -> None:
         base_name=None,
     )
     assert _delivery_meta_from_artifact(artifact)["source_kind"] == "youtube"
+
+
+class TestSubtitleVideoDownloadFailure:
+    async def test_a_failed_download_says_the_video_failed_not_the_highlight_clip(
+        self,
+    ) -> None:
+        from apps.bots.common.highlight_clip import HighlightClipError
+
+        renderer = AsyncMock()
+        artifact = _artifact("voice", source_kind="mp4", source_task_uid="tr-1")
+        verified, looked_up, _ = _patches(artifact)
+        made = AsyncMock(return_value={"url": "http://media/v"})
+        with (
+            verified,
+            looked_up,
+            patch.object(subtitle_export, "request_subtitle_video", made),
+            patch(
+                "apps.bots.common.action_requests.claim", AsyncMock(return_value=True)
+            ),
+            patch("apps.bots.common.action_requests.release", AsyncMock()),
+            patch(
+                "apps.bots.common.highlight_clip.download_to_file",
+                AsyncMock(side_effect=HighlightClipError("messages.clip_failed")),
+            ),
+        ):
+            await handle_subtitle_callback(
+                "subv:orig:2", _event("subv:orig:2", message_id=5), _ctx(renderer), "fa"
+            )
+
+        shown = renderer.edit_message.await_args.kwargs["text"]
+        assert "هایلایت" not in shown and "زیرنویس" in shown
