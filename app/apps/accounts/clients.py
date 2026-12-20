@@ -21,6 +21,24 @@ _USSO_RETRY_STATUSES = frozenset({502, 503, 504})
 _USSO_IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "PUT", "DELETE", "OPTIONS"})
 
 
+_MESSENGER_ID_TYPES = frozenset({"telegram_id", "bale_id"})
+
+
+def _stage_identifier(identifier_type: str, identifier: str) -> str:
+    """Return the throwaway stage identity for a messenger id (no-op in production).
+
+    USSO accepts only numeric messenger ids, so the id gets a ``99<salt>`` prefix.
+    Real ids are far below that range, so the two never collide.
+    """
+    salt = Settings.stage_identity_salt
+    if not salt or identifier_type not in _MESSENGER_ID_TYPES:
+        return identifier
+    prefix = f"99{salt}0"
+    if identifier.startswith(prefix):
+        return identifier
+    return f"{prefix}{identifier}"
+
+
 class RetryingUssoClient(OfficialAsyncUssoClient):
     """USSO client that rides out brief gateway 5xx and connection blips.
 
@@ -70,6 +88,7 @@ class UssoAccountsClient:
         identifier: str,
     ) -> UserResponse | None:
         """Look up a user by identifier without creating one."""
+        identifier = _stage_identifier(identifier_type, identifier)
         users = await self._client.get_users({
             "identifier_type": identifier_type,
             "identifier": identifier,
@@ -83,6 +102,7 @@ class UssoAccountsClient:
         referrer_code: str | None = None,
     ) -> UserResponse:
         """Look up or create a user by identifier."""
+        identifier = _stage_identifier(identifier_type, identifier)
         existing = await self.get_user_by_identifier(identifier_type, identifier)
         if existing:
             return existing
@@ -127,6 +147,7 @@ class UssoAccountsClient:
         meta_data: dict | None = None,
     ) -> None:
         """Attach an additional identifier (e.g. phone) to a user."""
+        identifier = _stage_identifier(identifier_type, identifier)
         payload: dict = {"type": identifier_type, "identifier": identifier}
         if meta_data is not None:
             payload["meta_data"] = meta_data
@@ -166,6 +187,7 @@ class UssoAccountsClient:
         identifier endpoint. A 409 is safe only when the existing identifier
         belongs to this user with the same type and value.
         """
+        identifier = _stage_identifier(identifier_type, identifier)
         try:
             await self.link_identifier(
                 user_uid, identifier_type, identifier, meta_data=meta_data
