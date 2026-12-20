@@ -477,3 +477,46 @@ class TelegramInboxUpdate(BaseEntity):
             IndexModel([("state", ASCENDING), ("next_attempt_at", ASCENDING)]),
             IndexModel([("expire_at", ASCENDING)], expireAfterSeconds=0),
         ]
+
+
+class AgentMemory(UserOwnedEntity):
+    """One thing the command agent learned from the user's own words."""
+
+    workspace_id: str | None = None
+    text: str = ""
+    source_message_id: str | None = None
+
+
+class AgentCommand(BaseEntity):
+    """Audit record of one command the agent read: sentence, tool, outcome."""
+
+    user_id: str
+    platform: str = "telegram"
+    chat_id: str = ""
+    message_id: str = ""
+    text: str = ""
+    status: str = "planned"
+    tool: str | None = None
+    args: dict | None = None
+    target_message_id: str | None = None
+    target_rule: str | None = None
+    error: str | None = None
+    latency_ms: int | None = None
+    trace_id: str | None = None
+
+
+class AgentPending(BaseEntity):
+    """A command waiting for the user's tap: a choice of target or a yes."""
+
+    user_id: str
+    platform: str = "telegram"
+    chat_id: str = ""
+    message_id: str = ""
+    kind: str = "confirm"
+    tool: str = ""
+    args: dict | None = None
+    options: list[dict] | None = None
+    target_message_id: str | None = None
+    command_uid: str | None = None
+    expires_at: datetime | None = None
+    state: str = "open"

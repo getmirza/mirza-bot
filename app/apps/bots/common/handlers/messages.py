@@ -750,6 +750,7 @@ async def _handle_chat_text(
     locale: str,
     text_value: str,
     workspace_id: str | None = None,
+    bot_user: BotUser | None = None,
 ) -> None:
     """
     Store user text, complete via AI, and store the assistant reply.
@@ -811,6 +812,19 @@ async def _handle_chat_text(
                     event.chat_id,
                     exc_info=True,
                 )
+        return
+
+    from apps.bots.agent import runner as agent_runner
+
+    if await agent_runner.try_handle(
+        event,
+        ctx,
+        sentence=cleaned,
+        usso_uid=usso_uid,
+        bot_user=bot_user,
+        workspace_id=workspace_id,
+        locale=locale,
+    ):
         return
 
     # Only group threads pass a prebuilt chain; private chats keep the
@@ -1102,6 +1116,7 @@ async def _route_verified_message(
             locale=locale,
             text_value=text_value,
             workspace_id=workspace_id,
+            bot_user=bot_user,
         )
         return True
     return False
