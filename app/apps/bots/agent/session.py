@@ -109,16 +109,24 @@ async def replied_result(
 
 
 def resolve(
-    reply: Candidate | None, candidates: list[Candidate], now: datetime | None = None
+    reply: Candidate | None,
+    candidates: list[Candidate],
+    now: datetime | None = None,
+    *,
+    replied: bool = False,
 ) -> Resolution:
     """
     Pick the result a sentence points at, by rule, never by guess.
 
     A reply wins; else the newest result inside the window; two results made
-    close together are ambiguous, so the caller asks.
+    close together are ambiguous, so the caller asks. ``replied`` says the
+    user replied to something that is not a result.
     """
     if reply is not None:
         return Resolution("reply", reply)
+    if replied:
+        # The user pointed at a message that is not a result: not the newest.
+        return Resolution("none")
     moment = now or datetime.now(UTC)
     fresh = [
         c

@@ -17,6 +17,13 @@ from apps.bots.common.handler_context import BotRuntimeContext, PlatformCapabili
 NOW = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
 
 
+@pytest.fixture(autouse=True)
+def trial_user():
+    """Only the test user is in the trial, unless a test says otherwise."""
+    with patch.object(config, "enabled_users", lambda: frozenset({"u1"})):
+        yield
+
+
 @pytest_asyncio.fixture(autouse=True)
 async def clean_agent_data(db: None):
     """Each scenario starts with no results, notes, commands or questions."""
@@ -379,3 +386,78 @@ class TestMemory:
         for i in range(config.MAX_MEMORY_ITEMS + 5):
             await memory.add("u1", f"n{i}", workspace_id=None, source_message_id=None)
         assert len(await memory.items("u1")) == config.MAX_MEMORY_ITEMS
+
+
+@pytest.mark.asyncio
+class TestReviewFixes:
+    async def test_a_reply_to_a_non_result_is_not_the_newest_result(self) -> None:
+        await _result(31, 1)
+        renderer = _renderer()
+        assert await _run(_event(reply=77), renderer, _plan("summarize")) is True
+        assert "فایل" in renderer.send_text.await_args.args[1]
+
+    async def test_titles_and_notes_cannot_inject_markup(self) -> None:
+        await _result(31, 1, "<a href=x>t</a>")
+        await _result(32, 0.5, "ب&")
+        renderer = _renderer()
+        await _run(_event(), renderer, _plan("summarize"))
+        keyboard = renderer.send_inline_text.await_args.args[2]
+        labels = " ".join(b.label for row in keyboard.rows for b in row)
+        assert "<a" not in labels and "&lt;a" in labels and "ب&amp;" in labels
+
+    async def test_a_failure_before_anything_is_sent_falls_back_to_chat(self) -> None:
+        await _result(31, 1)
+        renderer = _renderer()
+        renderer.send_inline_text.side_effect = RuntimeError("send failed")
+        with patch.object(
+            runner, "_dispatch", AsyncMock(side_effect=RuntimeError("x"))
+        ):
+            assert await _run(_event(), renderer, _plan("summarize")) is False
+
+    async def test_memory_is_not_used_or_shown_in_a_group(self) -> None:
+        await memory.add("u1", "secret", workspace_id=None, source_message_id=None)
+        group = _event("حافظه‌ات")
+        group.chat_type = "group"
+        renderer = _renderer()
+        plan = _plan("show_memory")
+        assert await _run(group, renderer, plan) is False
+        assert plan.await_args.args[1] == []
+        renderer.send_text.assert_not_awaited()
+
+    async def test_a_slow_model_is_chat_not_a_wait(self) -> None:
+        import asyncio
+
+        async def slow(*args: object, **kwargs: object) -> str:
+            await asyncio.sleep(5)
+            return "{}"
+
+        with (
+            patch.object(planner, "PLAN_TIMEOUT_SECONDS", 0.01),
+            patch("apps.ai.clients.CompletionClient.complete", slow),
+        ):
+            result = await planner.plan(
+                "خلاصه", [], True, user_id="u1", workspace_id=None
+            )
+        assert result == planner.Plan()
+
+    async def test_a_tap_from_a_user_removed_from_the_trial_runs_nothing(self) -> None:
+        await _result(31, 2)
+        renderer = _renderer()
+        with patch(
+            "apps.bots.common.callbacks.dispatcher.handle_callback_event", AsyncMock()
+        ):
+            await _run(_event(), renderer, _plan("subtitle_video", language="fa"))
+        yes = renderer.send_inline_text.await_args.args[2].rows[0][0].callback_data
+        ran = AsyncMock()
+        tap = CallbackEvent(platform="telegram", chat_id=1, message_id=98, data=yes,
+                            sender=Sender(id=9), metadata={})  # fmt: skip
+        verified = AsyncMock(
+            return_value=("u1", SimpleNamespace(telegram_workspace_id=None))
+        )
+        with (
+            patch.object(config, "enabled_users", lambda: frozenset()),
+            patch.object(callbacks, "require_verified_callback", verified),
+            patch("apps.bots.common.callbacks.dispatcher.handle_callback_event", ran),
+        ):
+            await callbacks.handle_agent_callback(yes, tap, _ctx(renderer), "fa")
+        ran.assert_not_awaited()

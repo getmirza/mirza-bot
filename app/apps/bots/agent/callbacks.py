@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime
 
-from apps.bots.agent import runner, session, tools
+from apps.bots.agent import config, runner, session, tools
 from apps.bots.common import models
 from apps.bots.common.events import CallbackEvent
 from apps.bots.common.handler_context import (
@@ -79,6 +79,10 @@ async def handle_agent_callback(
     })
     tool = tools.CATALOG.get(pending.tool) if pending else None
     if pending is None or tool is None or pending.state != "open":
+        return True
+    if not config.enabled_for(usso_uid) or pending.kind != (
+        "target" if op == "pick" else "confirm"
+    ):
         return True
     if _expired(pending) or not await _close(pending_uid):
         await _drop_question(event, ctx)

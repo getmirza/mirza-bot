@@ -7,6 +7,7 @@ never gets a target: code resolves the target and checks every argument.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -16,6 +17,9 @@ from apps.bots.agent import tools
 from apps.bots.common.settings import DEFAULT_MODEL
 
 logger = logging.getLogger(__name__)
+
+# A slow model must not hold the user's message: past this it is plain chat.
+PLAN_TIMEOUT_SECONDS = 8.0
 
 SYSTEM = """You route one message from a user of a Persian-first Telegram/Bale bot to a tool, or to normal chat.
 Answer with ONE JSON object and nothing else:
@@ -92,12 +96,15 @@ async def plan(
     from apps.ai.clients import CompletionClient
 
     try:
-        raw = await CompletionClient.complete(
-            build_messages(sentence, memory, has_target),
-            model=DEFAULT_MODEL,
-            user_id=user_id,
-            workspace_id=workspace_id,
-            audit_source="agent_plan",
+        raw = await asyncio.wait_for(
+            CompletionClient.complete(
+                build_messages(sentence, memory, has_target),
+                model=DEFAULT_MODEL,
+                user_id=user_id,
+                workspace_id=workspace_id,
+                audit_source="agent_plan",
+            ),
+            PLAN_TIMEOUT_SECONDS,
         )
     except Exception:
         logger.warning("agent.plan_failed", exc_info=True)

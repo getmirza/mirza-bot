@@ -9,6 +9,7 @@ outcome, time) so support can see why something happened.
 
 from __future__ import annotations
 
+import html
 import logging
 import time
 from dataclasses import dataclass
@@ -114,10 +115,14 @@ async def try_handle(
         event.chat_id,
         event.reply_to.message_id if event.reply_to else None,
     )
+    private = event.chat_type == "private"
     resolution = session.resolve(
-        reply, await session.recent_results(usso_uid, event.platform, event.chat_id)
+        reply,
+        await session.recent_results(usso_uid, event.platform, event.chat_id),
+        replied=event.reply_to is not None,
     )
-    notes = [item.text for item in await memory.items(usso_uid)]
+    # A user's notes belong to them alone: never read or shown in a group.
+    notes = [item.text for item in await memory.items(usso_uid)] if private else []
     plan = await planner.plan(
         sentence,
         notes,
@@ -130,6 +135,9 @@ async def try_handle(
         await _record(command.uid, status="chat", latency_ms=elapsed)
         return False
     tool = tools.CATALOG[plan.tool]
+    if tool.group == "memory" and not private:
+        await _record(command.uid, status="chat", latency_ms=elapsed)
+        return False
     args = plan.args or {}
     await _record(
         command.uid, tool=tool.name, args=args, target_rule=resolution.rule,
@@ -139,7 +147,13 @@ async def try_handle(
         "agent.command user=%s tool=%s rule=%s ms=%s",
         usso_uid, tool.name, resolution.rule, elapsed,
     )  # fmt: skip
-    await _dispatch(turn, ctx, tool, args, resolution)
+    try:
+        await _dispatch(turn, ctx, tool, args, resolution)
+    except Exception as exc:
+        # Nothing was sent for it: let the normal chat answer instead.
+        logger.exception("agent.dispatch_failed tool=%s", tool.name)
+        await _record(command.uid, status="failed", error=type(exc).__name__)
+        return False
     return True
 
 
@@ -178,7 +192,7 @@ def _pending_keyboard(pending: models.AgentPending, turn: Turn) -> InlineKeyboar
                     text(
                         "agent.pick_option",
                         locale=turn.locale,
-                        title=option["title"],
+                        title=html.escape(option["title"]),
                         time=_clock(option["at"]),
                     ),
                     callback_data=f"agt:pick:{pending.uid}:{index}",
@@ -244,7 +258,7 @@ async def _ask(
             "agent.confirm",
             locale=turn.locale,
             tool=_label(tool, turn.locale),
-            title=target.title,
+            title=html.escape(target.title),
         )
     else:
         question = text(
@@ -301,7 +315,7 @@ async def _execute(
                 "agent.working_on",
                 locale=turn.locale,
                 tool=_label(tool, turn.locale),
-                title=target.title,
+                title=html.escape(target.title),
             ),
             reply_to=turn.reply_to,
         )
@@ -365,14 +379,18 @@ async def _direct(
         )
         if stored:
             await _say(
-                turn, ctx, text("agent.remembered", locale=locale, memory=stored)
+                turn,
+                ctx,
+                text("agent.remembered", locale=locale, memory=html.escape(stored)),
             )
     elif tool.name == "show_memory":
         rows = await memory.items(turn.usso_uid)
         if not rows:
             await _say(turn, ctx, text("agent.memory_empty", locale=locale))
         else:
-            lines = "\n".join(f"{i}. {row.text}" for i, row in enumerate(rows, 1))
+            lines = "\n".join(
+                f"{i}. {html.escape(row.text)}" for i, row in enumerate(rows, 1)
+            )
             await _say(
                 turn, ctx, f"{text('agent.memory_list', locale=locale)}\n{lines}"
             )
@@ -380,7 +398,9 @@ async def _direct(
         digits = "".join(ch for ch in args["number"] if ch.isdigit())
         removed = await memory.forget(turn.usso_uid, int(digits)) if digits else None
         key = "agent.forgot_one" if removed else "agent.forgot_none"
-        await _say(turn, ctx, text(key, locale=locale, memory=removed or ""))
+        await _say(
+            turn, ctx, text(key, locale=locale, memory=html.escape(removed or ""))
+        )
     elif tool.name == "forget_all":
         await memory.forget_all(turn.usso_uid)
         await _say(turn, ctx, text("agent.forgot_all", locale=locale))
