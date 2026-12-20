@@ -66,7 +66,7 @@ async def test_owner_message_has_user_amount_and_items(
     assert chat_id == 777
     assert "۵۰۰٬۰۰۰" in message or "۵۰۰,۰۰۰" in message
     assert "تومان" in message
-    assert "بسته‌ی هزار سکه ×۲" in message
+    assert "بسته‌ی هزار سکه (تعداد: ۲)" in message
     assert "989121234567" in message
     assert "usso-1" in message
 
