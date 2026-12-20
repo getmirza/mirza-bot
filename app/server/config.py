@@ -98,6 +98,10 @@ class Settings(config.Settings):
     purchase_notify_api_key: str | None = os.getenv("PURCHASE_NOTIFY_API_KEY")
     # Key for POST /releases/artifact (CI → admin chat). Unset refuses all.
     release_notify_api_key: str | None = os.getenv("RELEASE_NOTIFY_API_KEY")
+    # Stage only: a non-empty value gives messenger ids a throwaway USSO identity
+    # (new user and zero balance per value), so the stage bot never touches the
+    # real account. Empty in production.
+    stage_identity_salt: str = os.getenv("STAGE_IDENTITY_SALT", "")
     usso_user_cache_ttl_seconds: int = int(
         os.getenv("USSO_USER_CACHE_TTL_SECONDS", "600")
     )

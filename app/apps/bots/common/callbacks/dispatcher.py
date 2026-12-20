@@ -6,12 +6,10 @@ import re
 
 from apps.bots.common import actions, settings
 from apps.bots.common.audio_export import handle_audio_callback
-from apps.bots.common.highlight_clip import handle_clip_callback
-from apps.bots.common.listen import handle_listen_callback
 from apps.bots.common.callbacks.billing import handle_billing_callback
 from apps.bots.common.callbacks.chat import handle_action_callback, handle_chat_callback
-from apps.bots.common.callbacks.free_choice import handle_free_choice_callback
 from apps.bots.common.callbacks.convert import handle_convert_callback
+from apps.bots.common.callbacks.free_choice import handle_free_choice_callback
 from apps.bots.common.callbacks.notes import handle_notes_callback
 from apps.bots.common.callbacks.prefs import handle_settings_callback
 from apps.bots.common.callbacks.team import handle_team_callback
@@ -22,6 +20,8 @@ from apps.bots.common.handler_context import (
     event_user_id,
     require_verified_callback,
 )
+from apps.bots.common.highlight_clip import handle_clip_callback
+from apps.bots.common.listen import handle_listen_callback
 from apps.bots.common.subtitle_export import handle_subtitle_callback
 from apps.bots.common.typing_keepalive import keep_typing
 from utils.i18n import text
@@ -97,10 +97,8 @@ async def _handle_callback_event(
 
             await handle(event, ctx, locale)
             return
-        from apps.bots.common import account_link, support
+        from apps.bots.common import account_link, support, trace_view, trial
         from apps.bots.common.feedback_cases import handle_status_callback
-
-        from apps.bots.common import trace_view, trial
 
         if (
             await trial.handle_callback(event, ctx, locale)
@@ -131,6 +129,11 @@ async def _handle_callback_event(
         if not ok:
             return
 
+        if data.startswith("agt:"):
+            from apps.bots.agent.callbacks import handle_agent_callback
+
+            if await handle_agent_callback(data, event, ctx, locale):
+                return
         if await handle_settings_callback(data, event, ctx, locale, platform_user_id):
             return
         if await handle_team_callback(data, event, ctx, locale):

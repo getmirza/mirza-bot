@@ -260,6 +260,8 @@ class BaleEventRenderer:
         raw_event: object | None = None,
     ) -> None:
         """Answer a callback query."""
+        if not callback_id:
+            return  # a command the agent ran for the user: no button was tapped
         try:
             await self.bot.answer_callback_query(
                 callback_id,
