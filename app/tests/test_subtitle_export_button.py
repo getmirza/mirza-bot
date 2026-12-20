@@ -284,9 +284,12 @@ class TestSubtitleVideo:
 
     @pytest.mark.parametrize(
         ("source_kind", "offered"),
-        [("mp4", True), ("mov", True), ("youtube", False), ("x_video", False), (None, False)],
+        [
+            ("mp4", True), ("mov", True), ("x_video", True), ("instagram_video", True),
+            ("youtube", False), ("voice", False), (None, False),
+        ],
     )
-    def test_only_a_video_file_can_be_burned(
+    def test_a_video_file_or_an_x_or_instagram_post_can_be_burned(
         self, source_kind: str | None, offered: bool
     ) -> None:
         assert subtitle_export.wants_video_option(source_kind) is offered

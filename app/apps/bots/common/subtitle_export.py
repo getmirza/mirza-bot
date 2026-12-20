@@ -57,8 +57,18 @@ VIDEO_SOURCE_KINDS = frozenset({
     "avi",
     "m4v",
 })
-# A video the user sent as a file is kept in Media, so only it can be burned.
-BURNABLE_SOURCE_KINDS = frozenset({"mp4", "mov", "mkv", "webm", "avi", "m4v"})
+# Burnable: a video the user sent as a file (kept in Media) and an X or
+# Instagram post (the toolkit fetches the post again). YouTube is not offered.
+BURNABLE_SOURCE_KINDS = frozenset({
+    "mp4",
+    "mov",
+    "mkv",
+    "webm",
+    "avi",
+    "m4v",
+    "x_video",
+    "instagram_video",
+})
 EXPORT_TIMEOUT_SECONDS = 600.0
 # One local re-encode of up to one hour, queued behind others.
 VIDEO_TIMEOUT_SECONDS = 2700.0
