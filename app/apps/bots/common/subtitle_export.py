@@ -350,7 +350,7 @@ async def _send_subtitle_video(
     language: str,
     result_id: str,
 ) -> bool:
-    """Make the subtitled video, send it as a reply to the result; every failure gets a reply."""
+    """Make the subtitled video and send it to the result; a failure gets a reply."""
     from apps.bots.common import action_requests
     from apps.bots.common.highlight_clip import download_to_file
 
