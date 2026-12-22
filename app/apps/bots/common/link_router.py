@@ -53,6 +53,21 @@ class LinkKind(StrEnum):
     unsupported = "unsupported"
 
 
+def is_castbox_url(url: str) -> bool:
+    """Whether the link points to Castbox, whose pages hold only show notes."""
+    host = urlparse(url.strip()).netloc.lower().removeprefix("www.")
+    return host == "castbox.fm"
+
+
+def castbox_episode_id(url: str) -> str | None:
+    """Episode id of a public Castbox episode link, or None."""
+    if not is_castbox_url(url):
+        return None
+    parsed = urlparse(url.strip())
+    match = re.match(r"^/(?:vb/|episode/[^/]*-id)(\d+)/?$", parsed.path)
+    return match.group(1) if match else None
+
+
 def unwrap_redirect_url(url: str) -> str:
     """Extract target URL from wrapper/redirect links (e.g. linkedin safety/go, google url)."""
     cleaned = url.strip()

@@ -53,6 +53,7 @@ _PUBLIC_HOSTS = {
     "twitter.com",
     "mobile.twitter.com",
     "instagram.com",
+    "castbox.fm",
 }
 
 

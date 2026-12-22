@@ -13,7 +13,13 @@ from apps.bots.common.caption_classify import classify_attachment_caption
 from apps.bots.common.delivery import deliver_md_result
 from apps.bots.common.events import MessageEvent
 from apps.bots.common.handler_context import BotRuntimeContext, sent_message_id
-from apps.bots.common.link_router import LinkKind, classify_url, classify_urls_in_text, social_platform_for_url
+from apps.bots.common.link_router import (
+    LinkKind,
+    castbox_episode_id,
+    classify_url,
+    classify_urls_in_text,
+    social_platform_for_url,
+)
 from utils.i18n import text
 
 logger = logging.getLogger(__name__)
@@ -247,6 +253,10 @@ async def handle_urls_message(
 
     remaining_urls = []
     for url in async_urls:
+        if castbox_episode_id(url):
+            # Earlier replies for these links were summaries of the page text.
+            remaining_urls.append(url)
+            continue
         try:
             cached = await context.get_cached_link_content(
                 event.platform,
