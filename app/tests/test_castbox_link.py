@@ -35,7 +35,7 @@ def test_the_episode_page_stays_the_shown_source():
     assert origin_url_for(url) == url
 
 
-async def _submit(monkeypatch, response):
+async def _submit(monkeypatch, response, link="https://castbox.fm/vb/1025644030"):
     calls = []
 
     async def fake_get(self, url, **kwargs):
@@ -57,7 +57,7 @@ async def _submit(monkeypatch, response):
     await media_flow.submit_url(
         event=event,
         bot_name="bot",
-        url="https://castbox.fm/vb/1025644030",
+        url=link,
         response_message_id=3,
         user_id="u",
     )
@@ -78,3 +78,14 @@ async def test_the_audio_of_the_episode_is_transcribed(monkeypatch):
 
 async def test_unresolved_episode_fails_loudly(monkeypatch):
     assert await _submit(monkeypatch, _response(403)) == []
+
+
+async def test_audio_without_extension_is_still_transcribed(monkeypatch):
+    url = "http://cdn.example.com/enclosure/123"
+    calls = await _submit(monkeypatch, _response(200, json={"data": {"url": url}}))
+    assert [called for called, _ in calls] == [url]
+
+
+async def test_unknown_castbox_link_is_not_read_as_a_page(monkeypatch):
+    link = "https://castbox.fm/x/abc"
+    assert await _submit(monkeypatch, _response(200, json={}), link) == []

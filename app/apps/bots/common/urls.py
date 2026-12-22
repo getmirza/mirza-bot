@@ -15,9 +15,9 @@ from apps.bots.common.events import MessageEvent
 from apps.bots.common.handler_context import BotRuntimeContext, sent_message_id
 from apps.bots.common.link_router import (
     LinkKind,
-    castbox_episode_id,
     classify_url,
     classify_urls_in_text,
+    is_castbox_url,
     social_platform_for_url,
 )
 from utils.i18n import text
@@ -253,7 +253,7 @@ async def handle_urls_message(
 
     remaining_urls = []
     for url in async_urls:
-        if castbox_episode_id(url):
+        if is_castbox_url(url):
             # Earlier replies for these links were summaries of the page text.
             remaining_urls.append(url)
             continue
