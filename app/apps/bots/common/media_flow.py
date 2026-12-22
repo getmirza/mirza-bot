@@ -21,9 +21,11 @@ from apps.bots.common.library_ref import (
 )
 from apps.bots.common.link_router import (
     LinkKind,
+    castbox_episode_id,
     classify_url,
     gdrive_direct_download_url,
     is_audio_video_url,
+    is_castbox_url,
     social_platform_for_url,
 )
 from apps.bots.common.source_line import origin_url_for
@@ -595,6 +597,27 @@ async def submit_file_bytes(
     return task_uid
 
 
+async def castbox_audio_url(episode_id: str) -> str | None:
+    """Audio file of a Castbox episode. The page itself refuses non-browsers."""
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            response = await client.get(
+                "https://everest.castbox.fm/data/episode/v4",
+                params={"eid": episode_id},
+                headers={"User-Agent": "Mozilla/5.0"},
+            )
+            response.raise_for_status()
+            audio_url = response.json()["data"]["url"]
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        logger.warning("castbox.resolve failed episode=%s: %r", episode_id, exc)
+        return None
+    if not str(audio_url).startswith(("https://", "http://")):
+        logger.warning("castbox.resolve failed episode=%s: no audio url", episode_id)
+        return None
+    logger.info("castbox.resolve ok episode=%s", episode_id)
+    return str(audio_url)
+
+
 async def submit_url(
     *,
     event: MessageEvent,
@@ -628,6 +651,15 @@ async def submit_url(
         meta["source_url"] = source_url
         if ref := library_client_ref(event, bot_name, url=source_url):
             meta["client_ref"] = ref
+
+    castbox = is_castbox_url(url)
+    if castbox:
+        # The words are in the audio; never fall back to reading the page.
+        episode_id = castbox_episode_id(url)
+        audio_url = await castbox_audio_url(episode_id) if episode_id else None
+        if not audio_url:
+            return None
+        url, kind = audio_url, LinkKind.file
 
     if kind == LinkKind.youtube:
         meta["source_type"] = "youtube"
@@ -666,7 +698,7 @@ async def submit_url(
             # re-resolves) the share URL itself, same as any other file URL.
             wants_transcribe = await probe_gdrive_content_kind(url) == "transcribe"
         else:
-            wants_transcribe = is_audio_video_url(url)
+            wants_transcribe = castbox or is_audio_video_url(url)
 
         if wants_transcribe:
             task_uid = await submit_transcribe_url(url, user_id, meta, workspace_id)
