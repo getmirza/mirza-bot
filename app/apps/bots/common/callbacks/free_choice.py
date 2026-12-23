@@ -2,8 +2,8 @@
 Handle taps on "run this on the free tier?" for a transcription waiting for credit.
 
 ``ffc:free:<task>`` runs the task on the free tier (exactly as automatic
-routing did before). ``ffc:decline:<task>`` ends it without processing and
-offers the top-up button. The toolkit decides the single winner: a repeated
+routing did before). ``ffc:charge:<task>`` ends it, offers the top-up button
+and runs the file again by itself after the purchase. The toolkit decides the single winner: a repeated
 or losing tap gets 409, and the message is then shown as settled without
 buttons.
 """
@@ -27,7 +27,8 @@ from utils.i18n import text
 logger = logging.getLogger(__name__)
 
 _PREFIX = "ffc:"
-_CHOICES = frozenset({"free", "decline"})
+# "decline" stays for buttons sent before "charge" replaced it.
+_CHOICES = frozenset({"free", "charge", "decline"})
 
 
 async def handle_free_choice_callback(
@@ -59,7 +60,10 @@ async def handle_free_choice_callback(
     meta = row.get("meta_data") or {}
     ui_locale = meta.get("locale", locale)
     try:
-        status = await TranscribeClient.choose_free_fallback(task_uid, choice)
+        # For the toolkit, choosing a top-up closes the free question.
+        status = await TranscribeClient.choose_free_fallback(
+            task_uid, "free" if choice == "free" else "decline"
+        )
     except httpx.HTTPError:
         logger.exception(
             "free_choice.answer_failed task=%s choice=%s", task_uid, choice
@@ -95,10 +99,20 @@ async def handle_free_choice_callback(
         return True
 
     await free_choice_state.close_declined(task_uid, "free_choice_declined")
+    if choice == "charge":
+        from apps.ai.replay import record_user_failed_task
+
+        # The purchase notice replays it, so the user sends nothing again.
+        await record_user_failed_task(str(usso_uid), task_uid, "transcribe")
     await ctx.renderer.edit_message(
         event.chat_id,
         event.message_id,
-        text("messages.free_choice_declined", locale=ui_locale),
+        text(
+            "messages.free_offer_waiting"
+            if choice == "charge"
+            else "messages.free_choice_declined",
+            locale=ui_locale,
+        ),
         inline_keyboard=keyboards.buy_credits_keyboard(),
     )
     return True

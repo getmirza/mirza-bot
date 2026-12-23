@@ -98,7 +98,9 @@ async def purchase_charged(payload: PurchaseChargedPayload) -> dict[str, str]:
     )
     await renderer.send_text(chat_id, f"{message}\n\n{balance}")
 
+    from apps.ai.free_offer import run_after_purchase
     from apps.ai.replay import replay_recent_failed_tasks_for_user
 
     asyncio.create_task(replay_recent_failed_tasks_for_user(payload.user_id))
+    asyncio.create_task(run_after_purchase(payload.user_id))
     return {"status": "sent"}

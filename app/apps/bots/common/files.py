@@ -147,15 +147,27 @@ async def handle_file_event(  # ruff: ignore[complex-structure]
                 workspace_id=workspace_id,
             )
             if user_prompt:
-                response = await context.extracted_content_completion(
-                    content,
-                    user_prompt,
-                    sender_id=event.sender.id if event.sender else None,
-                    user_id=user_id,
-                    workspace_id=workspace_id or user_id,
-                    audit_source="file_caption",
-                    locale=locale,
-                )
+                try:
+                    response = await context.extracted_content_completion(
+                        content,
+                        user_prompt,
+                        sender_id=event.sender.id if event.sender else None,
+                        user_id=user_id,
+                        workspace_id=workspace_id or user_id,
+                        audit_source="file_caption",
+                        ask_free=True,
+                        locale=locale,
+                    )
+                except (
+                    context.InsufficientCreditsError,
+                    context.OpenRouterCreditsExhaustedError,
+                ) as exc:
+                    response = await context.message_for_credit_failure(
+                        exc,
+                        renderer=ctx.renderer,
+                        chat_id=event.chat_id,
+                        locale=locale,
+                    )
                 delivered = await deliver_md_result(
                     ctx.renderer,
                     chat_id=event.chat_id,

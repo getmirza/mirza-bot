@@ -132,7 +132,7 @@ class TestPollerAsksOnce:
         buttons = [
             b.callback_data for row in args.kwargs["inline_keyboard"].rows for b in row
         ]
-        assert buttons == [f"ffc:free:{TASK_UID}", f"ffc:decline:{TASK_UID}"]
+        assert buttons == [f"ffc:free:{TASK_UID}", f"ffc:charge:{TASK_UID}"]
         env.ledger.update_one.assert_awaited_once()
         env.remove.assert_not_awaited()  # the task keeps waiting for the answer
 
@@ -251,6 +251,32 @@ class TestFreeChoiceTap:
         )
         labels = [b.label for row in kwargs["inline_keyboard"].rows for b in row]
         assert labels == [button("buy_credits", "fa")]
+
+    async def test_charge_tap_remembers_the_file_for_after_the_purchase(self) -> None:
+        ctx, renderer = _ctx_with_renderer()
+        ctx_toolkit, calls = _toolkit(status=200)
+        with (
+            patch.object(
+                free_choice,
+                "require_verified_callback",
+                AsyncMock(return_value=(OWNER, None)),
+            ),
+            patch("apps.ai.delivery_ledger.get", AsyncMock(return_value=_owned_row())),
+            patch.object(free_choice.free_choice_state, "close_declined", AsyncMock()),
+            patch("apps.ai.clients.toolkit_client", ctx_toolkit),
+            patch("apps.ai.replay.record_user_failed_task", AsyncMock()) as record,
+        ):
+            await free_choice.handle_free_choice_callback(
+                f"ffc:charge:{TASK_UID}",
+                _callback(f"ffc:charge:{TASK_UID}"),
+                ctx,
+                "fa",
+            )
+        assert calls[0][2] == {"choice": "decline"}
+        record.assert_awaited_once_with(OWNER, TASK_UID, "transcribe")
+        assert renderer.edit_message.await_args.args[2] == text(
+            "messages.free_offer_waiting", locale="fa"
+        )
 
     async def test_tap_by_someone_else_changes_nothing(self) -> None:
         ctx, renderer = _ctx_with_renderer()

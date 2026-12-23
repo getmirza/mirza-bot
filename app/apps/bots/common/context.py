@@ -872,6 +872,7 @@ async def chat_completion(
             user_id=usso_uid,
             workspace_id=workspace_id,
             audit_source="reply_chat",
+            ask_free=True,
         )
     except InsufficientCreditsError:
         raise
@@ -901,6 +902,7 @@ async def extracted_content_completion(
     workspace_id: str | None = None,
     audit_source: str = "extracted_content",
     locale: str = "fa",
+    ask_free: bool = False,
 ) -> str:
     """Answer a prompt after the referenced attachment has been extracted."""
     from apps.bots.common.settings import DEFAULT_MODEL
@@ -913,6 +915,7 @@ async def extracted_content_completion(
             user_id=user_id,
             workspace_id=workspace_id,
             audit_source=audit_source,
+            ask_free=ask_free,
         )
     except InsufficientCreditsError:
         raise
@@ -984,9 +987,11 @@ async def message_for_credit_failure(
             t("messages.openrouter_unavailable", locale=locale),
             "openrouter_unavailable",
         )
-    return failure_reply(
+    reply = failure_reply(
         t("messages.insufficient_credits", locale=locale), "insufficient_credits"
     )
+    reply.free_request = getattr(exc, "free_request", None)
+    return reply
 
 
 async def recent_summary(

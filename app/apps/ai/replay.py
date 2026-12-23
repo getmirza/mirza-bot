@@ -194,6 +194,7 @@ async def replay_task(
     *,
     force: bool = False,
     fresh: bool = False,
+    free_approved: bool = False,
 ) -> ReplayOutcome:
     """
     Resubmit a failed task with its original delivery routing.
@@ -218,6 +219,8 @@ async def replay_task(
     if meta.get("blog_publish"):
         raise ReplayError("blog publish tasks have their own retry controls")
     meta.pop("task_uid", None)
+    if free_approved:
+        meta["free_approved"] = True
     meta["retry_of"] = task_uid
     task_lifecycle.stamp_submission(meta, replay=True)
 

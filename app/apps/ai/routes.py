@@ -8,7 +8,7 @@ import time
 
 from fastapi import APIRouter, BackgroundTasks, Depends
 
-from apps.ai import task_lifecycle
+from apps.ai import free_offer, task_lifecycle
 from apps.ai.clients import failure_kind
 from apps.ai.schemas import TaskWebhookPayload
 from apps.bots.common import keyboards as kb
@@ -1715,6 +1715,24 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
         await pending_tasks.remove(payload.uid)
         return
 
+    # Without credit but with a free model at hand: ask. The top-up path is
+    # the replay recorded above; the free path is the offer's button.
+    if insufficient and free_offer.TASK_MARKER in raw_error:
+        locale = str(meta.get("locale") or "fa")
+        await _show_task_error(
+            renderer,
+            payload=payload,
+            meta=meta,
+            error_text=text("messages.free_offer_question", locale=locale),
+            raw_error=raw_error,
+            upstream_credit=False,
+            insufficient=True,
+            notify_admin=False,
+            keyboard=kb.free_offer_keyboard(f"t:{payload.uid}", locale),
+        )
+        await pending_tasks.remove(payload.uid)
+        return
+
     # Quota is an account action, not a transient processing failure. Show the
     # actual billing scope and payment controls without submitting another task.
     if insufficient:
@@ -1908,6 +1926,7 @@ async def _show_task_error(
     upstream_credit: bool,
     insufficient: bool,
     notify_admin: bool,
+    keyboard: object | None = None,
 ) -> None:
     """Replace the user's processing message with the error and alert admin."""
     chat_id = _as_chat_id(meta.get("chat_id"))
@@ -1928,7 +1947,8 @@ async def _show_task_error(
         show_purchase = insufficient and error_text != text(
             "messages.credit_overdue", locale=str(meta.get("locale") or "fa")
         )
-        keyboard = kb.buy_credits_keyboard() if show_purchase else None
+        if keyboard is None and show_purchase:
+            keyboard = kb.buy_credits_keyboard()
         await renderer.edit_message(
             chat_id,
             message_id,

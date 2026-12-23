@@ -633,6 +633,7 @@ async def _answer_from_cached_transcript(
                 user_id=usso_uid,
                 workspace_id=workspace_id or usso_uid,
                 audit_source="cached_transcript_prompt",
+                ask_free=True,
                 locale=locale,
             )
         except (InsufficientCreditsError, OpenRouterCreditsExhaustedError) as exc:
