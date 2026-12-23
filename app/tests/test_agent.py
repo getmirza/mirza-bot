@@ -116,6 +116,24 @@ class TestPlannerParse:
             )
         assert chosen.tool is None
 
+    @pytest.mark.parametrize(
+        ("sentence", "tool"),
+        [
+            ("ترجمه ترکی", None),
+            ("به انگلیسی ترجمه کن", None),
+            ("متن عربی رو به فارسی ترجمه کن", "translate"),
+        ],
+    )
+    async def test_translating_into_a_named_language_is_chat(
+        self, sentence: str, tool: str | None
+    ) -> None:
+        reply = '{"action":"tool","tool":"translate"}'
+        with patch(COMPLETE, AsyncMock(return_value=reply)):
+            chosen = await planner.plan(
+                sentence, [], True, user_id="u", workspace_id=None
+            )
+        assert chosen.tool == tool
+
     async def test_planning_asks_the_model_to_think_little(self) -> None:
         with patch(COMPLETE, AsyncMock(return_value='{"action":"chat"}')) as call:
             await planner.plan("سلام", [], False, user_id="u", workspace_id=None)

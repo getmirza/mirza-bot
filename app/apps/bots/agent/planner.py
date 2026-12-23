@@ -83,6 +83,20 @@ def may_apply_without_target(sentence: str) -> bool:
     return _NO_TARGET_CUES.search(folded) is not None
 
 
+# translate picks its language from the text, so a named one would be ignored.
+_OTHER_LANGUAGE = re.compile(
+    r"ترکی|انگلیسی|عربی|آلمانی|فرانسوی|فرانسه|روسی|چینی|اسپانیایی|ایتالیایی|"
+    r"ژاپنی|کره ?ای|کردی|آذری|english|turkish|arabic|german|french"
+    r"|russian|chinese|spanish",
+    re.IGNORECASE,
+)
+
+
+def _names_another_language(sentence: str) -> bool:
+    folded = sentence.replace("ي", "ی").replace("ك", "ک")
+    return "فارسی" not in folded and _OTHER_LANGUAGE.search(folded) is not None
+
+
 _JSON_OBJECT = re.compile(r"\{.*\}", re.DOTALL)
 
 
@@ -142,5 +156,7 @@ async def plan(
         and tools.CATALOG[chosen.tool].needs_target
         and "\n" in sentence.strip()
     ):
+        return Plan()
+    if chosen.tool == "translate" and _names_another_language(sentence):
         return Plan()
     return chosen
