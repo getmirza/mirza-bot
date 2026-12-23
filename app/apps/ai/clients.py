@@ -836,6 +836,7 @@ class CompletionClient:
         workspace_id: str | None = None,
         audit_source: str = "unspecified",
         ask_free: bool = False,
+        reasoning_effort: str | None = None,
     ) -> str:
         """
         Send messages to /chat/completions and return assistant content.
@@ -853,6 +854,8 @@ class CompletionClient:
             body["workspace_id"] = workspace_id
         if ask_free and user_id:
             body["ask_before_free_fallback"] = True
+        if reasoning_effort:
+            body["reasoning_effort"] = reasoning_effort
 
         # One trace ID for these log lines, the toolkit request header and the
         # user's reference code, even outside a request or bot event scope.

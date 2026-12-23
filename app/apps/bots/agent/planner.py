@@ -125,6 +125,8 @@ async def plan(
                 user_id=user_id,
                 workspace_id=workspace_id,
                 audit_source="agent_plan",
+                # Picking a tool needs no thinking: ~1.4 s instead of ~5 s.
+                reasoning_effort="none",
             ),
             PLAN_TIMEOUT_SECONDS,
         )
