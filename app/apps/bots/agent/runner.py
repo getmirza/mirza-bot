@@ -121,6 +121,9 @@ async def try_handle(
         await session.recent_results(usso_uid, event.platform, event.chat_id),
         replied=event.reply_to is not None,
     )
+    if resolution.rule == "none" and not planner.may_apply_without_target(sentence):
+        await _record(command.uid, status="skipped")
+        return False
     # A user's notes belong to them alone: never read or shown in a group.
     notes = [item.text for item in await memory.items(usso_uid)] if private else []
     plan = await planner.plan(

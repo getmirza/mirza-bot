@@ -27,6 +27,8 @@ Answer with ONE JSON object and nothing else:
 Rules:
 - Pick a tool only when the message clearly asks the bot to do that thing. Questions, discussion, greetings, thanks and anything unclear are "chat".
 - Tools that need a result or file act on the user's own file/result, never on general knowledge or a named book, topic or person: those are "chat".
+- If the message itself also holds the words to work on (a pasted passage, a sentence to translate or explain), answer "chat": the tools cannot see it.
+- translate cannot choose the output language: if the user names a language other than Persian, answer "chat".
 - Use only tools from the list, with the arguments it names. Never invent a tool or a value.
 - For "translate the subtitle to English" use subtitle_file with language en; "subtitle in the original language" uses orig.
 - If the user states a lasting preference about themselves ("always give me bullet points"), use remember with a short note in their words.
@@ -59,6 +61,27 @@ def build_messages(
         {"role": "system", "content": system},
         {"role": "user", "content": sentence},
     ]
+
+
+# With no result to act on, only account, settings, notes and help tools can
+# apply. A short message naming none of them is chat, without a model call.
+_NO_TARGET_CUES = re.compile(
+    r"زبان|موتور|تنظیم|موجودی|حساب|اعتبار|سکه|قیمت|تعرفه|خرید|بخر|شارژ|تیم|دعوت|"
+    r"راهنما|کمک|استفاده|نسخه|ورژن|یادت|یاد ?داشت|فراموش|حافظه|ذخیره|"
+    r"همیشه|از این به بعد|"
+    r"language|balance|help|setting|price|version|team|invite|note|remember|forget",
+    re.IGNORECASE,
+)
+_NO_TARGET_MAX_CHARS = 80
+
+
+def may_apply_without_target(sentence: str) -> bool:
+    """Return whether a message with no result behind it can still be a command."""
+    folded = sentence.replace("ي", "ی").replace("ك", "ک").replace("\u200c", " ")
+    return (
+        len(folded) <= _NO_TARGET_MAX_CHARS
+        and _NO_TARGET_CUES.search(folded) is not None
+    )
 
 
 _JSON_OBJECT = re.compile(r"\{.*\}", re.DOTALL)
@@ -109,4 +132,13 @@ async def plan(
     except Exception:
         logger.warning("agent.plan_failed", exc_info=True)
         return Plan()
-    return parse(str(raw))
+    chosen = parse(str(raw))
+    # A tool on a result works on that result only. A message of several lines
+    # carries its own text, which the tool would silently ignore.
+    if (
+        chosen.tool
+        and tools.CATALOG[chosen.tool].needs_target
+        and "\n" in sentence.strip()
+    ):
+        return Plan()
+    return chosen

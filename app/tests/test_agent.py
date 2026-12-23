@@ -35,6 +35,9 @@ async def clean_agent_data(db: None):
     yield
 
 
+COMPLETE = "apps.ai.clients.CompletionClient.complete"
+
+
 def _cand(message_id: str, minutes_ago: float, title: str = "t") -> session.Candidate:
     return session.Candidate(message_id, title, NOW - timedelta(minutes=minutes_ago))
 
@@ -93,6 +96,33 @@ class TestPlannerParse:
     )
     def test_anything_off_contract_is_chat_never_a_guess(self, raw: str) -> None:
         assert planner.parse(raw) == planner.Plan()
+
+    @pytest.mark.parametrize(
+        "sentence",
+        [
+            "Something smells funny\nاینو معنی کن",
+            "ترجم للغة الفارسية \nهل تقصدون الشاي",
+            "به فارسی ترجمه کن \n\nالسلام عليكم",
+        ],
+    )
+    async def test_a_message_that_carries_its_own_text_is_chat(
+        self, sentence: str
+    ) -> None:
+        # A tool works on an earlier result and cannot see the pasted text.
+        reply = '{"action":"tool","tool":"translate"}'
+        with patch(COMPLETE, AsyncMock(return_value=reply)):
+            chosen = await planner.plan(
+                sentence, [], True, user_id="u", workspace_id=None
+            )
+        assert chosen.tool is None
+
+    async def test_a_one_line_command_is_still_run(self) -> None:
+        reply = '{"action":"tool","tool":"translate"}'
+        with patch(COMPLETE, AsyncMock(return_value=reply)):
+            chosen = await planner.plan(
+                "ترجمه اش کن\n", [], True, user_id="u", workspace_id=None
+            )
+        assert chosen.tool == "translate"
 
     def test_the_prompt_lists_tools_and_marks_memory_as_data(self) -> None:
         system = planner.build_messages("خلاصه کن", ["short answers"], True)[0][
@@ -238,10 +268,22 @@ class TestRunner:
             await _run(_event("ترجمه کن"), _renderer(), _plan("translate"))
         assert sent[0].data == "action:translate" and sent[0].message_id == 31
 
-    async def test_nothing_to_point_at_asks_for_a_file(self) -> None:
-        renderer = _renderer()
-        assert await _run(_event(), renderer, _plan("summarize")) is True
-        assert "فایل" in renderer.send_text.await_args.args[1]
+    @pytest.mark.parametrize("sentence", ["خلاصه کن", "ترجمه ترکی", "سلام"])
+    async def test_nothing_to_point_at_is_chat_without_a_model_call(
+        self, sentence: str
+    ) -> None:
+        # The chat can read a replied message; the tools cannot.
+        plan = _plan("summarize")
+        assert await _run(_event(sentence), _renderer(), plan) is False
+        plan.assert_not_awaited()
+        record = await models.AgentCommand.find_one({"user_id": "u1"})
+        assert record is not None and record.status == "skipped"
+
+    @pytest.mark.parametrize("sentence", ["حساب من", "خرید اعتبار", "زبان را عوض کن"])
+    async def test_an_account_command_needs_no_result(self, sentence: str) -> None:
+        plan = _plan(None)
+        await _run(_event(sentence), _renderer(), plan)
+        plan.assert_awaited_once()
 
     async def test_two_fresh_results_ask_which_one_and_never_guess(self) -> None:
         await _result(31, 1, "الف")
@@ -393,8 +435,9 @@ class TestReviewFixes:
     async def test_a_reply_to_a_non_result_is_not_the_newest_result(self) -> None:
         await _result(31, 1)
         renderer = _renderer()
-        assert await _run(_event(reply=77), renderer, _plan("summarize")) is True
-        assert "فایل" in renderer.send_text.await_args.args[1]
+        # The chat reads the replied message; the newest result is not used.
+        assert await _run(_event(reply=77), renderer, _plan("summarize")) is False
+        renderer.send_text.assert_not_awaited()
 
     async def test_titles_and_notes_cannot_inject_markup(self) -> None:
         await _result(31, 1, "<a href=x>t</a>")
