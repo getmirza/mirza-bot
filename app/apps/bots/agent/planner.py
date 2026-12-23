@@ -66,22 +66,21 @@ def build_messages(
 # With no result to act on, only account, settings, notes and help tools can
 # apply. A short message naming none of them is chat, without a model call.
 _NO_TARGET_CUES = re.compile(
-    r"زبان|موتور|تنظیم|موجودی|حساب|اعتبار|سکه|قیمت|تعرفه|خرید|بخر|شارژ|تیم|دعوت|"
-    r"راهنما|کمک|استفاده|نسخه|ورژن|یادت|یاد ?داشت|فراموش|حافظه|ذخیره|"
-    r"همیشه|از این به بعد|"
-    r"language|balance|help|setting|price|version|team|invite|note|remember|forget",
+    r"زبان|موتور|تنظیم|موجودی|حساب|اعتبار|سکه|قیمت|تعرفه|هزینه|اشتراک|خرید|بخر|"
+    r"شارژ|تیم|دعوت|راهنما|کمک|استفاده|نسخه|ورژن|"
+    r"یادت|یاد ?داشت|فراموش|حافظه|ذخیره|همیشه|از این به بعد|به ?خاطر|پاک کن|از من|"
+    # File requests: with no result, the tool says to send the file first.
+    r"پی ?دی ?اف|pdf|ورد|word|فایل|زیرنویس|"
+    r"language|engine|balance|credit|coin|buy|help|setting|pric|version|team|invite|"
+    r"note|remember|memory|forget",
     re.IGNORECASE,
 )
-_NO_TARGET_MAX_CHARS = 80
 
 
 def may_apply_without_target(sentence: str) -> bool:
     """Return whether a message with no result behind it can still be a command."""
     folded = sentence.replace("ي", "ی").replace("ك", "ک").replace("\u200c", " ")
-    return (
-        len(folded) <= _NO_TARGET_MAX_CHARS
-        and _NO_TARGET_CUES.search(folded) is not None
-    )
+    return _NO_TARGET_CUES.search(folded) is not None
 
 
 _JSON_OBJECT = re.compile(r"\{.*\}", re.DOTALL)

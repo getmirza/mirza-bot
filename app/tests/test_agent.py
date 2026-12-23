@@ -279,7 +279,16 @@ class TestRunner:
         record = await models.AgentCommand.find_one({"user_id": "u1"})
         assert record is not None and record.status == "skipped"
 
-    @pytest.mark.parametrize("sentence", ["حساب من", "خرید اعتبار", "زبان را عوض کن"])
+    @pytest.mark.parametrize(
+        "sentence",
+        [
+            "حساب من",
+            "خرید اعتبار",
+            "زبان را عوض کن",
+            "پی‌دی‌اف بده",
+            "از این به بعد همیشه جواب‌هایت را کوتاه و فهرست‌وار بنویس " * 2,
+        ],
+    )
     async def test_an_account_command_needs_no_result(self, sentence: str) -> None:
         plan = _plan(None)
         await _run(_event(sentence), _renderer(), plan)
