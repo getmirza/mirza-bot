@@ -10,6 +10,7 @@ from fastapi import APIRouter, FastAPI, Response
 from fastapi_mongo_base.core import app_factory
 
 from apps.ai import task_lifecycle  # ruff: ignore[F401]  registers task metrics
+from apps.ai.friction import start_friction_judge
 from apps.ai.routes import router as ai_router
 from apps.ai.task_poller import start_task_poller
 from apps.ai.delivery_ledger import start_delivery_recovery
@@ -40,6 +41,7 @@ _INIT_FUNCTIONS = [
     start_delivery_recovery,
     start_unanswered_watchdog,
     start_needs_assurance,
+    start_friction_judge,
 ]
 
 

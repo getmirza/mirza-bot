@@ -54,6 +54,8 @@ class Facts:
     support_waiting: list[dict[str, Any]] = field(default_factory=list)
     trace_codes: dict[str, str] = field(default_factory=dict)
     total_users: int | None = None
+    outcomes: Counter = field(default_factory=Counter)
+    friction: list[tuple[str, str]] = field(default_factory=list)  # user, reason
     now: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 
@@ -127,7 +129,12 @@ def verdict(facts: Facts) -> str:
     open_needs = sum(1 for sev, _ in problems if sev == 0)
     if open_needs or facts.tasks_undelivered:
         return "🔴 کاربر بی‌جواب داریم"
-    if problems or sum(facts.tasks_failed.values()) or facts.purchase_errors:
+    if (
+        problems
+        or sum(facts.tasks_failed.values())
+        or facts.purchase_errors
+        or facts.outcomes["not_served"]
+    ):
         return "🟡 همه جواب گرفتند، ولی بعضی‌ها اذیت شدند"
     if not facts.requests:
         return "⚪️ درخواستی نبود"
@@ -190,6 +197,26 @@ def _problem_lines(facts: Facts) -> list[str]:
     return lines
 
 
+def _outcome_lines(facts: Facts) -> list[str]:
+    """Did users get what they came for, as judged by apps.ai.friction."""
+    judged = sum(facts.outcomes.values()) - facts.outcomes["unclear"]
+    if not judged:
+        # Said aloud on purpose: with requests but no verdict, the judge is down.
+        return ["", "🧭 هیچ گفت‌وگویی سنجیده نشد"] if facts.requests else []
+    lines = [
+        "",
+        (
+            f"🧭 از {judged} گفت‌وگو: {facts.outcomes['served']} به نتیجه رسید"
+            f" · {facts.outcomes['partly']} با دردسر"
+            f" · {facts.outcomes['not_served']} نرسید"
+        ),
+    ]
+    lines += [f"• {who}: {why}" for who, why in facts.friction[:MAX_PROBLEMS]]
+    if len(facts.friction) > MAX_PROBLEMS:
+        lines.append(f"  … و {len(facts.friction) - MAX_PROBLEMS} مورد دیگر")
+    return lines
+
+
 def _task_lines(facts: Facts) -> list[str]:
     failed = sum(facts.tasks_failed.values())
     if not (failed or facts.tasks_undelivered or facts.tasks_resubmitted):
@@ -243,6 +270,7 @@ def compose(facts: Facts) -> str:
         "",
         *_activity_lines(facts),
         *_problem_lines(facts),
+        *_outcome_lines(facts),
         *_task_lines(facts),
         *_money_and_people_lines(facts),
     ]

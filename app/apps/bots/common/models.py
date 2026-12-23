@@ -288,6 +288,39 @@ class FeedbackCase(BaseEntity):
         ]
 
 
+class FrictionFinding(BaseEntity):
+    """
+    The judged outcome of one private conversation (see apps.ai.friction).
+
+    Holds references and fixed labels, never the user's words. 90-day TTL.
+    """
+
+    episode_key: str
+    platform: str
+    bot_name: str | None = None
+    chat_id: str
+    message_id: str | None = None
+    started_at: datetime
+    ended_at: datetime
+    outcome: str
+    confident: bool = False
+    signals: list[str] = Field(default_factory=list)
+    reason: str = ""
+    version: str | None = None
+    alerted_at: datetime | None = None
+
+    class Settings:
+        """Unique identity and retention."""
+
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel([("episode_key", ASCENDING)], unique=True),
+            IndexModel(
+                [("ended_at", ASCENDING)], expireAfterSeconds=90 * 24 * 60 * 60
+            ),
+        ]
+
+
 class SupportPending(BaseEntity):
     """
     A user tapped «پشتیبانی»: their next message is the support message.

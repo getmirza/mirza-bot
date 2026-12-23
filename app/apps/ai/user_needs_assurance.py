@@ -746,6 +746,30 @@ async def _add_waiting_cases(facts: needs_report.Facts) -> None:
         })
 
 
+async def _add_outcomes(facts: needs_report.Facts, since: datetime) -> None:
+    from apps.ai.friction import signal_labels
+    from apps.bots.common.models import FrictionFinding
+
+    rows = await FrictionFinding.find({"ended_at": {"$gte": since}}).to_list()
+    facts.outcomes.update(row.outcome for row in rows)
+    rank = {"not_served": 0, "partly": 1}
+    for row in sorted(
+        (r for r in rows if r.outcome in rank),
+        key=lambda r: rank[r.outcome],
+    ):
+        request = await MessageLog.find_one({
+            "direction": "inbound",
+            "platform": row.platform,
+            "chat_id": row.chat_id,
+            "message_id": row.message_id,
+        })
+        who = request and (
+            f"@{request.username}" if request.username else request.first_name
+        )
+        why = row.reason or signal_labels(row) or "بی‌توضیح"
+        facts.friction.append((who or row.chat_id, why))
+
+
 async def _add_user_counts(facts: needs_report.Facts, since: datetime) -> None:
     from apps.bots.common.models import BotUser
 
@@ -773,11 +797,12 @@ async def _report_facts(
         ("tasks", _add_task_counts(facts, since)),
         ("purchases", _add_purchase_counts(facts, since)),
         ("support", _add_waiting_cases(facts)),
+        ("outcomes", _add_outcomes(facts, since)),
     ):
         try:
             await gather
         except Exception:
-            logger.debug("needs report: %s failed", name, exc_info=True)
+            logger.warning("needs report: %s failed", name, exc_info=True)
     for item in requests:
         if needs_report.problem_of(item) is None:
             continue

@@ -85,6 +85,10 @@ class Settings(config.Settings):
     )
     # Light model that names delivered result files by topic.
     title_model: str = os.getenv("TITLE_MODEL", "openai/gpt-5.6-luna")
+    # Judges finished conversations for the user's outcome (apps/ai/friction.py).
+    friction_judge_model: str = os.getenv(
+        "FRICTION_JUDGE_MODEL", "openai/gpt-5.6-luna"
+    )
     media_api_key: str | None = os.getenv("MEDIA_API_KEY")
     shop_api_key: str | None = os.getenv("SHOP_API_KEY") or os.getenv("AI_API_KEY")
     saas_api_key: str | None = os.getenv("SAAS_API_KEY") or os.getenv("AI_API_KEY")
