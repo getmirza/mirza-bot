@@ -10,7 +10,7 @@ from apps.ai.clients import (
     InsufficientCreditsError,
     OpenRouterCreditsExhaustedError,
 )
-from apps.bots.common import context, referrals, support, team_invites
+from apps.bots.common import context, outreach, referrals, support, team_invites
 from apps.bots.common import keyboards as kb
 from apps.bots.common.auth_gate import VerifiedUserStatus, resolve_verified_user
 from apps.bots.common.caption_classify import (
@@ -166,6 +166,7 @@ async def _handle_start_command(
     locale: str,
 ) -> None:
     """Resolve the user, optionally redeem an invite token, show the menu."""
+    await outreach.note_start(event, ctx.bot_name)
     invite_token = team_invites.parse_start_payload(text_value)
     referral_code = referrals.parse_start_payload(text_value)
     gift_code = referrals.parse_gift_payload(text_value)

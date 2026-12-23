@@ -47,7 +47,7 @@ from pymongo import ReturnDocument
 from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.errors import DuplicateKeyError
 
-from apps.bots.common import feedback_cases
+from apps.bots.common import feedback_cases, outreach
 from apps.bots.common.events import CallbackEvent, MessageEvent
 from apps.bots.common.handler_context import BotRuntimeContext, EventRenderer
 from apps.bots.common.keyboards import InlineButton, InlineKeyboard
@@ -818,7 +818,10 @@ async def _handle_user(
             return False
         await submit(event, ctx, locale, text_value=text_value)
         return True
-    if event.reply_to is not None and await _case_for_user_reply(event, ctx):
+    if event.reply_to is not None and (
+        await _case_for_user_reply(event, ctx)
+        or await outreach.is_reply(event, ctx.bot_name)
+    ):
         await submit(event, ctx, locale, text_value=text_value)
         return True
     return False
@@ -831,6 +834,10 @@ async def handle_callback(
     from apps.bots.common import support_panel
 
     if await support_panel.handle_callback(event, ctx):
+        return True
+    if (event.data or "") == outreach.CALLBACK:
+        outreach.note_button(event)
+        await _guarded(_start(event, ctx, locale), "start")
         return True
     if (event.data or "") != CANCEL_CALLBACK:
         return False

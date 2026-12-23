@@ -321,6 +321,37 @@ class FrictionFinding(BaseEntity):
         ]
 
 
+class BotOutreach(BaseEntity):
+    """One new user the founder says hello to; see outreach.py."""
+
+    platform: str
+    bot_name: str
+    chat_id: str
+    user_id: str
+    username: str = ""
+    locale: str = "fa"
+    started_at: float
+    hello_at: float | None = None
+    checkin_at: float | None = None
+    stopped: str | None = None
+    message_ids: list[str] = Field(default_factory=list)
+
+    class Settings:
+        """One row per chat."""
+
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel(
+                [
+                    ("platform", ASCENDING),
+                    ("bot_name", ASCENDING),
+                    ("chat_id", ASCENDING),
+                ],
+                unique=True,
+            ),
+        ]
+
+
 class SupportPending(BaseEntity):
     """
     A user tapped «پشتیبانی»: their next message is the support message.

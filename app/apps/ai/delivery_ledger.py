@@ -686,12 +686,13 @@ async def recover_once() -> None:
     )
     OVERDUE.set(await collection().count_documents({"processing_state": "timeout"}))
     try:
-        from apps.bots.common import support
+        from apps.bots.common import outreach, support
 
         await support.refresh_metrics()
         await support.remind_waiting()
+        await outreach.run_once()
     except Exception:
-        logger.warning("support metrics or reminder failed", exc_info=True)
+        logger.warning("support metrics, reminder or outreach failed", exc_info=True)
 
 
 async def _run() -> None:
