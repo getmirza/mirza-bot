@@ -333,6 +333,7 @@ class BotOutreach(BaseEntity):
     started_at: float
     hello_at: float | None = None
     checkin_at: float | None = None
+    answered_at: float | None = None
     stopped: str | None = None
     message_ids: list[str] = Field(default_factory=list)
 

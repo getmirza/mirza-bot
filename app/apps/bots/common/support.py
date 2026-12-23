@@ -824,6 +824,13 @@ async def _handle_user(
     ):
         await submit(event, ctx, locale, text_value=text_value)
         return True
+    if (
+        command is None
+        and not _is_menu_text(text_value)
+        and await outreach.is_typed_answer(event, ctx.bot_name, text_value)
+    ):
+        await submit(event, ctx, locale, text_value=text_value)
+        return True
     return False
 
 

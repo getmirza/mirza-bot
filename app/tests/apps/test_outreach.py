@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from apps.bots.common import blocked, outreach, renderer_registry
-from apps.bots.common.models import BotOutreach, BotUser, MessageLog
+from apps.bots.common.models import BotOutreach, BotUser, FeedbackCase, MessageLog
 from server.config import Settings
 
 CHAT = "5551"
@@ -31,7 +31,8 @@ class UserIsBlocked(Exception):  # ruff: ignore[exception-class-without-error-su
 @pytest.fixture(autouse=True)
 async def clean(db, monkeypatch):
     monkeypatch.setattr(Settings, "outreach_enabled", True)
-    for model in (BotOutreach, BotUser, MessageLog):
+    monkeypatch.setattr(outreach, "_paused_until", 0.0)
+    for model in (BotOutreach, BotUser, FeedbackCase, MessageLog):
         await model.get_pymongo_collection().delete_many({})
 
 
@@ -51,6 +52,7 @@ def start(chat_type: str = "private") -> SimpleNamespace:
         chat_type=chat_type,
         sender=SimpleNamespace(id=int(CHAT), username="someone"),
         reply_to=None,
+        file=None,
     )
 
 
@@ -135,3 +137,36 @@ async def test_reply_to_the_hello_is_recognised(renderer):
     assert await outreach.is_reply(event, "mirza")
     event.reply_to = SimpleNamespace(message_id=78)
     assert not await outreach.is_reply(event, "mirza")
+
+
+async def test_known_user_without_a_log_is_not_new(renderer):
+    await BotUser.get_pymongo_collection().insert_one({
+        "platform": "telegram",
+        "platform_user_id": CHAT,
+        "created_at": datetime.fromtimestamp(NOON - 90 * DAY, UTC),
+    })
+    await outreach.note_start(start(), "mirza")
+    assert await row() is None
+
+
+async def test_first_short_typed_answer_is_taken_once(renderer, monkeypatch):
+    await arrive(NOON - 2 * 3600)
+    await outreach.run_once(NOON)
+    monkeypatch.setattr(outreach.time, "time", lambda: NOON + 60)
+    assert not await outreach.is_typed_answer(start(), "mirza", "https://a.ir/x")
+    assert not await outreach.is_typed_answer(start(), "mirza", "x" * 600)
+    assert await outreach.is_typed_answer(start(), "mirza", "for my classes")
+    assert not await outreach.is_typed_answer(start(), "mirza", "and a question")
+
+
+async def test_rate_limit_stops_the_batch_and_retries_later(renderer):
+    class FloodWait(Exception):  # ruff: ignore[error-suffix-on-exception-name]
+        value = 60
+
+    renderer.send_inline_text.side_effect = FloodWait()
+    await arrive(NOON - 2 * 3600)
+    assert await outreach.run_once(NOON) == 0
+    assert (await row())["hello_at"] is None
+    renderer.send_inline_text.side_effect = None
+    assert await outreach.run_once(NOON + 30) == 0
+    assert await outreach.run_once(NOON + 61) == 1
