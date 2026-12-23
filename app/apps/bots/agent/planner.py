@@ -125,8 +125,9 @@ async def plan(
                 user_id=user_id,
                 workspace_id=workspace_id,
                 audit_source="agent_plan",
-                # Picking a tool needs no thinking: ~1.4 s instead of ~5 s.
-                reasoning_effort="none",
+                # Picking a tool needs little thinking: ~1.7 s instead of ~5 s. With
+                # "none" it ignored the language rule of translate.
+                reasoning_effort="low",
             ),
             PLAN_TIMEOUT_SECONDS,
         )

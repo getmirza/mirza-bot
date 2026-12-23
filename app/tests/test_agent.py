@@ -116,10 +116,10 @@ class TestPlannerParse:
             )
         assert chosen.tool is None
 
-    async def test_planning_asks_the_model_not_to_think(self) -> None:
+    async def test_planning_asks_the_model_to_think_little(self) -> None:
         with patch(COMPLETE, AsyncMock(return_value='{"action":"chat"}')) as call:
             await planner.plan("سلام", [], False, user_id="u", workspace_id=None)
-        assert call.await_args.kwargs["reasoning_effort"] == "none"
+        assert call.await_args.kwargs["reasoning_effort"] == "low"
 
     async def test_a_one_line_command_is_still_run(self) -> None:
         reply = '{"action":"tool","tool":"translate"}'
