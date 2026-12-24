@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import gzip
 import io
 import zipfile
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -54,6 +56,12 @@ def _pptx_bytes() -> bytes:
     return output.getvalue()
 
 
+def _ppt_bytes() -> bytes:
+    """Made-up PowerPoint 97 slides, saved by LibreOffice (no library writes them)."""
+    fixture = Path(__file__).parents[1] / "fixtures" / "slides.ppt.gz"
+    return gzip.decompress(fixture.read_bytes())
+
+
 def _xlsx_bytes() -> bytes:
     workbook = Workbook()
     first = workbook.active
@@ -77,6 +85,7 @@ def _xlsx_bytes() -> bytes:
         ("json", '{"name": "علی", "items": [1, 2]}'.encode()),
         ("csv", b"Name,Note\nAli,hello|world\n"),
         ("docx", _docx_bytes()),
+        ("ppt", _ppt_bytes()),
         ("pptx", _pptx_bytes()),
         ("xlsx", _xlsx_bytes()),
     ],
@@ -119,6 +128,29 @@ def test_pptx_keeps_multiple_slides_distinguishable() -> None:
     second_heading = result.index("## Slide 2")
     assert first_heading < result.index("First slide text") < second_heading
     assert second_heading < result.index("متن اسلاید دوم")
+
+
+def test_ppt_keeps_slides_text_boxes_and_groups_in_order() -> None:
+    # MIRZA-BOT-2A: a .ppt went to page reading and came back empty.
+    assert parse_document(_ppt_bytes(), "ppt").split("\n\n") == [
+        "## Slide 1",
+        "Amino acids",
+        "First point",
+        "Second point",
+        "Free text box",
+        "## Slide 2",
+        "متن اسلاید دوم",
+        "Grouped text",
+    ]
+
+
+def test_pptx_named_ppt_is_still_read() -> None:
+    assert "First slide text" in parse_document(_pptx_bytes(), "ppt")
+
+
+def test_truncated_ppt_is_rejected() -> None:
+    with pytest.raises(DocumentParseError, match="PPT"):
+        parse_document(_ppt_bytes()[:4096], "ppt")
 
 
 def test_xlsx_keeps_multiple_sheets_distinguishable() -> None:
@@ -183,7 +215,7 @@ def test_executable_magic_is_rejected_before_text_decode(signature: bytes) -> No
         parse_document(signature + b"not text", "txt")
 
 
-@pytest.mark.parametrize("extension", ["docx", "pptx", "xlsx"])
+@pytest.mark.parametrize("extension", ["docx", "ppt", "pptx", "xlsx"])
 def test_corrupt_office_bytes_are_rejected(extension: str) -> None:
     with pytest.raises(DocumentParseError):
         parse_document(b"not a zip archive", extension)
@@ -276,6 +308,36 @@ async def test_supported_documents_never_enter_media_flow(extension: str) -> Non
             response_message_id=21,
         )
     media_submit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ppt_text_is_delivered_without_page_reading() -> None:
+    renderer = AsyncMock()
+    renderer.download_attached_file.return_value = (_ppt_bytes(), "Proteins.ppt")
+    event = MessageEvent(
+        platform="telegram",
+        chat_id=10,
+        message_id=20,
+        sender=Sender(id="sender"),
+        content_type="document",
+        file=FileRef(file_id="file-1", file_name="Proteins.ppt"),
+    )
+    media_submit = AsyncMock()
+    deliver = AsyncMock(return_value=DeliveryOutcome())
+    with (
+        patch("apps.bots.common.files.context.store_message", AsyncMock()),
+        patch("apps.bots.common.files.deliver_md_result", deliver),
+        patch("apps.bots.common.files.media_flow.submit_file_bytes", media_submit),
+    ):
+        await handle_file_event(
+            event=event,
+            ctx=_ctx(renderer),
+            user_id="user-1",
+            locale="fa",
+            response_message_id=21,
+        )
+    media_submit.assert_not_awaited()
+    assert "متن اسلاید دوم" in deliver.await_args.kwargs["result"]
 
 
 @pytest.mark.asyncio
