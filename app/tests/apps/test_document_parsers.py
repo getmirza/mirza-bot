@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import io
+import struct
 import zipfile
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -19,6 +20,7 @@ from apps.bots.common.document_parsers import (
     SUPPORTED_EXTENSIONS,
     DocumentParseError,
     parse_document,
+    ppt_parser,
 )
 from apps.bots.common.events import FileRef, MessageEvent, Sender
 from apps.bots.common.files import handle_file_event
@@ -44,13 +46,13 @@ def _pptx_bytes() -> bytes:
     presentation = Presentation()
     blank = presentation.slide_layouts[6]
     first = presentation.slides.add_slide(blank)
-    first.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1)).text = (
-        "First slide text"
-    )
+    first.shapes.add_textbox(
+        Inches(1), Inches(1), Inches(4), Inches(1)
+    ).text = "First slide text"
     second = presentation.slides.add_slide(blank)
-    second.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1)).text = (
-        "متن اسلاید دوم"
-    )
+    second.shapes.add_textbox(
+        Inches(1), Inches(1), Inches(4), Inches(1)
+    ).text = "متن اسلاید دوم"
     output = io.BytesIO()
     presentation.save(output)
     return output.getvalue()
@@ -213,6 +215,42 @@ def test_invalid_utf8_text_is_rejected(extension: str) -> None:
 def test_executable_magic_is_rejected_before_text_decode(signature: bytes) -> None:
     with pytest.raises(DocumentParseError, match="executable"):
         parse_document(signature + b"not text", "txt")
+
+
+def _record(kind: int, body: bytes, version: int = 0) -> bytes:
+    return struct.pack("<HHI", version, kind, len(body)) + body
+
+
+def _crafted_ppt(*, references: int, edits: int) -> tuple[bytes, int]:
+    """Build a stream that references one slide or one directory many times."""
+    slide = _record(0x03EE, _record(0x0FA8, b"x" * 1000), 0xF)
+    persist = _record(0x03F3, struct.pack("<I", 2)) * references
+    document = _record(0x03E8, _record(0x0FF0, persist, 0xF), 0xF)
+    directory = _record(0x1772, struct.pack("<I500I", (500 << 20) | 1, len(slide), *([0] * 499)))
+    stream = slide + document + directory
+    where = len(slide) + len(document)
+    previous = 0
+    for _ in range(edits):
+        current = len(stream)
+        atom = struct.pack("<IIIII", 0, 0, previous, where, 1)
+        stream += _record(0x0FF5, atom)
+        previous = current
+    return stream, previous
+
+
+@pytest.mark.parametrize(("references", "edits"), [(500, 1), (1, 5000)])
+def test_ppt_that_repeats_its_own_records_is_refused(
+    references: int, edits: int
+) -> None:
+    # A small file must not make the bot build gigabytes or loop for hours.
+    stream, newest = _crafted_ppt(references=references, edits=edits)
+    with pytest.raises(ValueError, match="more than once"):
+        ppt_parser._slides(stream, newest)
+
+
+def test_ppt_crafted_once_is_read() -> None:
+    stream, newest = _crafted_ppt(references=1, edits=1)
+    assert ppt_parser._slides(stream, newest) == [["x" * 1000]]
 
 
 @pytest.mark.parametrize("extension", ["docx", "ppt", "pptx", "xlsx"])
@@ -384,9 +422,7 @@ async def test_non_document_file_still_uses_media_flow() -> None:
         file=FileRef(file_id="file-1", file_name="photo.jpg"),
     )
     media_submit = AsyncMock(return_value="task-1")
-    with patch(
-        "apps.bots.common.files.media_flow.submit_file_bytes", media_submit
-    ):
+    with patch("apps.bots.common.files.media_flow.submit_file_bytes", media_submit):
         await handle_file_event(
             event=event,
             ctx=_ctx(renderer),

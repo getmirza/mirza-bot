@@ -23,12 +23,32 @@ _CONTAINER_VERSION = 0xF
 _FIELD_PLACEHOLDER = "*"
 
 
-def _records(data: bytes, start: int, end: int) -> Iterator[tuple[int, int, int, int]]:
+class _Budget:
+    """
+    Bytes the parser may still read: the size of the stream.
+
+    A real file has every record read at most once. A crafted one that points at
+    the same records again and again would cost gigabytes or hours.
+    """
+
+    def __init__(self, size: int) -> None:
+        self.left = size
+
+    def spend(self, amount: int) -> None:
+        self.left -= amount
+        if self.left < 0:
+            raise ValueError("records are referenced more than once")
+
+
+def _records(
+    data: bytes, start: int, end: int, budget: _Budget
+) -> Iterator[tuple[int, int, int, int]]:
     """Yield (version and instance, type, body start, body end) of sibling records."""
     while start + _HEADER.size <= end:
         version, kind, length = _HEADER.unpack_from(data, start)
         body = start + _HEADER.size
         start = body + length
+        budget.spend(_HEADER.size)
         yield version, kind, body, min(start, end)
 
 
@@ -39,8 +59,10 @@ def _record_at(data: bytes, offset: int) -> tuple[int, int]:
     return body, body + length
 
 
-def _lines(data: bytes, kind: int, start: int, end: int) -> list[str]:
+def _lines(data: bytes, kind: int, start: int, end: int, budget: _Budget) -> list[str]:
     """Non-empty paragraphs of a text record; none for any other record."""
+    if kind in (_TEXT_CHARS_ATOM, _TEXT_BYTES_ATOM):
+        budget.spend(end - start)
     if kind == _TEXT_CHARS_ATOM:
         value = data[start:end].decode("utf-16-le", errors="replace")
     elif kind == _TEXT_BYTES_ATOM:
@@ -52,18 +74,20 @@ def _lines(data: bytes, kind: int, start: int, end: int) -> list[str]:
     return [line for line in paragraphs if line and line != _FIELD_PLACEHOLDER]
 
 
-def _text_inside(data: bytes, start: int, end: int) -> list[str]:
+def _text_inside(data: bytes, start: int, end: int, budget: _Budget) -> list[str]:
     """Text of every shape in a slide, however deeply it is grouped."""
     lines: list[str] = []
-    for version, kind, body, stop in _records(data, start, end):
+    for version, kind, body, stop in _records(data, start, end, budget):
         if version & 0xF == _CONTAINER_VERSION:
-            lines.extend(_text_inside(data, body, stop))
+            lines.extend(_text_inside(data, body, stop, budget))
         else:
-            lines.extend(_lines(data, kind, body, stop))
+            lines.extend(_lines(data, kind, body, stop, budget))
     return lines
 
 
-def _live_objects(data: bytes, edit: int) -> tuple[int, dict[int, int]]:
+def _live_objects(
+    data: bytes, edit: int, budget: _Budget
+) -> tuple[int, dict[int, int]]:
     """
     Document id and the offset of each object's newest version.
 
@@ -83,6 +107,7 @@ def _live_objects(data: bytes, edit: int) -> tuple[int, dict[int, int]]:
         while position < end:
             (entry,) = struct.unpack_from("<I", data, position)
             first, count = entry & 0xFFFFF, entry >> 20
+            budget.spend(4 + 4 * count)
             values = struct.unpack_from(f"<{count}I", data, position + 4)
             for index, offset in enumerate(values, start=first):
                 offsets.setdefault(index, offset)
@@ -93,26 +118,28 @@ def _live_objects(data: bytes, edit: int) -> tuple[int, dict[int, int]]:
 
 def _slides(data: bytes, edit: int) -> list[list[str]]:
     """Lines of each slide, in presentation order."""
-    document_id, offsets = _live_objects(data, edit)
+    budget = _Budget(len(data))
+    document_id, offsets = _live_objects(data, edit, budget)
     slides: list[list[str]] = []
     for version, kind, body, stop in _records(
-        data, *_record_at(data, offsets[document_id])
+        data, *_record_at(data, offsets[document_id]), budget
     ):
         # Instance 0 lists the slides; 1 and 2 are masters and notes.
         if kind != _SLIDE_LIST or version >> 4 != 0:
             continue
         shapes: list[str] = []
-        for _, item, start, end in _records(data, body, stop):
+        for _, item, start, end in _records(data, body, stop, budget):
             if item == _SLIDE_PERSIST_ATOM:
                 if slides:
                     slides[-1].extend(shapes)
                 # Titles and body text follow in this list; text boxes are
                 # stored with the slide itself and go after them.
                 (slide_id,) = struct.unpack_from("<I", data, start)
-                shapes = _text_inside(data, *_record_at(data, offsets[slide_id]))
+                slide = _record_at(data, offsets[slide_id])
+                shapes = _text_inside(data, *slide, budget)
                 slides.append([])
             elif slides:
-                slides[-1].extend(_lines(data, item, start, end))
+                slides[-1].extend(_lines(data, item, start, end, budget))
         if slides:
             slides[-1].extend(shapes)
     return slides
