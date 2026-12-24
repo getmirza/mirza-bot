@@ -8,6 +8,7 @@ from apps.bots.common.document_parsers import (
     csv_parser,
     docx_parser,
     json_parser,
+    ppt_parser,
     pptx_parser,
     text,
     xlsx_parser,
@@ -23,6 +24,7 @@ SUPPORTED_EXTENSIONS: frozenset[str] = TEXT_EXTENSIONS | {
     "json",
     "csv",
     "docx",
+    "ppt",
     "pptx",
     "xlsx",
 }
@@ -32,6 +34,7 @@ _PARSERS: dict[str, Callable[[bytes], str]] = {
     "json": json_parser.parse,
     "csv": csv_parser.parse,
     "docx": docx_parser.parse,
+    "ppt": ppt_parser.parse,
     "pptx": pptx_parser.parse,
     "xlsx": xlsx_parser.parse,
 }
