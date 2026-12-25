@@ -10,7 +10,13 @@ from apps.ai.clients import (
     InsufficientCreditsError,
     OpenRouterCreditsExhaustedError,
 )
-from apps.bots.common import context, referrals, support, team_invites
+from apps.bots.common import (
+    context,
+    referrals,
+    support,
+    team_invites,
+    translate_followup,
+)
 from apps.bots.common import keyboards as kb
 from apps.bots.common.auth_gate import VerifiedUserStatus, resolve_verified_user
 from apps.bots.common.caption_classify import (
@@ -858,6 +864,12 @@ async def _handle_chat_text(
             {"role": "assistant", "content": summary},
             {"role": "user", "content": cleaned},
         ]
+
+    # «ترجمه …» sent right after a text: translate that text and drop the
+    # bot's off-topic chat answer to it (Trello card 54).
+    prebuilt.update(
+        await translate_followup.prebuilt_messages(event, ctx.renderer, cleaned)
+    )
 
     try:
         response = await context.chat_completion(
