@@ -46,6 +46,7 @@ async def _reply_webpage_completion(
                 user_id=user_id,
                 workspace_id=workspace_id or user_id,
                 audit_source="webpage_prompt",
+                ask_free=True,
                 locale=locale,
             )
         except (InsufficientCreditsError, OpenRouterCreditsExhaustedError) as exc:

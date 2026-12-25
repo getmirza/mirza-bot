@@ -51,6 +51,7 @@ REASON_LABELS: dict[str, str] = {
     "upstream_credit": "اعتبار سرویس هوش مصنوعی میرزا تمام شده بود",
     "insufficient_quota": "اعتبار کاربر برای این کار کافی نبود",
     "link_access_denied": "سایت اجازهٔ خواندن لینک را نداد",
+    "link_login_required": "لینک صفحه‌ی ورود می‌خواست",
     "empty_result": "پردازش تمام شد ولی نتیجه‌ای نداشت",
     "processing_error": "پردازش در سرویس هوش مصنوعی خطا داد",
 }

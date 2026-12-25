@@ -54,6 +54,8 @@ class Settings(config.Settings):
     support_admin_platform: str = (
         os.getenv("SUPPORT_ADMIN_PLATFORM") or "telegram"
     ).strip().lower()
+    # Founder's hello to new users (bots/common/outreach.py).
+    outreach_enabled: bool = (os.getenv("OUTREACH_ENABLED") or "").lower() == "true"
     blog_automation_url: str = os.getenv(
         "BLOG_AUTOMATION_URL", "http://mirza-blog:4321/blog/api/automation/publish"
     )

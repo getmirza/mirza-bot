@@ -179,6 +179,14 @@ CATALOG: dict[str, Tool] = {
             True,
             button=_fixed("listen:get"),
         ),
+        Tool(
+            "convert_all_pdf",
+            "Give SEVERAL or ALL of the results already delivered in this chat "
+            "as PDF files («همه‌ی جزوه‌ها را پی‌دی‌اف کن»). kind: notes = جزوه, "
+            "summaries = خلاصه, all = everything.",
+            "output",
+            args={"kind": Arg("Which results", ("notes", "summaries", "all"))},
+        ),
         # --- notes
         Tool(
             "save_note",

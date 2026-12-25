@@ -239,6 +239,8 @@ class TaskDelivery(BaseEntity):
             IndexModel([("task_uid", ASCENDING)], unique=True),
             IndexModel([("meta_data.trace_id", ASCENDING)]),
             IndexModel([("delivery_state", ASCENDING), ("retry_at", ASCENDING)]),
+            IndexModel([("meta_data.chat_id", ASCENDING), ("submitted_at", ASCENDING)]),
+            IndexModel([("meta_data.retry_of", ASCENDING)], sparse=True),
         ]
 
 
@@ -317,6 +319,38 @@ class FrictionFinding(BaseEntity):
             IndexModel([("episode_key", ASCENDING)], unique=True),
             IndexModel(
                 [("ended_at", ASCENDING)], expireAfterSeconds=90 * 24 * 60 * 60
+            ),
+        ]
+
+
+class BotOutreach(BaseEntity):
+    """One new user the founder says hello to; see outreach.py."""
+
+    platform: str
+    bot_name: str
+    chat_id: str
+    user_id: str
+    username: str = ""
+    locale: str = "fa"
+    started_at: float
+    hello_at: float | None = None
+    checkin_at: float | None = None
+    answered_at: float | None = None
+    stopped: str | None = None
+    message_ids: list[str] = Field(default_factory=list)
+
+    class Settings:
+        """One row per chat."""
+
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel(
+                [
+                    ("platform", ASCENDING),
+                    ("bot_name", ASCENDING),
+                    ("chat_id", ASCENDING),
+                ],
+                unique=True,
             ),
         ]
 

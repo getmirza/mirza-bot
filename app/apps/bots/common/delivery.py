@@ -784,6 +784,25 @@ async def deliver_result(
     - If docx_url is provided, send DOCX file along with the result
     - processing_message_id is deleted after successful delivery.
     """
+    if free_request := getattr(result, "free_request", None):
+        from apps.ai.free_offer import offer_chat
+
+        sent = await offer_chat(
+            renderer,
+            free_request,
+            chat={
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "locale": locale,
+                "platform": getattr(renderer, "_platform", None)
+                or getattr(renderer, "platform", None)
+                or "telegram",
+                "bot_name": getattr(renderer, "_bot_name", None)
+                or getattr(renderer, "bot_name", None),
+            },
+        )
+        await _try_delete(renderer, chat_id, processing_message_id)
+        return DeliveryOutcome(message_id=getattr(sent, "message_id", sent))
     result = strip_wrapping_separators(result)
     _set_button_facts(
         result=result,

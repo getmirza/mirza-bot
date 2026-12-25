@@ -47,7 +47,7 @@ from pymongo import ReturnDocument
 from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.errors import DuplicateKeyError
 
-from apps.bots.common import feedback_cases
+from apps.bots.common import feedback_cases, outreach
 from apps.bots.common.events import CallbackEvent, MessageEvent
 from apps.bots.common.handler_context import BotRuntimeContext, EventRenderer
 from apps.bots.common.keyboards import InlineButton, InlineKeyboard
@@ -396,6 +396,13 @@ async def _recent_activity(event: MessageEvent, limit: int = 4) -> list[str]:
     return list(reversed(lines))
 
 
+async def _recent_failures(event: MessageEvent) -> list[str]:
+    """Why this chat's latest requests stopped, so the alert names the cause."""
+    from apps.ai import delivery_ledger
+
+    return await delivery_ledger.recent_failures(event.platform, event.chat_id)
+
+
 def _header(
     event: MessageEvent,
     case: dict,
@@ -405,6 +412,7 @@ def _header(
     include_text: bool,
     note: str | None,
     recent: list[str],
+    failures: list[str],
 ) -> str:
     esc = html.escape
     state = "پرونده‌ی جدید" if created else "پیام تازه"
@@ -427,6 +435,11 @@ def _header(
     # A forwarded failure notice carries the request's code.
     if code := handle_from_text(text_value or ""):
         lines.append(f"🧾 پرونده‌ی درخواست: /trace_{esc(code)}")
+    if failures:
+        lines.append(
+            "❗ علت توقف درخواست‌های ۲۴ ساعت اخیر:\n"
+            + "\n".join(esc(f"• {f}") for f in failures)
+        )
     if recent:
         lines.append("سابقه‌ی اخیر:\n" + "\n".join(esc(r) for r in recent))
     lines.append("👇 با دکمه‌های زیر جواب بده یا پرونده را ببند.")
@@ -505,6 +518,7 @@ async def _forward_to_admin(
         include_text=not (content_id and target.platform == event.platform),
         note=note,
         recent=await _recent_activity(event),
+        failures=await _recent_failures(event),
     )
     try:
         if header_id := await _send_header(target, case, header, content_id):
@@ -818,7 +832,17 @@ async def _handle_user(
             return False
         await submit(event, ctx, locale, text_value=text_value)
         return True
-    if event.reply_to is not None and await _case_for_user_reply(event, ctx):
+    if event.reply_to is not None and (
+        await _case_for_user_reply(event, ctx)
+        or await outreach.is_reply(event, ctx.bot_name)
+    ):
+        await submit(event, ctx, locale, text_value=text_value)
+        return True
+    if (
+        command is None
+        and not _is_menu_text(text_value)
+        and await outreach.is_typed_answer(event, ctx.bot_name, text_value)
+    ):
         await submit(event, ctx, locale, text_value=text_value)
         return True
     return False
@@ -831,6 +855,10 @@ async def handle_callback(
     from apps.bots.common import support_panel
 
     if await support_panel.handle_callback(event, ctx):
+        return True
+    if (event.data or "") == outreach.CALLBACK:
+        outreach.note_button(event)
+        await _guarded(_start(event, ctx, locale), "start")
         return True
     if (event.data or "") != CANCEL_CALLBACK:
         return False

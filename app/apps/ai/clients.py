@@ -33,6 +33,10 @@ logger = logging.getLogger(__name__)
 class InsufficientCreditsError(RuntimeError):
     """Raised when the end-user SaaS coin balance is insufficient."""
 
+    # Set when a free model can answer and the user should be asked first.
+    free_available: bool = False
+    free_request: dict | None = None
+
 
 class OpenRouterCreditsExhaustedError(RuntimeError):
     """Raised when upstream AI service credits are exhausted."""
@@ -441,6 +445,17 @@ async def _post_promptic_with_retry(
     raise RuntimeError("Promptic request exhausted retries without a response")
 
 
+# Runs nobody asked for by hand: they take the free model without a question.
+_NO_FREE_QUESTION = ("free_approved", "auto_structured", "auto_summary", "blog_publish")
+
+
+def _can_ask_free(webhook_url: str | None, meta: dict[str, object] | None) -> bool:
+    """Ask only where the answer lands in the chat of the user who asked."""
+    if not (webhook_url and meta and meta.get("chat_id")):
+        return False
+    return not any(meta.get(key) for key in _NO_FREE_QUESTION)
+
+
 class PrompticClient:
     """Execute named prompt templates via AI Toolkit promptic."""
 
@@ -473,6 +488,8 @@ class PrompticClient:
             payload["webhook_custom_headers"] = headers
         if stamped := stamp_meta(meta_data):
             payload["meta_data"] = stamped
+        if _can_ask_free(webhook_url, meta_data):
+            payload["ask_before_free_fallback"] = True
 
         submit_scope = (
             contextlib.nullcontext()
@@ -538,6 +555,8 @@ class ChatReply(str):
 
     free_fallback: bool = False
     error_kind: str | None = None
+    # A question to ask before using the free model (see apps.ai.free_offer).
+    free_request: dict | None = None
 
     def __new__(
         cls,
@@ -763,7 +782,13 @@ def _raise_for_completion_credits(
         call.workspace_id,
         error_code or "unknown",
     )
-    _raise_for_credits_status(resp)
+    try:
+        _raise_for_credits_status(resp)
+    except InsufficientCreditsError as exc:
+        from apps.ai.free_offer import CHAT_ERROR_CODE
+
+        exc.free_available = error_code == CHAT_ERROR_CODE
+        raise
 
 
 def _completion_reply(resp: httpx.Response, call: _CompletionCall) -> ChatReply:
@@ -810,6 +835,8 @@ class CompletionClient:
         user_id: str | None = None,
         workspace_id: str | None = None,
         audit_source: str = "unspecified",
+        ask_free: bool = False,
+        reasoning_effort: str | None = None,
     ) -> str:
         """
         Send messages to /chat/completions and return assistant content.
@@ -825,6 +852,10 @@ class CompletionClient:
             body["user_id"] = user_id
         if workspace_id:
             body["workspace_id"] = workspace_id
+        if ask_free and user_id:
+            body["ask_before_free_fallback"] = True
+        if reasoning_effort:
+            body["reasoning_effort"] = reasoning_effort
 
         # One trace ID for these log lines, the toolkit request header and the
         # user's reference code, even outside a request or bot event scope.
@@ -859,6 +890,16 @@ class CompletionClient:
                 async with toolkit_client(request_timeout=120.0) as c:
                     resp = await _post_completion_with_retry(c, body, call)
                 reply = _completion_reply(resp, call)
+            except InsufficientCreditsError as exc:
+                if getattr(exc, "free_available", False):
+                    exc.free_request = {
+                        "messages": messages,
+                        "model": model,
+                        "user_id": user_id,
+                        "workspace_id": workspace_id,
+                    }
+                call.log_failure(exc)
+                raise
             except Exception as exc:
                 call.log_failure(exc)
                 raise

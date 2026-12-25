@@ -1,6 +1,6 @@
 [project]
 name = "mirza-bot"
-version = "0.2.136"
+version = "0.2.144"
 description = "Mirza Bot — multi-messenger AI bot gateway (Telegram/Bale) with OCR, transcription, chat, webpage extraction, and credit-based billing"
 readme = "README.md"
 requires-python = ">=3.13"
@@ -17,6 +17,7 @@ dependencies = [
     "telegram-bale-bot[aiohttp]>=4.27.0",
     "python-docx>=1.1.2",
     "python-pptx>=1.0.2",
+    "olefile>=0.47",
     "openpyxl>=3.1.5",
     "usso>=0.31.12",
     # Pinned: the inbox relies on Kurigram internals (recover_gaps, storage);
