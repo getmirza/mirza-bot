@@ -712,3 +712,147 @@ async def test_failed_row_that_cannot_be_stored_either_holds_the_offset() -> Non
     with patch.object(bale_inbox.BaleInboxUpdate, "insert", insert):
         await poller._poll_once(bot)
     assert bot.last_update_id is None
+
+
+# ------------------------------------------- progress texts are not a reply
+
+
+class FileRenderer:
+    """Shared-handler renderer over the real Bale send wrapper (its marks)."""
+
+    def __init__(self) -> None:
+        from apps.bots.bale.bot import BaleBot
+
+        self.bot = BaleBot.__new__(BaleBot)
+        self.bot._client = AsyncMock()
+        self.texts: list[str] = []
+        self.downloads = 0
+        self.edited = asyncio.Event()
+
+    async def send_text(
+        self, chat_id: int, body: str, reply_to: int | None = None
+    ) -> object:
+        await self.bot.send_message(chat_id, body, reply_to_message_id=reply_to)
+        self.texts.append(body)
+        return SimpleNamespace(message_id=6000)
+
+    async def edit_message(self, chat_id: int, message_id: int, body: str) -> None:
+        await self.bot.edit_message_text(body, chat_id, message_id)
+        self.texts.append(body)
+        self.edited.set()
+
+    async def download_attached_file(self, event: object) -> tuple[bytes, str]:
+        self.downloads += 1
+        if self.downloads == 1:
+            await asyncio.Event().wait()  # still downloading when it is cut
+        return b"audio", "lecture.m4a"
+
+
+def file_handler(renderer: FileRenderer) -> object:
+    """Run the real file path (acknowledge, download, submit) for an update."""
+    from apps.bots.common.events import FileRef, MessageEvent
+    from apps.bots.common.handlers import messages
+
+    async def handle(payload: dict, bot_name: str) -> None:
+        event = MessageEvent(
+            platform="bale",
+            chat_id=42,
+            message_id=payload["message"]["message_id"],
+            content_type="audio",
+            file=FileRef(file_id="f", file_name="lecture.m4a"),
+        )
+        await messages._handle_inbound_file(
+            event,
+            SimpleNamespace(renderer=renderer, bot_name=bot_name, bot_username="b"),
+            usso_uid="u1",
+            locale="fa",
+            text_value="",
+        )
+
+    return handle
+
+
+@pytest.fixture
+def submissions(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Fast heartbeats, and a toolkit submission that only records itself."""
+    from apps.ai import task_lifecycle
+    from apps.bots.common import media_flow, progress_heartbeat
+
+    made: list[str] = []
+
+    async def submit(**kwargs: object) -> str:
+        async with task_lifecycle.timed_submit("transcribe"):
+            made.append(str(kwargs["file_name"]))
+        return "task-1"
+
+    monkeypatch.setattr(media_flow, "submit_file_bytes", submit)
+    monkeypatch.setattr(
+        progress_heartbeat,
+        "Settings",
+        SimpleNamespace(
+            status_heartbeat_seconds=0.01, file_download_timeout_seconds=60
+        ),
+    )
+    return made
+
+
+async def test_file_cut_while_downloading_is_resumed_after_restart(
+    submissions: list[str],
+) -> None:
+    """2026-12-25: a deploy cut a new user's first file; they never got a result."""
+    queue: list[object] = [make_update(958)]
+    renderer = FileRenderer()
+    with patch("apps.bots.bale.handler.handle_bale_update", file_handler(renderer)):
+        bot = FakeBale(queue)
+        await poller._poll_once(bot)
+        # Both progress texts went out: the acknowledgement and a heartbeat.
+        await asyncio.wait_for(renderer.edited.wait(), timeout=5)
+        await background.drain_tasks(
+            set(poller._background_tasks), within=0.0, label="in-flight Bale updates"
+        )
+        assert submissions == []
+
+        bot = restart(queue)
+        await poller._poll_once(bot)
+        await settle()
+
+    assert renderer.downloads == 2
+    assert submissions == ["lecture.m4a"]  # processed, and charged only once
+    stored = await row(958)
+    assert stored is not None
+    assert stored["state"] == "done"
+    assert stored["side_effect"] == "submit"
+
+
+async def test_download_timeout_text_still_counts_as_a_reply(
+    submissions: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The "send it again" text is a final answer: a re-run would contradict it."""
+    from apps.bots.common import progress_heartbeat
+
+    monkeypatch.setattr(
+        progress_heartbeat.Settings, "file_download_timeout_seconds", 0.03
+    )
+    renderer = FileRenderer()
+    with patch("apps.bots.bale.handler.handle_bale_update", file_handler(renderer)):
+        await poller._poll_once(FakeBale([make_update(959)]))
+        await asyncio.wait(set(poller._background_tasks), timeout=5)
+
+    assert submissions == []
+    stored = await row(959)
+    assert stored is not None
+    assert stored["state"] == "done"
+    assert stored["side_effect"] == "reply"
+
+
+async def test_progress_text_still_marks_work_that_cannot_be_replayed() -> None:
+    """A cut button press cannot resume, so it must still be reported."""
+    claim = make_claim(960)
+    claim.replayable = False
+    token = core._active.set(claim)
+    try:
+        with core.progress_text():
+            await core.note_side_effect("reply")
+    finally:
+        core._active.reset(token)
+    assert claim.side_effect == "reply"
