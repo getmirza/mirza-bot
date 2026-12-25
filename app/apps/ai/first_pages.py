@@ -37,11 +37,11 @@ def _pages_covered(raw_error: str, meta: dict) -> int | None:
     name = str(meta.get("file_name_hint") or "").lower()
     if not match or not name.endswith(".pdf") or meta.get("first_pages_of"):
         return None
-    # The report holds coins held and pages in the file; a page costs more
+    # The report holds the coins held and the coins needed; a page costs more
     # than a coin, so the coins cover fewer pages than their number.
     pages = int(float(match.group(1)) / COINS_PER_PAGE)
-    total = float(match.group(2))
-    return pages if MIN_PAGES <= pages < total else None
+    needed = float(match.group(2))
+    return pages if pages >= MIN_PAGES and float(match.group(1)) < needed else None
 
 
 def note(raw_error: str, meta: dict, locale: str) -> str:

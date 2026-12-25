@@ -15,7 +15,7 @@ META = {
     "message_id": 5,
     "client_ref": "telegram:t:1:5",
 }
-REPORT = "insufficient_quota:35.9:228"
+REPORT = "insufficient_quota:35.9:273.6"
 
 
 def test_the_button_offers_exactly_the_pages_the_coins_cover() -> None:
@@ -29,7 +29,7 @@ def test_the_button_offers_exactly_the_pages_the_coins_cover() -> None:
     ("report", "meta"),
     [
         ("insufficient_quota:5.9:228", META),
-        ("insufficient_quota:300:228", META),
+        ("insufficient_quota:300:273.6", META),
         (REPORT, {**META, "file_name_hint": "voice.ogg"}),
         (REPORT, {**META, "first_pages_of": "task-0"}),
         ("processing_error", META),
