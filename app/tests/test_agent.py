@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -13,6 +14,7 @@ from apps.bots.agent import callbacks, config, memory, planner, runner, session,
 from apps.bots.common import context, models
 from apps.bots.common.events import CallbackEvent, MessageEvent, MessageRef, Sender
 from apps.bots.common.handler_context import BotRuntimeContext, PlatformCapabilities
+from utils.clients import toolkit
 
 NOW = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
 
@@ -587,3 +589,72 @@ class TestAllResultsAndChatMemory:
     async def test_a_fresh_chat_gets_no_note(self) -> None:
         await models.MessageLog.get_pymongo_collection().delete_many({})
         assert await context.recent_activity_note(_event("سلام"), "u1") is None
+
+
+FILES_QUESTION = "کدوم جزوه‌ام درباره‌ی غدد بود؟"
+
+
+@pytest.mark.asyncio
+class TestAskFiles:
+    QUESTION = FILES_QUESTION
+
+    async def _ask(self, fake: AsyncMock) -> tuple[bool, str]:
+        renderer = _renderer()
+        with patch("utils.clients.toolkit.ask_library", fake):
+            handled = await _run(_event(self.QUESTION), renderer, _plan("ask_files"))
+        return handled, renderer.send_text.await_args.args[1]
+
+    async def test_answers_from_the_users_own_files_and_names_them(self) -> None:
+        fake = AsyncMock(
+            return_value={
+                "answer": "در <جزوه> [1]",
+                "found": True,
+                "files_used": 1,
+                "citations": [{"title": "غدد"}, {"title": "غدد"}],
+            }
+        )
+        handled, reply = await self._ask(fake)
+        assert handled is True
+        fake.assert_awaited_once_with(self.QUESTION, user_id="u1", workspace_id="u1")
+        assert "در &lt;جزوه&gt; [1]" in reply
+        assert reply.count("• غدد") == 1
+
+    @pytest.mark.parametrize(
+        ("code", "expected"),
+        [("insufficient_quota", "سکه"), ("ask_failed", "نتونستم")],
+    )
+    async def test_a_failure_is_said_and_recorded(
+        self, code: str, expected: str
+    ) -> None:
+        error = toolkit.ToolkitRequestError("library_ask", 402, code)
+        handled, reply = await self._ask(AsyncMock(side_effect=error))
+        assert handled is True
+        assert expected in reply
+        row = await models.AgentCommand.find_one({"tool": "ask_files"})
+        assert (row.status, row.error) == ("failed", code)
+
+    async def test_a_question_about_earlier_files_reaches_the_model(self) -> None:
+        assert planner.may_apply_without_target("کدوم جزوه‌ام درباره‌ی غدد بود؟")
+
+    @pytest.mark.parametrize(
+        "event",
+        [
+            replace(_event(FILES_QUESTION), chat_type="group"),
+            _event(FILES_QUESTION, reply=31),
+        ],
+        ids=["group", "reply"],
+    )
+    async def test_the_library_is_not_searched_in_a_group_or_under_a_reply(
+        self, event: MessageEvent
+    ) -> None:
+        fake = AsyncMock()
+        with patch("utils.clients.toolkit.ask_library", fake):
+            handled = await _run(event, _renderer(), _plan("ask_files"))
+        assert handled is False
+        fake.assert_not_awaited()
+
+    async def test_nothing_found_is_said_plainly(self) -> None:
+        fake = AsyncMock(return_value={"found": False, "files_used": 0})
+        handled, reply = await self._ask(fake)
+        assert handled is True
+        assert "پیدا نکردم" in reply

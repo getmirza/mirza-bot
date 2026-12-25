@@ -187,6 +187,14 @@ CATALOG: dict[str, Tool] = {
             "output",
             args={"kind": Arg("Which results", ("notes", "summaries", "all"))},
         ),
+        # --- the user's library (every file they sent before)
+        Tool(
+            "ask_files",
+            "Answer a question from the files the user sent earlier (their notes, "
+            "voices, books): 'کدوم جزوه‌ام درباره‌ی … بود', 'توی فایل‌هام درباره‌ی … "
+            "چی گفته'. Not for general knowledge.",
+            "library",
+        ),
         # --- notes
         Tool(
             "save_note",

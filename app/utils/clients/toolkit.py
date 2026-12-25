@@ -176,6 +176,19 @@ async def create_markdown_artifact(
         return resp.json()
 
 
+async def ask_library(
+    question: str, *, user_id: str, workspace_id: str | None = None
+) -> dict:
+    """Answer a question from the files this user sent before (their library)."""
+    payload = {"question": question[:2000], "user_id": user_id}
+    if workspace_id:
+        payload["workspace_id"] = workspace_id
+    async with toolkit_client(request_timeout=90.0) as client:
+        resp = await client.post("/library/ask", json=payload)
+        _raise_for_toolkit_status(resp, "library_ask", "json")
+        return resp.json()
+
+
 async def get_artifact(artifact_id: str) -> dict:
     """Retrieve an AI Toolkit Artifact by uid."""
     async with toolkit_client(request_timeout=30.0) as client:

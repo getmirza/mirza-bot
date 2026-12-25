@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, BackgroundTasks, Depends
 
+from apps.ai import first_pages
 from apps.ai import free_offer, task_lifecycle
 from apps.ai.clients import failure_kind
 from apps.ai.schemas import TaskWebhookPayload
@@ -1754,11 +1755,15 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
                 str(meta.get("locale") or "fa"),
                 workspace_id=str(meta.get("workspace_id") or "") or None,
                 raw_error=raw_error,
-            ),
+            )
+            + first_pages.note(raw_error, meta, str(meta.get("locale") or "fa")),
             raw_error=raw_error,
             upstream_credit=False,
             insufficient=True,
             notify_admin=False,
+            keyboard=first_pages.keyboard(
+                raw_error, payload.uid, meta, str(meta.get("locale") or "fa")
+            ),
         )
         await pending_tasks.remove(payload.uid)
         return
