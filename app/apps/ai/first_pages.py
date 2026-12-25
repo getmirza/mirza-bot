@@ -18,6 +18,7 @@ from apps.bots.common.handler_context import (
     require_verified_callback,
     sent_message_id,
 )
+from apps.bots.common.pricing import COINS_PER_PAGE
 from server.db import get_redis
 from utils.i18n import text
 
@@ -36,8 +37,11 @@ def _pages_covered(raw_error: str, meta: dict) -> int | None:
     name = str(meta.get("file_name_hint") or "").lower()
     if not match or not name.endswith(".pdf") or meta.get("first_pages_of"):
         return None
-    pages, needed = int(float(match.group(1))), float(match.group(2))
-    return pages if MIN_PAGES <= pages < needed else None
+    # The report holds coins held and pages in the file; a page costs more
+    # than a coin, so the coins cover fewer pages than their number.
+    pages = int(float(match.group(1)) / COINS_PER_PAGE)
+    total = float(match.group(2))
+    return pages if MIN_PAGES <= pages < total else None
 
 
 def note(raw_error: str, meta: dict, locale: str) -> str:

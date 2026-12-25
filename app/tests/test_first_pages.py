@@ -20,15 +20,15 @@ REPORT = "insufficient_quota:35.9:228"
 
 def test_the_button_offers_exactly_the_pages_the_coins_cover() -> None:
     board = first_pages.keyboard(REPORT, "task-1", META, "fa")
-    assert board.rows[0][0].callback_data == "part:task-1:35"
-    assert "35" in board.rows[0][0].label
+    assert board.rows[0][0].callback_data == "part:task-1:29"
+    assert "29" in board.rows[0][0].label
     assert board.rows[1][0].callback_data == "menu:purchase"
 
 
 @pytest.mark.parametrize(
     ("report", "meta"),
     [
-        ("insufficient_quota:3:228", META),
+        ("insufficient_quota:5.9:228", META),
         ("insufficient_quota:300:228", META),
         (REPORT, {**META, "file_name_hint": "voice.ogg"}),
         (REPORT, {**META, "first_pages_of": "task-0"}),
@@ -96,5 +96,5 @@ async def test_repeating_a_partial_run_keeps_its_page_limit() -> None:
 
 
 def test_the_cost_is_said_before_the_tap() -> None:
-    assert "35" in first_pages.note(REPORT, META, "fa")
+    assert "29" in first_pages.note(REPORT, META, "fa")
     assert first_pages.note("processing_error", META, "fa") == ""
