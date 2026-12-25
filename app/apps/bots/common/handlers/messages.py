@@ -412,14 +412,17 @@ async def _acknowledge_file(
     event: MessageEvent, ctx: BotRuntimeContext, locale: str, extension: str
 ) -> tuple[int | str, str | None]:
     """Send the initial async-media message and return its fixed ETA line."""
+    from apps.bots.runtime.inbox import progress_text
+
     if extension in SUPPORTED_EXTENSIONS:
         return event.message_id, None
     if hasattr(ctx.renderer, "send_upload_action"):
         await ctx.renderer.send_upload_action(event.chat_id)
     body, eta_line = await _processing_text(event, locale)
-    sent = await ctx.renderer.send_text(
-        event.chat_id, body, reply_to=event.message_id
-    )
+    with progress_text():
+        sent = await ctx.renderer.send_text(
+            event.chat_id, body, reply_to=event.message_id
+        )
     return sent_message_id(sent, event.message_id), eta_line
 
 

@@ -104,6 +104,8 @@ async def handle_file_event(  # ruff: ignore[complex-structure]
     eta_line: str | None = None,
 ) -> None:
     """Process an attached file (text ingest or async OCR/transcribe)."""
+    from apps.bots.runtime.inbox import progress_text
+
     if not event.file:
         return
 
@@ -245,15 +247,16 @@ async def handle_file_event(  # ruff: ignore[complex-structure]
         # A PDF's page count is known once it is here: say how long to wait.
         eta_line = document_estimate_line(file_bytes, locale)
     try:
-        await ctx.renderer.edit_message(
-            event.chat_id,
-            response_message_id,
-            with_estimate(
-                text("messages.processing", locale=locale),
-                processing_estimate_line(event.file, locale),
-                eta_line,
-            ),
-        )
+        with progress_text():
+            await ctx.renderer.edit_message(
+                event.chat_id,
+                response_message_id,
+                with_estimate(
+                    text("messages.processing", locale=locale),
+                    processing_estimate_line(event.file, locale),
+                    eta_line,
+                ),
+            )
     except Exception:
         logger.debug("Could not reset status to processing after download")
 
