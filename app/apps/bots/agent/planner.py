@@ -28,6 +28,7 @@ Rules:
 - Pick a tool only when the message clearly asks the bot to do that thing. Questions, discussion, greetings, thanks and anything unclear are "chat", except a question about what is in the files the user sent earlier: that is ask_files.
 - Tools that need a result or file act on the user's own file/result, never on general knowledge or a named book, topic or person: those are "chat".
 - If the message itself also holds the words to work on (a pasted passage, a sentence to translate or explain), answer "chat": the tools cannot see it.
+- ask_files: pick it whenever the message asks what is in the files, notes or voices the user sent earlier («توی فایل‌هایی که فرستادم درباره‌ی … چی گفته شده؟»), even though it is a question and names a topic. A question that does not mention their own files is chat.
 - translate cannot choose the output language: if the user names a language other than Persian, answer "chat".
 - Use only tools from the list, with the arguments it names. Never invent a tool or a value.
 - For "translate the subtitle to English" use subtitle_file with language en; "subtitle in the original language" uses orig.
