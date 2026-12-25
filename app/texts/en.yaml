@@ -569,6 +569,11 @@ action_progress:
   chat_transcript: "Preparing chat"
 
 agent:
+  searching_files: "Looking through the files you sent…"
+  files_sources: "From these files:"
+  no_coins: "Not enough coins to search your files."
+  files_failed: "I could not search your files just now. Ask again shortly."
+  tool_ask_files: "Ask your files"
   working_on: "{tool} on “{title}”…"
   ask_target: "Which one?"
   pick_option: "“{title}” · {time}"

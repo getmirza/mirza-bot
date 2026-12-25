@@ -22,6 +22,7 @@ from apps.bots.common.events import CallbackEvent, MessageEvent
 from apps.bots.common.handler_context import BotRuntimeContext, event_user_id
 from apps.bots.common.keyboard_guard import NOTES_ACTIONS
 from apps.bots.common.keyboards import InlineButton, InlineKeyboard
+from utils.clients import toolkit
 from utils.i18n import text
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,16 @@ class Turn:
     platform_user_id: str | None
     command_uid: str | None = None
     event: MessageEvent | None = None
+    sentence: str = ""
+
+
+class _ToolError(Exception):
+    """A tool could not do its job: what to record and what to tell the user."""
+
+    def __init__(self, code: str, text_key: str) -> None:
+        super().__init__(code)
+        self.code = code
+        self.text_key = text_key
 
 
 def message_id_of(value: str) -> int | str:
@@ -109,6 +120,7 @@ async def try_handle(
         platform_user_id=event_user_id(event),
         command_uid=command.uid,
         event=event,
+        sentence=sentence,
     )
     reply = await session.replied_result(
         usso_uid,
@@ -286,6 +298,10 @@ async def run_tool(
     started = time.monotonic()
     try:
         await _execute(turn, ctx, tool, args, target)
+    except _ToolError as exc:
+        await _record(turn.command_uid, status="failed", error=exc.code)
+        await _say(turn, ctx, text(exc.text_key, locale=turn.locale))
+        return
     except Exception as exc:
         logger.exception("agent.tool_failed tool=%s", tool.name)
         await _record(turn.command_uid, status="failed", error=type(exc).__name__)
@@ -351,6 +367,9 @@ async def _execute(
             turn.bot_user,
         )
         return
+    if tool.name == "ask_files":
+        await _ask_files(turn, ctx)
+        return
     await _direct(turn, ctx, tool, args)
 
 
@@ -396,6 +415,29 @@ async def _convert_all(turn: Turn, ctx: BotRuntimeContext, kind: str) -> None:
             ),
             ctx,
         )
+
+
+async def _ask_files(turn: Turn, ctx: BotRuntimeContext) -> None:
+    """Answer from the user's library, naming the files the answer came from."""
+    locale = turn.locale
+    await _say(turn, ctx, text("agent.searching_files", locale=locale))
+    try:
+        result = await toolkit.ask_library(
+            turn.sentence, user_id=turn.usso_uid, workspace_id=turn.workspace_id
+        )
+    except toolkit.ToolkitRequestError as exc:
+        logger.warning("agent.ask_files_failed code=%s", exc.error_code)
+        key = "no_coins" if exc.error_code == "insufficient_quota" else "files_failed"
+        raise _ToolError(exc.error_code, f"agent.{key}") from exc
+    logger.info(
+        "agent.ask_files found=%s files=%s", result["found"], result["files_used"]
+    )
+    reply = html.escape(result["answer"])
+    titles = dict.fromkeys(c["title"] for c in result["citations"] if c["title"])
+    if titles:
+        sources = "\n".join(f"• {html.escape(title)}" for title in titles)
+        reply = f"{reply}\n\n{text('agent.files_sources', locale=locale)}\n{sources}"
+    await _say(turn, ctx, reply)
 
 
 async def _direct(

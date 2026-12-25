@@ -585,6 +585,11 @@ action_progress:
   chat_transcript: "آماده‌سازی گفت‌وگو"
 
 agent:
+  searching_files: "دارم توی فایل‌هایی که فرستادی می‌گردم…"
+  files_sources: "از این فایل‌ها:"
+  no_coins: "برای جست‌وجو در فایل‌ها سکه کافی نیست."
+  files_failed: "الان نتونستم توی فایل‌هات بگردم. کمی بعد دوباره بپرس."
+  tool_ask_files: "پرسش از فایل‌ها"
   working_on: "{tool} روی «{title}»…"
   ask_target: "کدوم یکی؟"
   pick_option: "«{title}» · {time}"
