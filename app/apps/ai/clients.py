@@ -200,6 +200,7 @@ class OCRClient:
         meta_data: dict | None = None,
         workspace_id: str | None = None,
         refresh: bool = False,
+        max_pages: int | None = None,
     ) -> dict:
         """Submit an OCR task to AI Toolkit."""
         payload: dict[str, object] = {
@@ -212,6 +213,8 @@ class OCRClient:
             payload["workspace_id"] = workspace_id
         if headers := _webhook_headers():
             payload["webhook_custom_headers"] = headers
+        if max_pages:
+            payload["max_pages"] = max_pages
         async with task_lifecycle.timed_submit("ocr"), toolkit_client() as c:
             resp = await c.post("/ocrs", json=payload, **_refresh(refresh))
             resp.raise_for_status()
