@@ -32,6 +32,7 @@ _REASON_FA = {
     "insufficient_quota": "اعتبار کافی نبود",
     "upstream_credit": "اعتبار سرویس مدل تمام شد",
     "link_access_denied": "لینک باز نشد",
+    "link_login_required": "لینک ورود می‌خواست",
 }
 
 

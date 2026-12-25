@@ -130,6 +130,7 @@ messages:
   auto_summary_unavailable: "The summary couldn't be prepared, but I've sent the full transcript so you can still use it."
   auto_summary_preparing_original: "Sorry, I couldn't prepare the summary. I'm sending the full transcript instead."
   link_access_denied: "I can't read this link right now. You can paste the text or send the file here so I can work on it."
+  link_login_required: "This link leads to a sign-in page, so I can't see what is inside. Send the file or paste the text here and I'll work on it. Please don't send me your password."
   youtube_transcript_language: "I couldn't find a transcript in the language spoken in this video, and I don't want to give you a wrong translation. Send the audio or video file here and I'll transcribe it from the sound."
   start: |
     Hi, welcome back 👋

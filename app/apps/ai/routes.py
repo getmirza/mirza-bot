@@ -1598,6 +1598,8 @@ async def _show_local_stt_refusal(
     return True
 
 
+# Toolkit code for a link that only leads to a sign-in page.
+_LINK_LOGIN_CODE = "link_login_required"
 # Toolkit code for a YouTube video whose transcript is not in the spoken language.
 _TRANSCRIPT_MISMATCH_CODE = "transcript_language_mismatch"
 
@@ -1608,6 +1610,7 @@ def _task_failure_reason(
     insufficient: bool,
     reader_access_denied: bool,
     transcript_mismatch: bool = False,
+    login_required: bool = False,
 ) -> str:
     """Keep actionable failure categories distinct in the event stream."""
     if upstream_credit:
@@ -1616,6 +1619,8 @@ def _task_failure_reason(
         return "insufficient_quota"
     if reader_access_denied:
         return "link_access_denied"
+    if login_required:
+        return _LINK_LOGIN_CODE
     if transcript_mismatch:
         return _TRANSCRIPT_MISMATCH_CODE
     return "processing_error"
@@ -1645,6 +1650,7 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
         re.fullmatch(r"Jina Reader error:\s*403", raw_error.strip(), re.IGNORECASE)
     )
     transcript_mismatch = raw_error.strip() == _TRANSCRIPT_MISMATCH_CODE
+    login_required = raw_error.strip() == _LINK_LOGIN_CODE
     should_notify_admin = not insufficient and not upstream_credit
 
     failure_reason = _task_failure_reason(
@@ -1652,6 +1658,7 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
         insufficient=insufficient,
         reader_access_denied=reader_access_denied,
         transcript_mismatch=transcript_mismatch,
+        login_required=login_required,
     )
 
     from apps.ai import task_case
@@ -1698,6 +1705,7 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
                     insufficient=insufficient,
                     reader_access_denied=reader_access_denied,
                     transcript_mismatch=transcript_mismatch,
+                    login_required=login_required,
                 ),
                 "provider_report_present": bool(raw_error),
                 "prompt_title": prompt_title(
@@ -1758,7 +1766,7 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
     # Neither provider funding nor Reader access denial is fixed by charging
     # the user or submitting the same request again. A Reader 403 also does
     # not imply that the entire site is unsupported.
-    if upstream_credit or reader_access_denied or transcript_mismatch:
+    if upstream_credit or reader_access_denied or transcript_mismatch or login_required:
         await _show_task_error(
             renderer,
             payload=payload,
@@ -1768,6 +1776,8 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
                 if upstream_credit
                 else "messages.youtube_transcript_language"
                 if transcript_mismatch
+                else "messages.link_login_required"
+                if login_required
                 else "messages.link_access_denied",
                 locale=str(meta.get("locale") or "fa"),
             ),
