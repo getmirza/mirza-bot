@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, BackgroundTasks, Depends
 
@@ -1916,6 +1917,49 @@ async def _deliver_original_after_notes_failure(
         logger.exception("Could not explain notes fallback for %s", payload.uid)
 
 
+async def _repeat_if_scrolled_away(
+    renderer: BotRenderer,
+    task_uid: str,
+    meta: dict,
+    error_text: str,
+    keyboard: object,
+) -> None:
+    """
+    Say why the request stopped again, as a new message, if the chat moved on.
+
+    An edit sends no notification: whoever wrote meanwhile never scrolls back
+    to the old progress message and believes the file did not arrive.
+    """
+    from apps.ai import delivery_ledger, request_events
+    from apps.bots.common.models import MessageLog
+
+    row = await delivery_ledger.get(task_uid)
+    if not row or not row.get("submitted_at"):
+        return
+    wrote_since = await MessageLog.get_pymongo_collection().find_one({
+        "platform": str(meta.get("platform") or "telegram"),
+        "chat_id": str(meta.get("chat_id")),
+        "direction": "inbound",
+        "bot_name": str(meta.get("bot_name")),
+        # Only words count: the next files of a batch are not «moved on».
+        "file_id": None,
+        "created_at": {"$gt": datetime.fromtimestamp(row["submitted_at"], UTC)},
+    })
+    if wrote_since:
+        request_events.emit(
+            "task.stop_repeated",
+            status="ok",
+            refs=[f"task:{task_uid}"],
+            trace_id=meta.get("trace_id"),
+        )
+        await renderer.send_inline_text(
+            _as_chat_id(meta.get("chat_id")),
+            error_text,
+            keyboard,
+            reply_to=_as_message_id(meta.get("reply_to_message_id")),
+        )
+
+
 async def _show_task_error(
     renderer: BotRenderer | None,
     *,
@@ -1959,6 +2003,13 @@ async def _show_task_error(
 
         await note_receipt(message_id)
         task_lifecycle.mark_accepted()
+        if show_purchase and free_offer.TASK_MARKER not in raw_error:
+            try:
+                await _repeat_if_scrolled_away(
+                    renderer, payload.uid, meta, error_text, keyboard
+                )
+            except Exception:
+                logger.warning("stop reason not repeated for %s", payload.uid)
     except Exception:
         logger.exception("Failed to notify task error for %s", payload.uid)
     if notify_admin:

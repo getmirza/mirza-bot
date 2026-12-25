@@ -239,6 +239,8 @@ class TaskDelivery(BaseEntity):
             IndexModel([("task_uid", ASCENDING)], unique=True),
             IndexModel([("meta_data.trace_id", ASCENDING)]),
             IndexModel([("delivery_state", ASCENDING), ("retry_at", ASCENDING)]),
+            IndexModel([("meta_data.chat_id", ASCENDING), ("submitted_at", ASCENDING)]),
+            IndexModel([("meta_data.retry_of", ASCENDING)], sparse=True),
         ]
 
 

@@ -217,6 +217,49 @@ async def note_failed(task_uid: str, reason: str) -> None:
     _event(await get(task_uid), "task.failed", "fail", reason)
 
 
+async def recent_failures(
+    platform: str, chat_id: int | str, *, limit: int = 3
+) -> list[str]:
+    """«file: cause» of this chat's requests that failed in the last day."""
+    from apps.ai.needs_report import _REASON_FA
+
+    ids: list = [str(chat_id)]
+    with suppress(ValueError):
+        ids.append(int(chat_id))
+    try:
+        async with asyncio.timeout(2):
+            rows = await (
+                collection()
+                .find({
+                    "outcome": "failed",
+                    "meta_data.platform": platform,
+                    "meta_data.chat_id": {"$in": ids},
+                    "submitted_at": {"$gte": time.time() - 24 * 3600},
+                })
+                .sort("submitted_at", -1)
+                .limit(10 * limit)
+                .to_list(length=10 * limit)
+            )
+            # A request replayed after a top-up is no longer stopped: drop it.
+            replayed = {
+                row["meta_data"].get("retry_of")
+                for row in await collection()
+                .find({"meta_data.retry_of": {"$in": [r["task_uid"] for r in rows]}})
+                .to_list(length=None)
+            }
+        rows = [r for r in rows if r["task_uid"] not in replayed][:limit]
+    except Exception:
+        logger.warning("recent failures lookup unavailable", exc_info=True)
+        return []
+    lines = []
+    for row in rows:
+        meta = row.get("meta_data") or {}
+        name = " ".join(str(meta.get("file_name_hint") or row["task_type"]).split())
+        reason = str(row.get("failure_reason") or "processing_error")
+        lines.append(f"{name[:80]}: {_REASON_FA.get(reason, reason)}")
+    return lines
+
+
 def _event(row: dict | None, step: str, status: str, detail: object = None) -> None:
     """Add a delivery step to the request's event log (never raises)."""
     from apps.ai import request_events

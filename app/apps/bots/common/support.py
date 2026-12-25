@@ -396,6 +396,13 @@ async def _recent_activity(event: MessageEvent, limit: int = 4) -> list[str]:
     return list(reversed(lines))
 
 
+async def _recent_failures(event: MessageEvent) -> list[str]:
+    """Why this chat's latest requests stopped, so the alert names the cause."""
+    from apps.ai import delivery_ledger
+
+    return await delivery_ledger.recent_failures(event.platform, event.chat_id)
+
+
 def _header(
     event: MessageEvent,
     case: dict,
@@ -405,6 +412,7 @@ def _header(
     include_text: bool,
     note: str | None,
     recent: list[str],
+    failures: list[str],
 ) -> str:
     esc = html.escape
     state = "پرونده‌ی جدید" if created else "پیام تازه"
@@ -427,6 +435,11 @@ def _header(
     # A forwarded failure notice carries the request's code.
     if code := handle_from_text(text_value or ""):
         lines.append(f"🧾 پرونده‌ی درخواست: /trace_{esc(code)}")
+    if failures:
+        lines.append(
+            "❗ علت توقف درخواست‌های ۲۴ ساعت اخیر:\n"
+            + "\n".join(esc(f"• {f}") for f in failures)
+        )
     if recent:
         lines.append("سابقه‌ی اخیر:\n" + "\n".join(esc(r) for r in recent))
     lines.append("👇 با دکمه‌های زیر جواب بده یا پرونده را ببند.")
@@ -505,6 +518,7 @@ async def _forward_to_admin(
         include_text=not (content_id and target.platform == event.platform),
         note=note,
         recent=await _recent_activity(event),
+        failures=await _recent_failures(event),
     )
     try:
         if header_id := await _send_header(target, case, header, content_id):
