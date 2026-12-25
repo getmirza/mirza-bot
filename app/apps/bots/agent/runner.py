@@ -151,7 +151,11 @@ async def try_handle(
         await _record(command.uid, status="chat", latency_ms=elapsed)
         return False
     tool = tools.CATALOG[plan.tool]
-    if tool.group == "memory" and not private:
+    # Memory and library are one person's own: never read them out in a group.
+    # A question under a replied message is about that message, not the library.
+    if (tool.group in ("memory", "library") and not private) or (
+        tool.group == "library" and event.reply_to is not None
+    ):
         await _record(command.uid, status="chat", latency_ms=elapsed)
         return False
     args = plan.args or {}
@@ -423,7 +427,9 @@ async def _ask_files(turn: Turn, ctx: BotRuntimeContext) -> None:
     await _say(turn, ctx, text("agent.searching_files", locale=locale))
     try:
         result = await toolkit.ask_library(
-            turn.sentence, user_id=turn.usso_uid, workspace_id=turn.workspace_id
+            turn.sentence,
+            user_id=turn.usso_uid,
+            workspace_id=turn.workspace_id or turn.usso_uid,
         )
     except toolkit.ToolkitRequestError as exc:
         logger.warning("agent.ask_files_failed code=%s", exc.error_code)
@@ -432,6 +438,9 @@ async def _ask_files(turn: Turn, ctx: BotRuntimeContext) -> None:
     logger.info(
         "agent.ask_files found=%s files=%s", result["found"], result["files_used"]
     )
+    if not result["found"]:
+        await _say(turn, ctx, text("agent.files_none", locale=locale))
+        return
     reply = html.escape(result["answer"])
     titles = dict.fromkeys(c["title"] for c in result["citations"] if c["title"])
     if titles:

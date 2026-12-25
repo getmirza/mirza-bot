@@ -72,7 +72,7 @@ _NO_TARGET_CUES = re.compile(
     # File requests: with no result, the tool says to send the file first.
     r"پی ?دی ?اف|pdf|ورد|word|فایل|زیرنویس|"
     # Questions about earlier files (ask_files).
-    r"جزوه|کتاب|آرشیو|ویس|فرستادم|فرستاده بودم|library|"
+    r"جزوه|آرشیو|فرستادم|فرستاده بودم|library|"
     r"language|engine|balance|credit|coin|buy|help|setting|pric|version|team|invite|"
     r"note|remember|memory|forget",
     re.IGNORECASE,

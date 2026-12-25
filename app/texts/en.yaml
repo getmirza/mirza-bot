@@ -571,6 +571,7 @@ action_progress:
 agent:
   searching_files: "Looking through the files you sent…"
   files_sources: "From these files:"
+  files_none: "I found nothing about this in the files you sent. Try other words, or reply to the file itself."
   no_coins: "Not enough coins to search your files."
   files_failed: "I could not search your files just now. Ask again shortly."
   tool_ask_files: "Ask your files"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -590,9 +591,12 @@ class TestAllResultsAndChatMemory:
         assert await context.recent_activity_note(_event("سلام"), "u1") is None
 
 
+FILES_QUESTION = "کدوم جزوه‌ام درباره‌ی غدد بود؟"
+
+
 @pytest.mark.asyncio
 class TestAskFiles:
-    QUESTION = "کدوم جزوه‌ام درباره‌ی غدد بود؟"
+    QUESTION = FILES_QUESTION
 
     async def _ask(self, fake: AsyncMock) -> tuple[bool, str]:
         renderer = _renderer()
@@ -611,7 +615,7 @@ class TestAskFiles:
         )
         handled, reply = await self._ask(fake)
         assert handled is True
-        fake.assert_awaited_once_with(self.QUESTION, user_id="u1", workspace_id=None)
+        fake.assert_awaited_once_with(self.QUESTION, user_id="u1", workspace_id="u1")
         assert "در &lt;جزوه&gt; [1]" in reply
         assert reply.count("• غدد") == 1
 
@@ -631,3 +635,26 @@ class TestAskFiles:
 
     async def test_a_question_about_earlier_files_reaches_the_model(self) -> None:
         assert planner.may_apply_without_target("کدوم جزوه‌ام درباره‌ی غدد بود؟")
+
+    @pytest.mark.parametrize(
+        "event",
+        [
+            replace(_event(FILES_QUESTION), chat_type="group"),
+            _event(FILES_QUESTION, reply=31),
+        ],
+        ids=["group", "reply"],
+    )
+    async def test_the_library_is_not_searched_in_a_group_or_under_a_reply(
+        self, event: MessageEvent
+    ) -> None:
+        fake = AsyncMock()
+        with patch("utils.clients.toolkit.ask_library", fake):
+            handled = await _run(event, _renderer(), _plan("ask_files"))
+        assert handled is False
+        fake.assert_not_awaited()
+
+    async def test_nothing_found_is_said_plainly(self) -> None:
+        fake = AsyncMock(return_value={"found": False, "files_used": 0})
+        handled, reply = await self._ask(fake)
+        assert handled is True
+        assert "پیدا نکردم" in reply
