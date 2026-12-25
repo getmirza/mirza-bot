@@ -20,6 +20,7 @@ from apps.bots.agent import config, memory, planner, session, tools
 from apps.bots.common import models, settings
 from apps.bots.common.events import CallbackEvent, MessageEvent
 from apps.bots.common.handler_context import BotRuntimeContext, event_user_id
+from apps.bots.common.keyboard_guard import NOTES_ACTIONS
 from apps.bots.common.keyboards import InlineButton, InlineKeyboard
 from utils.i18n import text
 
@@ -357,6 +358,46 @@ async def _say(turn: Turn, ctx: BotRuntimeContext, value: str) -> None:
     await ctx.renderer.send_text(turn.chat_id, value, reply_to=turn.reply_to)
 
 
+# Which actions make each kind. The file name is no guide: a result made from
+# a voice message carries no «جزوه» prefix.
+_KIND_ACTIONS = {
+    "notes": NOTES_ACTIONS,
+    "summaries": frozenset({"summarize"}),
+    "all": None,
+}
+
+
+async def _convert_all(turn: Turn, ctx: BotRuntimeContext, kind: str) -> None:
+    """Press the PDF button on each recent result of one kind, oldest first."""
+    rows = await session.recent_results(
+        turn.usso_uid,
+        turn.platform,
+        turn.chat_id,
+        limit=config.BATCH_MAX_RESULTS,
+        actions=_KIND_ACTIONS[kind],
+        within_seconds=config.BATCH_WINDOW_SECONDS,
+    )
+    if not rows:
+        await _say(turn, ctx, text("agent.no_target", locale=turn.locale))
+        return
+    await _say(turn, ctx, text("agent.converting_all", locale=turn.locale,
+                               count=len(rows)))  # fmt: skip
+    from apps.bots.common.callbacks.dispatcher import handle_callback_event
+
+    for row in reversed(rows):
+        await handle_callback_event(
+            CallbackEvent(
+                platform=turn.platform,
+                chat_id=turn.chat_id,
+                message_id=message_id_of(row.message_id),
+                data="convert:pdf",
+                sender=turn.sender,
+                metadata=turn.metadata,
+            ),
+            ctx,
+        )
+
+
 async def _direct(
     turn: Turn, ctx: BotRuntimeContext, tool: tools.Tool, args: dict[str, str]
 ) -> None:
@@ -373,6 +414,8 @@ async def _direct(
     elif tool.name == "set_stt_engine" and turn.platform_user_id:
         await settings.set_preferred_stt_engine(turn.platform_user_id, args["engine"])
         await _say(turn, ctx, text("agent.stt_set", locale=locale))
+    elif tool.name == "convert_all_pdf":
+        await _convert_all(turn, ctx, args["kind"])
     elif tool.name == "remember":
         stored = await memory.add(
             turn.usso_uid,

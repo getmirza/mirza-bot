@@ -10,7 +10,7 @@ import pytest
 import pytest_asyncio
 
 from apps.bots.agent import callbacks, config, memory, planner, runner, session, tools
-from apps.bots.common import models
+from apps.bots.common import context, models
 from apps.bots.common.events import CallbackEvent, MessageEvent, MessageRef, Sender
 from apps.bots.common.handler_context import BotRuntimeContext, PlatformCapabilities
 
@@ -208,10 +208,13 @@ def _event(text_value: str = "خلاصه کن", reply: int | None = None) -> Mes
     )
 
 
-async def _result(message_id: int, minutes_ago: float, title: str = "درس") -> None:
+async def _result(
+    message_id: int, minutes_ago: float, title: str = "درس", action: str | None = None
+) -> None:
     artifact = models.Artifact(
-        user_id="u1", source_type="mp4", base_name=title, content="x"
-    )
+        user_id="u1", source_type="mp4", base_name=title, content="x",
+        meta_data={"action_name": action},
+    )  # fmt: skip
     await artifact.save()
     row = models.Message(
         user_id="u1",
@@ -536,3 +539,51 @@ class TestReviewFixes:
         ):
             await callbacks.handle_agent_callback(yes, tap, _ctx(renderer), "fa")
         ran.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+class TestAllResultsAndChatMemory:
+    """«همه‌ی این جزوه‌ها رو پی‌دی‌اف کن» and chat that forgot what it delivered."""
+
+    async def _taps(self, kind: str) -> list[CallbackEvent]:
+        sent: list[CallbackEvent] = []
+
+        async def fake(event: CallbackEvent, ctx: object) -> None:
+            sent.append(event)
+
+        with patch("apps.bots.common.callbacks.dispatcher.handle_callback_event", fake):
+            await _run(
+                _event("همه این جزوه‌ها رو پی‌دی‌اف کن"),
+                _renderer(),
+                _plan("convert_all_pdf", kind=kind),
+            )
+        return sent
+
+    async def test_every_study_note_becomes_a_pdf_oldest_first(self) -> None:
+        # Hours old: well outside the window that resolves «this».
+        await _result(31, 300, "جزوه-یک", "structure")
+        await _result(32, 200, "خلاصه-دو", "summarize")
+        # Notes made from a voice message carry no «جزوه» prefix.
+        await _result(33, 100, "ساختار بینی", "structure")
+        sent = await self._taps("notes")
+        assert [(e.data, e.message_id) for e in sent] == [
+            ("convert:pdf", 31),
+            ("convert:pdf", 33),
+        ]
+
+    async def test_yesterdays_results_are_left_alone(self) -> None:
+        await _result(31, 25 * 60, "جزوه-قدیمی")
+        assert await self._taps("all") == []
+
+    async def test_chat_is_told_what_was_sent_and_delivered(self) -> None:
+        await models.MessageLog.get_pymongo_collection().delete_many({})
+        await models.MessageLog(
+            chat_id="1", content_type="document", file_name="کل اسدی.pdf"
+        ).insert()
+        await _result(31, 40, "جزوه-ایمنی")
+        note = await context.recent_activity_note(_event("فرستادم"), "u1")
+        assert note and "کل اسدی.pdf" in note and "جزوه-ایمنی" in note
+
+    async def test_a_fresh_chat_gets_no_note(self) -> None:
+        await models.MessageLog.get_pymongo_collection().delete_many({})
+        assert await context.recent_activity_note(_event("سلام"), "u1") is None

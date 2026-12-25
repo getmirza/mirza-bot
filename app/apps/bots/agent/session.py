@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from beanie import PydanticObjectId
 
@@ -28,6 +28,8 @@ class Candidate:
     title: str
     at: datetime
     source_type: str = ""
+    # What made it: "structure", "summarize", … ("" for a transcript or OCR).
+    action: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +51,7 @@ def _age_seconds(newer: datetime, older: datetime) -> float:
 
 async def _candidate(message: models.Message) -> Candidate:
     title = ""
+    action = ""
     source_type = message.content_type or ""
     if message.artifact_id:
         try:
@@ -58,6 +61,10 @@ async def _candidate(message: models.Message) -> Candidate:
             artifact = None
         if artifact is not None:
             source_type = artifact.source_type or source_type
+            meta = artifact.meta_data or {}
+            action = str(meta.get("action_name") or "")
+            if meta.get("auto_structured"):
+                action = "structure"
             first_line = (artifact.content or "").strip().splitlines()
             title = (
                 artifact.base_name
@@ -69,6 +76,7 @@ async def _candidate(message: models.Message) -> Candidate:
         title=(title or source_type or "—")[:40],
         at=message.created_at,
         source_type=source_type,
+        action=action,
     )
 
 
@@ -83,17 +91,32 @@ def _result_query(user_id: str, platform: str, chat_id: str) -> dict[str, object
 
 
 async def recent_results(
-    user_id: str, platform: str, chat_id: str | int, *, limit: int = 8
+    user_id: str,
+    platform: str,
+    chat_id: str | int,
+    *,
+    limit: int = 8,
+    actions: frozenset[str] | None = None,
+    within_seconds: int | None = None,
 ) -> list[Candidate]:
-    """Return this chat's latest delivered results, newest first."""
-    rows = (
-        await models.Message
-        .find(_result_query(user_id, platform, str(chat_id)))
-        .sort("-created_at")
-        .limit(limit)
-        .to_list()
-    )
-    return [await _candidate(row) for row in rows]
+    """
+    Return this chat's latest delivered results, newest first.
+
+    ``actions`` keeps only results made by one of them, so the limit counts
+    matches and not every delivery.
+    """
+    query = _result_query(user_id, platform, str(chat_id))
+    if within_seconds is not None:
+        since = datetime.now(UTC) - timedelta(seconds=within_seconds)
+        query["created_at"] = {"$gte": since}
+    found: list[Candidate] = []
+    async for row in models.Message.find(query).sort("-created_at").limit(50):
+        candidate = await _candidate(row)
+        if actions is None or candidate.action in actions:
+            found.append(candidate)
+        if len(found) >= limit:
+            break
+    return found
 
 
 async def replied_result(

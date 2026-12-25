@@ -860,6 +860,13 @@ async def _handle_chat_text(
             {"role": "assistant", "content": summary},
             {"role": "user", "content": cleaned},
         ]
+    elif not event.reply_to and (
+        note := await context.recent_activity_note(event, usso_uid)
+    ):
+        prebuilt["messages"] = [
+            {"role": "system", "content": note},
+            {"role": "user", "content": cleaned},
+        ]
 
     try:
         response = await context.chat_completion(
