@@ -388,6 +388,7 @@ messages:
   stt_engine_changed: "Speech to text now uses the {engine} model."
   insufficient_credits: "You're out of coins. Top up a bit and try again."
   openrouter_unavailable: "The AI system has run out of credits, and the admin has been notified. Please try again later."
+  first_pages_note: "You can get pages 1–{pages} now. They are charged on their own; the whole file later is made and charged from the start."
   first_pages_button: "Make pages 1–{pages} now"
   first_pages_started: "Making pages 1–{pages}. If you buy coins, the whole file is made automatically too."
   first_pages_already: "That part has already started."

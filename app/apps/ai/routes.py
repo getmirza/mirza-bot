@@ -1755,7 +1755,8 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
                 str(meta.get("locale") or "fa"),
                 workspace_id=str(meta.get("workspace_id") or "") or None,
                 raw_error=raw_error,
-            ),
+            )
+            + first_pages.note(raw_error, meta, str(meta.get("locale") or "fa")),
             raw_error=raw_error,
             upstream_credit=False,
             insufficient=True,

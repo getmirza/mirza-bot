@@ -8,7 +8,13 @@ import pytest
 from apps.ai import first_pages
 from apps.bots.common.events import CallbackEvent, Sender
 
-META = {"file_name_hint": "جزوه.PDF", "chat_id": "1", "bot_name": "t", "message_id": 5}
+META = {
+    "file_name_hint": "جزوه.PDF",
+    "chat_id": "1",
+    "bot_name": "t",
+    "message_id": 5,
+    "client_ref": "telegram:t:1:5",
+}
 REPORT = "insufficient_quota:35.9:228"
 
 
@@ -35,7 +41,7 @@ def test_no_offer_when_it_cannot_help(report: str, meta: dict) -> None:
 
 async def _tap(owner: str) -> tuple[AsyncMock, AsyncMock, AsyncMock]:
     renderer = AsyncMock()
-    renderer.send_text = AsyncMock(return_value=SimpleNamespace(message_id=77))
+    renderer.send_text = AsyncMock(return_value=SimpleNamespace(id=77))
     ctx = SimpleNamespace(renderer=renderer)
     event = CallbackEvent(
         platform="telegram", chat_id=1, message_id=5, data="part:task-1:35",
@@ -68,7 +74,7 @@ async def test_a_tap_submits_only_those_pages_under_a_new_status_message() -> No
     assert submit.await_args.kwargs["max_pages"] == 35
     meta = submit.await_args.args[2]
     assert meta["message_id"] == 77 and meta["first_pages_of"] == "task-1"
-    assert "retry_of" not in meta
+    assert "retry_of" not in meta and "client_ref" not in meta
     assert pending.await_args.kwargs["task_uid"] == "task-2"
 
 
@@ -76,3 +82,19 @@ async def test_a_tap_submits_only_those_pages_under_a_new_status_message() -> No
 async def test_someone_elses_file_is_never_started() -> None:
     submit, _, _ = await _tap("u2")
     submit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_repeating_a_partial_run_keeps_its_page_limit() -> None:
+    from apps.ai import replay
+
+    submit = AsyncMock(return_value="task-3")
+    task = {"user_id": "u1", "file_url": "https://x/a.pdf", "max_pages": 35}
+    with patch("apps.bots.common.media_flow.submit_ocr_url", submit):
+        await replay._submit("ocr", task, {})
+    assert submit.await_args.kwargs["max_pages"] == 35
+
+
+def test_the_cost_is_said_before_the_tap() -> None:
+    assert "35" in first_pages.note(REPORT, META, "fa")
+    assert first_pages.note("processing_error", META, "fa") == ""

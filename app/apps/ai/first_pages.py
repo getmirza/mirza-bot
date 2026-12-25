@@ -16,6 +16,7 @@ from apps.bots.common.events import CallbackEvent
 from apps.bots.common.handler_context import (
     BotRuntimeContext,
     require_verified_callback,
+    sent_message_id,
 )
 from server.db import get_redis
 from utils.i18n import text
@@ -30,16 +31,29 @@ _KEY = "task_first_pages:"
 _KEY_TTL = 7 * 24 * 3600
 
 
-def keyboard(
-    raw_error: str, task_uid: str, meta: dict, locale: str
-) -> kb.InlineKeyboard | None:
-    """Return «first N pages» above the buy button, or None when it cannot help."""
+def _pages_covered(raw_error: str, meta: dict) -> int | None:
     match = _QUOTA.search(raw_error)
     name = str(meta.get("file_name_hint") or "").lower()
     if not match or not name.endswith(".pdf") or meta.get("first_pages_of"):
         return None
     pages, needed = int(float(match.group(1))), float(match.group(2))
-    if not MIN_PAGES <= pages < needed:
+    return pages if MIN_PAGES <= pages < needed else None
+
+
+def note(raw_error: str, meta: dict, locale: str) -> str:
+    """Say what the offer costs, under the «not enough coins» message."""
+    pages = _pages_covered(raw_error, meta)
+    if pages is None:
+        return ""
+    return "\n\n" + text("messages.first_pages_note", locale=locale, pages=pages)
+
+
+def keyboard(
+    raw_error: str, task_uid: str, meta: dict, locale: str
+) -> kb.InlineKeyboard | None:
+    """Return «first N pages» above the buy button, or None when it cannot help."""
+    pages = _pages_covered(raw_error, meta)
+    if pages is None:
         return None
     rows = [
         [
@@ -109,11 +123,16 @@ async def _submit(
     meta = dict(task.get("meta_data") or {})
     meta.pop("task_uid", None)
     meta["first_pages_of"] = task_uid
+    # A part of a file must not become the file's entry in the user's library.
+    meta.pop("client_ref", None)
     status = await ctx.renderer.send_text(
         event.chat_id,
         text("messages.first_pages_started", locale=locale, pages=pages),
     )
-    meta["message_id"] = status.message_id
+    meta["message_id"] = sent_message_id(status, "")
+    if not meta["message_id"]:
+        msg = "status message has no id"
+        raise RuntimeError(msg)
     task_lifecycle.stamp_submission(meta, replay=True)
     user_id = str(task.get("user_id") or meta.get("user_id"))
     new_uid = await media_flow.submit_ocr_url(
