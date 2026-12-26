@@ -159,6 +159,55 @@ async def test_first_short_typed_answer_is_taken_once(renderer, monkeypatch):
     assert not await outreach.is_typed_answer(start(), "mirza", "and a question")
 
 
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "خلاصه تهیه کن بشدت کامل باشه الان میاد",
+        "اینارو تبدیل کن به جزوه",
+        "این دو تا رو ادغام کن",
+        "میشه ترجمه‌ش کنی؟",
+        "پی دی اف بده",
+        "متنش رو برام بنویس",
+    ],
+)
+async def test_a_work_request_is_not_taken_as_an_answer(
+    renderer, monkeypatch, request_text
+):
+    await arrive(NOON - 2 * 3600)
+    await outreach.run_once(NOON)
+    monkeypatch.setattr(outreach.time, "time", lambda: NOON + 60)
+    assert not await outreach.is_typed_answer(start(), "mirza", request_text)
+    # What follows belongs to the request, not to the founder.
+    assert not await outreach.is_typed_answer(start(), "mirza", "کامل باشه")
+
+
+@pytest.mark.parametrize(
+    "feedback",
+    [
+        "کار خلاصه‌تون عالیه",
+        "خلاصه‌ش خوب نمیشه",
+        "تبدیل به متن نمی‌شه",
+        "در مورد ربات می‌خواستم بگم عالیه",
+    ],
+)
+async def test_feedback_about_the_work_is_still_an_answer(
+    renderer, monkeypatch, feedback
+):
+    await arrive(NOON - 2 * 3600)
+    await outreach.run_once(NOON)
+    monkeypatch.setattr(outreach.time, "time", lambda: NOON + 60)
+    assert await outreach.is_typed_answer(start(), "mirza", feedback)
+
+
+async def test_a_reply_to_another_message_is_not_an_answer(renderer, monkeypatch):
+    await arrive(NOON - 2 * 3600)
+    await outreach.run_once(NOON)
+    monkeypatch.setattr(outreach.time, "time", lambda: NOON + 60)
+    event = start()
+    event.reply_to = SimpleNamespace(message_id="18837")
+    assert not await outreach.is_typed_answer(event, "mirza", "همه‌ی اینا")
+
+
 async def test_rate_limit_stops_the_batch_and_retries_later(renderer):
     class FloodWait(Exception):  # ruff: ignore[error-suffix-on-exception-name]
         value = 60
