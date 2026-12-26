@@ -12,7 +12,8 @@ Off unless ``OUTREACH_ENABLED`` is set. Only chats first seen after that are
 contacted, each at most twice.
 
 A typed answer counts too ("reply right here"): the first short plain message
-within a day of a founder message goes to support.
+within a day of a founder message goes to support, unless it replies to another
+message or asks for work.
 """
 
 from __future__ import annotations
@@ -48,6 +49,18 @@ SEND_SECONDS = 20.0
 ANSWER_WINDOW = 24 * 3600
 ANSWER_MAX = 500
 _LINK = re.compile(r"https?://|www\.|t\.me/", re.IGNORECASE)
+# A message naming a kind of work and asking for it is a request to the bot,
+# not an answer to the founder. Both parts are needed: praise names work too.
+_WORK = re.compile(
+    r"خلاص|جزوه|ترجم|تبدیل|تایپ|زیرنویس|متن|ادغام|پادکست|(?<![آ-ی])ورد(?![آ-ی])|"
+    r"پی[ \u200c]?دی[ \u200c]?اف|pdf|word",
+    re.IGNORECASE,
+)
+_ASK = re.compile(
+    r"(?<![آ-ی])(?:کن(?:ی|ید|ین)?|بده|بدید|بساز|بنویس|تهیه)(?![آ-ی])|"
+    r"(?<![آ-ی])(?:می[ \u200c]?خوا|می[ \u200c]?شه|می[ \u200c]?تونی)"
+)
+_ARABIC_LETTERS = str.maketrans("يك", "یک")
 # Set when the messenger asks the bot to slow down.
 _paused_until = 0.0
 
@@ -140,22 +153,43 @@ async def is_reply(event: MessageEvent, bot_name: str) -> bool:
     return found is not None
 
 
+def _asks_for_work(text_value: str) -> bool:
+    plain = text_value.translate(_ARABIC_LETTERS)
+    return bool(_WORK.search(plain) and _ASK.search(plain))
+
+
 async def is_typed_answer(event: MessageEvent, bot_name: str, text_value: str) -> bool:
-    """Take the first short plain message after a founder message; only once."""
+    """
+    Take the first short plain message after a founder message; only once.
+
+    A reply to some other message and a request for work are left to the bot.
+    Replies to the founder message itself are matched by ``is_reply``.
+    """
     if (
         event.file is not None
+        or event.reply_to is not None
         or not text_value
         or text_value.startswith("/")
         or len(text_value) > ANSWER_MAX
         or _LINK.search(text_value)
     ):
         return False
+    chat = {
+        "platform": event.platform,
+        "bot_name": bot_name,
+        "chat_id": str(event.chat_id),
+    }
+    if _asks_for_work(text_value):
+        # They moved on to working with the bot: what follows ("make it
+        # complete") belongs to the request. The next founder message reopens.
+        await _rows().update_one(chat, {"$set": {"typed_closed": True}})
+        logger.info("outreach_typed_skipped reason=work_request")
+        return False
     since = time.time() - ANSWER_WINDOW
     claim = await _rows().update_one(
         {
-            "platform": event.platform,
-            "bot_name": bot_name,
-            "chat_id": str(event.chat_id),
+            **chat,
+            "typed_closed": None,
             "answered_at": None,
             "stopped": None,
             "$or": [{"hello_at": {"$gt": since}}, {"checkin_at": {"$gt": since}}],
@@ -238,7 +272,8 @@ async def _send(row: dict, kind: str, now: float) -> bool:
     if renderer is None:
         return False
     claim = await _rows().update_one(
-        {"uid": row["uid"], f"{kind}_at": None}, {"$set": {f"{kind}_at": now}}
+        {"uid": row["uid"], f"{kind}_at": None},
+        {"$set": {f"{kind}_at": now, "typed_closed": None}},
     )
     if not claim.modified_count:
         return False

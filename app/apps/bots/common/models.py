@@ -338,6 +338,8 @@ class BotOutreach(BaseEntity):
     answered_at: float | None = None
     stopped: str | None = None
     message_ids: list[str] = Field(default_factory=list)
+    # A request for work ends the wait for a typed answer.
+    typed_closed: bool | None = None
 
     class Settings:
         """One row per chat."""
