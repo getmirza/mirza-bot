@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 import weakref
@@ -201,13 +202,16 @@ async def onboard_or_prompt(
     ctx: BotRuntimeContext,
     event: MessageEvent | CallbackEvent,
     locale: str,
+    *,
+    answer_follows: bool = False,
 ) -> bool:
     """
     Create the account from the messenger id, or ask for the contact.
 
     Returns True when the user now has an account. Platforms that still
     require a phone, bot senders, and a USSO outage fall back to the
-    contact prompt.
+    contact prompt. ``answer_follows``: the caller goes on to answer this
+    same message, so the welcome alone does not count as its reply.
     """
     from apps.bots.common.onboarding import allows_contactless_signup
 
@@ -229,7 +233,9 @@ async def onboard_or_prompt(
         )
         return False
     async with signup_lock(event.platform, messenger_id):
-        return await _onboard_locked(ctx, event, locale, messenger_id)
+        return await _onboard_locked(
+            ctx, event, locale, messenger_id, answer_follows=answer_follows
+        )
 
 
 def signup_lock(platform: str, messenger_id: str) -> asyncio.Lock:
@@ -242,6 +248,8 @@ async def _onboard_locked(
     event: MessageEvent | CallbackEvent,
     locale: str,
     messenger_id: str,
+    *,
+    answer_follows: bool,
 ) -> bool:
     from apps.bots.common import referrals
     from apps.bots.common.onboarding import (
@@ -289,10 +297,12 @@ async def _onboard_locked(
         )
         return False
     from apps.bots.common.handlers.contact import finish_onboarding
+    from apps.bots.runtime.inbox import progress_text
 
-    await finish_onboarding(
-        event, ctx, locale, bot_user, is_new, referred=bool(referral_code)
-    )
+    with progress_text() if answer_follows else contextlib.nullcontext():
+        await finish_onboarding(
+            event, ctx, locale, bot_user, is_new, referred=bool(referral_code)
+        )
     return True
 
 
@@ -326,7 +336,7 @@ async def _require_verified(
         )
         return None
     if status == VerifiedUserStatus.needs_contact or verified is None:
-        if not await onboard_or_prompt(ctx, event, locale):
+        if not await onboard_or_prompt(ctx, event, locale, answer_follows=True):
             return None
         # Carry on with the message that started the signup.
         status, verified = await resolve_verified_user(event)
