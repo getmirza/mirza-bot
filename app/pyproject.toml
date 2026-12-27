@@ -1,6 +1,6 @@
 [project]
 name = "mirza-bot"
-version = "0.3.2"
+version = "0.3.3"
 description = "Mirza Bot — multi-messenger AI bot gateway (Telegram/Bale) with OCR, transcription, chat, webpage extraction, and credit-based billing"
 readme = "README.md"
 requires-python = ">=3.13"
@@ -24,6 +24,7 @@ dependencies = [
     # the Dockerfile installs from this file (uv.lock is not used there).
     "kurigram==2.2.26",
     "tgcrypto>=1.2.5",
+    "pypdf>=6.1.0",
 ]
 
 [dependency-groups]

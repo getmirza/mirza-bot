@@ -74,6 +74,8 @@ _NO_TARGET_CUES = re.compile(
     r"پی ?دی ?اف|pdf|ورد|word|فایل|زیرنویس|"
     # Questions about earlier files (ask_files).
     r"جزوه|آرشیو|فرستادم|فرستاده بودم|library|"
+    # Joining files (merge_files).
+    r"ادغام|یکی ?کن|یکیش|یکی ?شون|یک ?فایل|یه ?فایل|بچسب|انتهای|ترکیب|merge|combine|"
     r"language|engine|balance|credit|coin|buy|help|setting|pric|version|team|invite|"
     r"note|remember|memory|forget",
     re.IGNORECASE,
