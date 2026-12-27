@@ -16,6 +16,7 @@ from apps.ai.task_poller import start_task_poller
 from apps.ai.delivery_ledger import start_delivery_recovery
 from apps.ai.unanswered_watchdog import start_unanswered_watchdog
 from apps.ai.user_needs_assurance import start_needs_assurance
+from apps.bots.common.signup_gift import start_signup_gift_retry
 from apps.bots.bale.routes import router as bale_router
 from apps.bots.common.purchase_notify import router as purchase_notify_router
 from apps.bots.common.referral_notify import router as referral_notify_router
@@ -41,6 +42,7 @@ _INIT_FUNCTIONS = [
     start_delivery_recovery,
     start_unanswered_watchdog,
     start_needs_assurance,
+    start_signup_gift_retry,
     start_friction_judge,
 ]
 

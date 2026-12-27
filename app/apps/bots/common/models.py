@@ -46,6 +46,9 @@ class BotUser(UserOwnedEntity):
     # write again), and when they last came back. See bots/common/blocked.py.
     blocked_at: float | None = None
     returned_at: float | None = None
+    # The shop has not yet answered for this account's signup gift; the bot
+    # asks again until it does. See bots/common/signup_gift.py.
+    signup_gift_pending: bool = False
 
     class Settings(UserOwnedEntity.Settings):
         """Collection and indexes of bot users."""

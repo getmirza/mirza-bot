@@ -42,16 +42,14 @@ async def send_main_menu(
     message_key: str = "messages.start",
     name: str = "",
     extra: str = "",
-    values: dict[str, str] | None = None,
 ) -> None:
     """
     Send the main reply keyboard menu to a chat.
 
     On Telegram a ``<message_key>_rich`` text goes out as a rich message;
-    Bale, and any rich send that fails, get the plain text. ``values`` fills
-    the other placeholders of the text, already safe for HTML.
+    Bale, and any rich send that fails, get the plain text.
     """
-    values = {**(values or {}), **({"name": html.escape(name)} if name else {})}
+    values = {"name": html.escape(name)} if name else {}
     plain = text(message_key, locale=locale, **values).rstrip()
     keyboard = kb.main_menu_keyboard()
     rich_key = f"{message_key}_rich"

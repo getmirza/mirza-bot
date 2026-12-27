@@ -93,12 +93,6 @@ def _is_private_chat(event: MessageEvent | CallbackEvent) -> bool:
     return event.sender is not None and str(event.chat_id) == str(event.sender.id)
 
 
-# These welcomes say how many coins the new account got; see signup_gift.
-_WELCOMES_NAMING_SIGNUP_GIFT = frozenset(
-    {"messages.onboarding_success", "messages.onboarding_referral"}
-)
-
-
 def _welcome_key(
     is_new: bool, team_name: str | None, gifted: bool, referred: bool
 ) -> str:
@@ -112,30 +106,6 @@ def _welcome_key(
     if referred:
         return "messages.onboarding_referral"
     return "messages.onboarding_success"
-
-
-async def _signup_gift(
-    event: MessageEvent | CallbackEvent, bot_user: BotUser, is_new: bool
-) -> signup_gift.SignupGift | None:
-    """Ask for the signup gift of an account made just now."""
-    if not (is_new and bot_user.usso_user_id):
-        return None
-    return await signup_gift.grant(
-        bot_user.usso_user_id,
-        refs=[
-            f"chat:{event.platform}:{event.chat_id}",
-            f"user:{bot_user.usso_user_id}",
-        ],
-    )
-
-
-def _gift_values(
-    message_key: str, locale: str, gift: signup_gift.SignupGift | None
-) -> dict[str, str] | None:
-    """Fill the gift placeholders of the welcomes that have them."""
-    if message_key not in _WELCOMES_NAMING_SIGNUP_GIFT:
-        return None
-    return signup_gift.welcome_values(locale, gift)
 
 
 async def finish_onboarding(
@@ -159,6 +129,8 @@ async def finish_onboarding(
         ],
     )
     if is_new:
+        # Before the welcome, so the gift message comes first.
+        await signup_gift.ask(bot_user)
         try:
             from apps.bots.common.admin_notify import notify_admin_new_signup
 
@@ -169,8 +141,6 @@ async def finish_onboarding(
             logger.exception(
                 "Failed to notify admin about new signup chat=%s", event.chat_id
             )
-
-    welcome_gift = await _signup_gift(event, bot_user, is_new)
 
     invite_token = (
         await team_invites.pop_pending_invite(event.platform, messenger_id)
@@ -243,7 +213,6 @@ async def finish_onboarding(
         message_key=message_key,
         name=team_name or "",
         extra="" if message_key == "messages.onboarding_team" else balance_line,
-        values=_gift_values(message_key, locale, welcome_gift),
     )
     if trial.should_offer(is_new, message_key):
         await trial.send_offer(ctx, event.chat_id, locale)
