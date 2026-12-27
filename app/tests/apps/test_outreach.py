@@ -271,6 +271,8 @@ PAID = ("outbound", outreach.text("messages.purchase_charged", coins=100, unit="
 PACKAGES = ("outbound", "بسته‌های خرید سکه")
 HELLO = ("outbound", outreach.text("messages.outreach_hello"))
 WORKING = ("outbound", "دارم فایلت رو دریافت می‌کنم", "text", "task-1")
+# All that a free-model tap on a task leaves in the log.
+REPLAYED = ("outbound", outreach.text("messages.processing"))
 # The user's own words can hold the words of a refusal.
 QUOTING = (
     "outbound",
@@ -315,6 +317,7 @@ def joined(days_ago: float = 10) -> dict:
         ((START, WELCOME, VOICE, NO_CREDIT, FILE), "served"),
         # It was taken, and nothing came: "half way" is not known any more.
         ((START, WELCOME, VOICE, NO_CREDIT, FREE_OK), "quiet"),
+        ((START, WELCOME, VOICE, ASK_FREE, REPLAYED), "quiet"),
         # They tried again after the refusal, and that try is not known to have failed.
         ((START, WELCOME, VOICE, NO_CREDIT, VOICE, WORKING), "quiet"),
         # A refusal that offers no free way is not followed by a promise of one.
@@ -374,10 +377,30 @@ async def test_the_error_of_a_failed_task_is_not_a_result():
         "task_uid": "task-9",
         "outcome": "failed",
     })
-    await log(START, WELCOME, VOICE, ASK_FREE, WORKING, notice)
+    await log(START, WELCOME, VOICE, ASK_FREE, notice)
     assert await outreach._stage(joined(), NOON) == "wall"
     await MessageLog.get_pymongo_collection().delete_many({})
     await log(START, WELCOME, VOICE, notice)
+    assert await outreach._stage(joined(), NOON) == "quiet"
+
+
+async def test_failed_notes_still_leave_the_transcript_as_a_result():
+    """The follow-up failed, and the transcript went out under its task id."""
+    await TaskDelivery.get_pymongo_collection().insert_one({
+        "uid": uuid.uuid4().hex,
+        "task_uid": "task-1",
+        "outcome": "failed",
+        "meta_data": {"auto_structure_failed": True},
+    })
+    await log(START, WELCOME, VOICE, RESULT)
+    assert await outreach._stage(joined(), NOON) == "served"
+
+
+async def test_a_voice_logged_without_its_sender_is_still_work():
+    voice = said("inbound", "", NOON - 5 * DAY, "voice")
+    del voice["sender_is_bot"]
+    await log(START, WELCOME)
+    await MessageLog.get_pymongo_collection().insert_one(voice)
     assert await outreach._stage(joined(), NOON) == "quiet"
 
 
@@ -669,6 +692,23 @@ async def test_old_users_who_left_take_no_place_of_the_day(old_users, monkeypatc
     ):
         assert await outreach.run_once(NOON) == 1
     assert await outreach._winback_left(NOON) == 0
+
+
+async def test_an_outage_does_not_open_the_day_to_every_old_user(
+    old_users, monkeypatch
+):
+    """A send that failed may have arrived, so it keeps its place."""
+    monkeypatch.setattr(outreach, "WINBACK_PER_DAY", 2)
+    await join("9001", "9002", "9003", "9004")
+    old_users.send_inline_text.side_effect = TimeoutError()
+    for scan in range(4):
+        monkeypatch.setattr(outreach, "_remind_scan_at", 0.0)
+        monkeypatch.setattr(outreach, "_paused_until", 0.0)
+        await outreach.run_once(NOON + scan)
+    tried = await BotOutreach.get_pymongo_collection().count_documents({
+        "checkin_at": {"$ne": None}
+    })
+    assert tried == 2
 
 
 async def test_an_old_user_who_left_is_not_reported_one_by_one(old_users):

@@ -80,7 +80,13 @@ _NO_CREDIT = (
     "insufficient_quota_postpaid",
     "insufficient_quota_postpaid_detailed",
 )
-_GOES_ON = ("free_offer_accepted", "free_choice_accepted", "purchase_charged")
+# ``processing`` is all a free-model tap on a task leaves in the log.
+_GOES_ON = (
+    "free_offer_accepted",
+    "free_choice_accepted",
+    "purchase_charged",
+    "processing",
+)
 WINBACK = "winback"
 # Old users are many: a few a day, so a bad reaction shows before all got it.
 WINBACK_PER_DAY = 30
@@ -305,7 +311,7 @@ def _opens_a_line(content: str, marks: tuple[str, ...]) -> bool:
 def _gave_work(message: dict) -> bool:
     """Tell whether the user sent media, a file or a link; words can be anything."""
     kind = (message.get("content_type") or "text").lower()
-    return message.get("sender_is_bot") is False and (
+    return message.get("sender_is_bot") is not True and (
         kind in _MEDIA
         or bool(message.get("file_name"))
         or "://" in (message.get("content") or "")
@@ -352,7 +358,13 @@ async def _failed_tasks(log: list[dict]) -> set[str]:
     if not tasks:
         return set()
     failed = TaskDelivery.get_pymongo_collection().find(
-        {"task_uid": {"$in": tasks}, "outcome": "failed"}, {"task_uid": 1}
+        {
+            "task_uid": {"$in": tasks},
+            "outcome": "failed",
+            # Failed notes or a summary still deliver the transcript itself.
+            "meta_data.auto_structure_failed": {"$ne": True},
+        },
+        {"task_uid": 1},
     )
     return {row["task_uid"] async for row in failed}
 
@@ -623,11 +635,12 @@ async def _winback_left(now: float) -> int:
     """How many more old users may be reminded today; none when switched off."""
     if not Settings.outreach_winback:
         return 0
-    # A user who could not be reached got nothing, so takes no place.
+    # A user who blocked the bot got nothing, so takes no place. A failed send
+    # may have arrived, and an outage must not open the day to everyone.
     today = await _rows().count_documents({
         "source": WINBACK,
         "checkin_at": {"$gt": now - 24 * 3600},
-        "stopped": {"$nin": ["blocked", "failed"]},
+        "stopped": {"$ne": "blocked"},
     })
     return WINBACK_PER_DAY - today
 
