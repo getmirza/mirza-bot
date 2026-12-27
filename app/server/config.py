@@ -61,6 +61,9 @@ class Settings(config.Settings):
     agent_core_key: str | None = os.getenv("AGENT_CORE_KEY")
     agent_grant_secret: str | None = os.getenv("AGENT_GRANT_SECRET")
     agent_core_users: str = os.getenv("AGENT_CORE_USERS", "")
+    # Test instance only: comma-separated messenger ids this bot answers; anyone
+    # else is ignored. Empty (production) = everyone.
+    only_messenger_ids: str = os.getenv("ONLY_MESSENGER_IDS", "")
     # Founder's hello to new users (bots/common/outreach.py).
     outreach_enabled: bool = (os.getenv("OUTREACH_ENABLED") or "").lower() == "true"
     blog_automation_url: str = os.getenv(
