@@ -16,6 +16,8 @@ from apps.ai.task_poller import start_task_poller
 from apps.ai.delivery_ledger import start_delivery_recovery
 from apps.ai.unanswered_watchdog import start_unanswered_watchdog
 from apps.ai.user_needs_assurance import start_needs_assurance
+from apps.bots.agent.app_chat import recover as recover_app_chats
+from apps.bots.agent.app_chat import router as agent_app_router
 from apps.bots.agent.core_routes import router as agent_core_router
 from apps.bots.bale.routes import router as bale_router
 from apps.bots.common.purchase_notify import router as purchase_notify_router
@@ -43,6 +45,7 @@ _INIT_FUNCTIONS = [
     start_unanswered_watchdog,
     start_needs_assurance,
     start_friction_judge,
+    recover_app_chats,
 ]
 
 
@@ -100,6 +103,7 @@ for router in [
     release_notify_router,
     support_router,
     agent_core_router,
+    agent_app_router,
 ]:
     server_router.include_router(router)
 

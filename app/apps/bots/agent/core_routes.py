@@ -25,11 +25,12 @@ import httpx
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from apps.bots.agent import core, memory, runner, tools
+from apps.bots.agent import app_chat, core, memory, runner, tools
 from apps.bots.common import context, models
 from apps.bots.common import notes as saved_notes
 from apps.bots.common.audio_convert import mp3_to_ogg
 from apps.bots.common.audio_export import fetch_audio
+from apps.bots.common.billing import fetch_balance
 from apps.bots.common.delivery import deliver_md_result
 from apps.bots.common.handler_context import EventRenderer
 from apps.bots.common.keyboards import InlineButton, InlineKeyboard
@@ -287,7 +288,9 @@ class Outgoing(BaseModel):
 
 @router.post("/send")
 async def send(data: Outgoing, grant: Granted) -> dict[str, str]:
-    """Send a text to the grant's chat."""
+    """Send a text to the grant's chat, or to the app when it was asked there."""
+    if app_chat.is_app(data.reply_to):
+        return {"message_id": await app_chat.keep_text(grant, data)}
     renderer, chat_id = _chat(grant)
     reply_to = runner.message_id_of(data.reply_to) if data.reply_to else None
     if data.question:
@@ -365,13 +368,15 @@ async def send_file(
         meta = OutgoingFile.model_validate_json(unquote(x_file_meta))
     except ValueError as exc:
         raise HTTPException(status_code=422) from exc
-    renderer, chat_id = _chat(grant)
     if (
         int(request.headers.get("content-length") or MAX_FILE_BYTES + 1)
         > MAX_FILE_BYTES
     ):
         raise HTTPException(status_code=413)
     data = await request.body()
+    if app_chat.is_app(meta.reply_to):
+        return {"message_id": await app_chat.keep_file(grant, meta, data)}
+    renderer, chat_id = _chat(grant)
     target = runner.message_id_of(meta.reply_to) if meta.reply_to else None
     if meta.kind == "voice" and (voice := await mp3_to_ogg(data)) is not None:
         try:
@@ -446,9 +451,18 @@ async def _save_note(grant: core.Grant, args: dict[str, str]) -> dict[str, objec
     return {"status": str(result.status)}
 
 
+async def _balance(grant: core.Grant, _args: dict[str, str]) -> dict[str, object]:
+    return {"balance": await fetch_balance(grant.user, grant.locale, grant.workspace)}
+
+
 _DATA: dict[
     str, Callable[[core.Grant, dict[str, str]], Awaitable[dict[str, object]]]
-] = {"remember": _remember, "forget": _forget, "save_note": _save_note}
+] = {
+    "remember": _remember,
+    "forget": _forget,
+    "save_note": _save_note,
+    "balance_text": _balance,
+}
 
 
 @router.post("/action")

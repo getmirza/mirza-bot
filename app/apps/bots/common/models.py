@@ -574,6 +574,41 @@ class AgentCommand(BaseEntity):
     trace_id: str | None = None
 
 
+class AppMessage(BaseEntity):
+    """
+    One line of the agent chat as the Qalam app shows it (agent/app_chat.py).
+
+    The app reads what changed after the ``rev`` it has, so a question, its
+    answer and a file made an hour later reach it even if it was closed.
+    """
+
+    user_id: str
+    ref: str
+    role: Literal["user", "assistant"] = "assistant"
+    kind: Literal["text", "result", "file", "confirm"] = "text"
+    content: str = ""
+    title: str | None = None
+    # A question: waiting, answering, done, failed. A yes/no: open, closed.
+    state: str = "done"
+    reason: str | None = None
+    reply_to: str | None = None
+    question: str | None = None
+    file: dict | None = None
+    rev: int = 0
+    trace_id: str | None = None
+    app_version: str | None = None
+
+    class Settings:
+        """Indexes: one row per id the phone made, and reading what is new."""
+
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel([("user_id", ASCENDING), ("ref", ASCENDING)], unique=True),
+            IndexModel([("user_id", ASCENDING), ("rev", ASCENDING)]),
+            IndexModel([("state", ASCENDING)]),
+        ]
+
+
 class AgentPending(BaseEntity):
     """A command waiting for the user's tap: a choice of target or a yes."""
 

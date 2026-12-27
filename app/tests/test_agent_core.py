@@ -338,7 +338,7 @@ async def _say(event: MessageEvent, answer: object, user: str = "u1") -> tuple:
         )
     deliver = AsyncMock(return_value=SimpleNamespace(message_id=61))
     with (
-        patch.object(core, "_post", post),
+        patch.object(core, "post", post),
         patch.object(core, "deliver_md_result", deliver),
     ):
         handled = await core.try_handle(
@@ -406,7 +406,7 @@ class TestTryHandle:
             )
         )
         with (
-            patch.object(core, "_post", post),
+            patch.object(core, "post", post),
             patch.object(
                 core, "require_verified_callback", AsyncMock(return_value=("u1", None))
             ),
@@ -432,7 +432,7 @@ class TestTryHandle:
             )
 
         with (
-            patch.object(core, "_post", slow),
+            patch.object(core, "post", slow),
             patch.object(
                 core,
                 "deliver_md_result",
