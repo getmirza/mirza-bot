@@ -100,6 +100,13 @@ async def test_a_run_given_out_after_it_was_done_is_not_called_unrelated() -> No
     assert (row["state"], row["reason"]) == ("done", None)
 
 
+async def test_a_run_whose_order_was_switched_off_says_that() -> None:
+    off = {"status": "ok", "text": "", "tools": [], "reason": "switched_off"}
+    await run(Core(due(), answer=off))
+    (row,) = (await feed())["items"]
+    assert (row["state"], row["reason"]) == ("done", "switched_off")
+
+
 async def test_waiting_orders_leave_the_users_own_place_free() -> None:
     for n in range(app_chat.MAX_WAITING):
         await models.AppMessage(
