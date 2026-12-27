@@ -9,7 +9,7 @@ from apps.bots.common.events import CallbackEvent, Sender
 
 
 @pytest.mark.parametrize("action", ["summarize", "translate", None])
-def test_only_summary_offers_vote(action):
+def test_only_readable_results_offer_a_vote(action):
     token = delivery._button_facts.set(delivery._ButtonFacts())
     try:
         delivery._set_button_facts(
@@ -31,8 +31,13 @@ def test_only_summary_offers_vote(action):
             for b in row
             if b.callback_data.startswith("summary_vote:")
         ]
+        if votes:
+            # On top, where it is seen.
+            assert rows[0][0].callback_data == "summary_vote:up"
         assert votes == (
-            ["summary_vote:up", "summary_vote:down"] if action == "summarize" else []
+            ["summary_vote:up", "summary_vote:down"]
+            if action in delivery.RATEABLE_ACTIONS
+            else []
         )
     finally:
         delivery._button_facts.reset(token)

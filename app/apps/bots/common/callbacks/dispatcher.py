@@ -9,6 +9,7 @@ from apps.bots.common.audio_export import handle_audio_callback
 from apps.bots.common.callbacks.billing import handle_billing_callback
 from apps.bots.common.callbacks.chat import handle_action_callback, handle_chat_callback
 from apps.bots.common.callbacks.convert import handle_convert_callback
+from apps.ai.free_offer import handle_free_offer_callback
 from apps.bots.common.callbacks.free_choice import handle_free_choice_callback
 from apps.bots.common.callbacks.notes import handle_notes_callback
 from apps.bots.common.callbacks.prefs import handle_settings_callback
@@ -111,6 +112,11 @@ async def _handle_callback_event(
         from apps.ai.replay import handle_replay_callback
         from apps.bots.blog_automation import handle_callback as handle_blog_callback
 
+        from apps.ai import first_pages
+
+        if await first_pages.handle_callback(event, ctx, locale):
+            return
+
         if await handle_blog_callback(event, ctx) or await handle_replay_callback(
             event, ctx
         ):
@@ -139,6 +145,8 @@ async def _handle_callback_event(
         if await handle_team_callback(data, event, ctx, locale):
             return
         if await handle_free_choice_callback(data, event, ctx, locale):
+            return
+        if await handle_free_offer_callback(data, event, ctx, locale):
             return
         if await handle_billing_callback(data, event, ctx, locale):
             return

@@ -239,6 +239,8 @@ class TaskDelivery(BaseEntity):
             IndexModel([("task_uid", ASCENDING)], unique=True),
             IndexModel([("meta_data.trace_id", ASCENDING)]),
             IndexModel([("delivery_state", ASCENDING), ("retry_at", ASCENDING)]),
+            IndexModel([("meta_data.chat_id", ASCENDING), ("submitted_at", ASCENDING)]),
+            IndexModel([("meta_data.retry_of", ASCENDING)], sparse=True),
         ]
 
 
@@ -285,6 +287,73 @@ class FeedbackCase(BaseEntity):
                 ("bot_name", ASCENDING),
                 ("chat_id", ASCENDING),
             ]),
+        ]
+
+
+class FrictionFinding(BaseEntity):
+    """
+    The judged outcome of one private conversation (see apps.ai.friction).
+
+    Holds references and fixed labels, never the user's words. 90-day TTL.
+    """
+
+    episode_key: str
+    platform: str
+    bot_name: str | None = None
+    chat_id: str
+    message_id: str | None = None
+    started_at: datetime
+    ended_at: datetime
+    outcome: str
+    confident: bool = False
+    signals: list[str] = Field(default_factory=list)
+    reason: str = ""
+    version: str | None = None
+    alerted_at: datetime | None = None
+
+    class Settings:
+        """Unique identity and retention."""
+
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel([("episode_key", ASCENDING)], unique=True),
+            IndexModel(
+                [("ended_at", ASCENDING)], expireAfterSeconds=90 * 24 * 60 * 60
+            ),
+        ]
+
+
+class BotOutreach(BaseEntity):
+    """One new user the founder says hello to; see outreach.py."""
+
+    platform: str
+    bot_name: str
+    chat_id: str
+    user_id: str
+    username: str = ""
+    locale: str = "fa"
+    started_at: float
+    hello_at: float | None = None
+    checkin_at: float | None = None
+    answered_at: float | None = None
+    stopped: str | None = None
+    message_ids: list[str] = Field(default_factory=list)
+    # A request for work ends the wait for a typed answer.
+    typed_closed: bool | None = None
+
+    class Settings:
+        """One row per chat."""
+
+        indexes: ClassVar[list[IndexModel]] = [
+            *BaseEntity.Settings.indexes,
+            IndexModel(
+                [
+                    ("platform", ASCENDING),
+                    ("bot_name", ASCENDING),
+                    ("chat_id", ASCENDING),
+                ],
+                unique=True,
+            ),
         ]
 
 

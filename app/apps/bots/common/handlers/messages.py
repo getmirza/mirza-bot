@@ -10,7 +10,7 @@ from apps.ai.clients import (
     InsufficientCreditsError,
     OpenRouterCreditsExhaustedError,
 )
-from apps.bots.common import context, referrals, support, team_invites
+from apps.bots.common import context, outreach, referrals, support, team_invites
 from apps.bots.common import keyboards as kb
 from apps.bots.common.auth_gate import VerifiedUserStatus, resolve_verified_user
 from apps.bots.common.caption_classify import (
@@ -166,6 +166,7 @@ async def _handle_start_command(
     locale: str,
 ) -> None:
     """Resolve the user, optionally redeem an invite token, show the menu."""
+    await outreach.note_start(event, ctx.bot_name)
     invite_token = team_invites.parse_start_payload(text_value)
     referral_code = referrals.parse_start_payload(text_value)
     gift_code = referrals.parse_gift_payload(text_value)
@@ -411,14 +412,17 @@ async def _acknowledge_file(
     event: MessageEvent, ctx: BotRuntimeContext, locale: str, extension: str
 ) -> tuple[int | str, str | None]:
     """Send the initial async-media message and return its fixed ETA line."""
+    from apps.bots.runtime.inbox import progress_text
+
     if extension in SUPPORTED_EXTENSIONS:
         return event.message_id, None
     if hasattr(ctx.renderer, "send_upload_action"):
         await ctx.renderer.send_upload_action(event.chat_id)
     body, eta_line = await _processing_text(event, locale)
-    sent = await ctx.renderer.send_text(
-        event.chat_id, body, reply_to=event.message_id
-    )
+    with progress_text():
+        sent = await ctx.renderer.send_text(
+            event.chat_id, body, reply_to=event.message_id
+        )
     return sent_message_id(sent, event.message_id), eta_line
 
 
@@ -633,6 +637,7 @@ async def _answer_from_cached_transcript(
                 user_id=usso_uid,
                 workspace_id=workspace_id or usso_uid,
                 audit_source="cached_transcript_prompt",
+                ask_free=True,
                 locale=locale,
             )
         except (InsufficientCreditsError, OpenRouterCreditsExhaustedError) as exc:
@@ -856,6 +861,13 @@ async def _handle_chat_text(
     ):
         prebuilt["messages"] = [
             {"role": "assistant", "content": summary},
+            {"role": "user", "content": cleaned},
+        ]
+    elif not event.reply_to and (
+        note := await context.recent_activity_note(event, usso_uid)
+    ):
+        prebuilt["messages"] = [
+            {"role": "system", "content": note},
             {"role": "user", "content": cleaned},
         ]
 

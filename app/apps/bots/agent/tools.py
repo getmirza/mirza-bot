@@ -179,6 +179,29 @@ CATALOG: dict[str, Tool] = {
             True,
             button=_fixed("listen:get"),
         ),
+        Tool(
+            "convert_all_pdf",
+            "Give SEVERAL or ALL of the results already delivered in this chat "
+            "as PDF files («همه‌ی جزوه‌ها را پی‌دی‌اف کن»). kind: notes = جزوه, "
+            "summaries = خلاصه, all = everything.",
+            "output",
+            args={"kind": Arg("Which results", ("notes", "summaries", "all"))},
+        ),
+        Tool(
+            "merge_files",
+            "Join several files or results the user sent into ONE file: «ادغام کن», "
+            "«این دو تا جزوه رو یکی کن», «به انتهای اون اضافه کن», «همه رو تو یه "
+            "فایل بذار». The bot then asks which ones and in which order.",
+            "output",
+        ),
+        # --- the user's library (every file they sent before)
+        Tool(
+            "ask_files",
+            "Answer a question from the files the user sent earlier (their notes, "
+            "voices, books): 'کدوم جزوه‌ام درباره‌ی … بود', 'توی فایل‌هام درباره‌ی … "
+            "چی گفته'. Not for general knowledge.",
+            "library",
+        ),
         # --- notes
         Tool(
             "save_note",

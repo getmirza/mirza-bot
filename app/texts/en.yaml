@@ -31,6 +31,7 @@ buttons:
   my_account: "My Account"
   buy_credits: "Buy Credits"
   free_fallback_topup: "💳 Top up & pay"
+  free_offer_use: "✅ Use the free model"
   free_choice_confirm: "Confirm"
   free_choice_decline: "Decline"
   help: "Help"
@@ -85,6 +86,7 @@ buttons:
   note_delete_no: "No, keep it"
   support: "💬 Support"
   support_cancel: "Cancel"
+  outreach_answer: "✍️ Answer Mahdi"
 
 messages:
   messenger_bale: "Bale"
@@ -128,6 +130,7 @@ messages:
   auto_summary_unavailable: "The summary couldn't be prepared, but I've sent the full transcript so you can still use it."
   auto_summary_preparing_original: "Sorry, I couldn't prepare the summary. I'm sending the full transcript instead."
   link_access_denied: "I can't read this link right now. You can paste the text or send the file here so I can work on it."
+  link_login_required: "This link leads to a sign-in page, so I can't see what is inside. Send the file or paste the text here and I'll work on it. Please don't send me your password."
   youtube_transcript_language: "I couldn't find a transcript in the language spoken in this video, and I don't want to give you a wrong translation. Send the audio or video file here and I'll transcribe it from the sound."
   start: |
     Hi, welcome back 👋
@@ -263,6 +266,13 @@ messages:
     You can also message @mahdikiani on Telegram directly.
     Changed your mind? Tap Cancel.
   support_cancelled: "Support request cancelled."
+  outreach_hello: |
+    Hi, I'm Mahdi, the maker of Mirza. Welcome 🙌
+    I'd love to know what brought you here, and if anything got stuck or felt wrong, tell me straight.
+    Just reply here; I read it myself.
+  outreach_checkin: |
+    Hi, Mahdi from Mirza.
+    I haven't seen you for a few days. Was something missing or not working? Even one sentence helps.
   support_received: "Your message reached the Mirza support team as case {number}. You will get the answer right here."
   support_appended: "Your message was added to case {number} and reached the Mirza support team. You will get the answer right here."
   support_send_failed: "Your message was saved in case {number}, but it did not reach the support team just now. Please send it again in a few minutes."
@@ -283,6 +293,9 @@ messages:
   result_ready_full: "The result is ready. Use the button below to view the full version:"
   result_document_caption: "📄 Result file"
   free_fallback_notice: "⚠️ This was processed at basic (free) quality.\nYour credit has run out. Top up your account for instant, higher-quality processing."
+  free_offer_question: "Your credit has run out. I can answer now with a simpler free model. If you top up, this request runs by itself at the main quality."
+  free_offer_accepted: "OK, using the free model."
+  free_offer_waiting: "Once you top up, this runs by itself; you do not need to send it again."
   free_choice_question: "Your credit is not enough for this. So your task does not get stuck, you can use our free model instead. Its quality is lower, and your task waits in a queue, so it takes longer. Should I run it on the free model?"
   free_choice_accepted: "OK, I will run it on the free model. Your task is in the queue; I will send the result here."
   free_choice_declined: "You need to top up your account first. After topping up, send the file again so it is processed at the main quality."
@@ -375,6 +388,11 @@ messages:
   stt_engine_changed: "Speech to text now uses the {engine} model."
   insufficient_credits: "You're out of coins. Top up a bit and try again."
   openrouter_unavailable: "The AI system has run out of credits, and the admin has been notified. Please try again later."
+  first_pages_note: "You can get pages 1–{pages} now. They are charged on their own; the whole file later is made and charged from the start."
+  first_pages_button: "Make pages 1–{pages} now"
+  first_pages_started: "Making pages 1–{pages}. If you buy coins, the whole file is made automatically too."
+  first_pages_already: "That part has already started."
+  first_pages_failed: "I could not start it just now. Press the button again."
   insufficient_quota_task: "Not enough coins for this. Your balance is <b>{quota}</b> {unit} — top up and try again."
   insufficient_quota_task_detailed: "This needs about <b>{required}</b> {unit}, but you only have <b>{quota}</b> {unit}. Top up at least <b>{shortfall}</b> {unit} more and try again."
   credit_overdue: "An overdue invoice is blocking your remaining credit. Please settle the invoice first."
@@ -556,12 +574,19 @@ action_progress:
   chat_transcript: "Preparing chat"
 
 agent:
+  searching_files: "Looking through the files you sent…"
+  files_sources: "From these files:"
+  files_none: "I found nothing about this in the files you sent. Try other words, or reply to the file itself."
+  no_coins: "Not enough coins to search your files."
+  files_failed: "I could not search your files just now. Ask again shortly."
+  tool_ask_files: "Ask your files"
   working_on: "{tool} on “{title}”…"
   ask_target: "Which one?"
   pick_option: "“{title}” · {time}"
   no_target: "I need a file or a result for that. Send the file or reply to the result."
   confirm: "{tool} on “{title}” takes noticeable cost or time. Go ahead?"
   confirm_no_target: "{tool}? Are you sure?"
+  converting_all: "Sending {count} PDF files now."
   yes: "Yes, do it"
   no: "No"
   cancelled: "OK, I did not do it."
@@ -576,6 +601,18 @@ agent:
   forgot_none: "I could not find that number."
   lang_set: "Language set to {language}."
   stt_set: "Speech engine changed."
+  tool_merge_files: "Merge files"
+  merge_ask: "Which ones should I join? Tap them in the order they should follow each other, then «Merge»."
+  merge_go: "✅ Merge"
+  merge_need_two: "Choose at least two."
+  merge_none: "I need at least two PDF files or two results. Send the files, then write «merge»."
+  merge_private: "Merging files works only in a private chat with me."
+  merging: "Joining {count} items…"
+  merge_file_name: "merged"
+  merge_done: "Ready: {pages} pages, in the order you chose."
+  merge_download_failed: "I could not get one of the files. Send it again and write «merge»."
+  merge_too_big: "Together these files are over 45 MB. Choose fewer."
+  merge_broken: "Could not open «{name}»; it may have a password or be damaged."
   tool_summarize: "Summary"
   tool_structure: "Study notes"
   tool_minutes: "Minutes"
@@ -586,6 +623,7 @@ agent:
   tool_translate: "Translation"
   tool_convert_docx: "Word file"
   tool_convert_pdf: "PDF file"
+  tool_convert_all_pdf: "PDF of all"
   tool_convert_markdown: "Markdown file"
   tool_subtitle_file: "Subtitle file"
   tool_subtitle_video: "Video with subtitles"

@@ -20,7 +20,9 @@ from apps.bots.agent import config, memory, planner, session, tools
 from apps.bots.common import models, settings
 from apps.bots.common.events import CallbackEvent, MessageEvent
 from apps.bots.common.handler_context import BotRuntimeContext, event_user_id
+from apps.bots.common.keyboard_guard import NOTES_ACTIONS
 from apps.bots.common.keyboards import InlineButton, InlineKeyboard
+from utils.clients import toolkit
 from utils.i18n import text
 
 logger = logging.getLogger(__name__)
@@ -43,6 +45,16 @@ class Turn:
     platform_user_id: str | None
     command_uid: str | None = None
     event: MessageEvent | None = None
+    sentence: str = ""
+
+
+class _ToolError(Exception):
+    """A tool could not do its job: what to record and what to tell the user."""
+
+    def __init__(self, code: str, text_key: str) -> None:
+        super().__init__(code)
+        self.code = code
+        self.text_key = text_key
 
 
 def message_id_of(value: str) -> int | str:
@@ -108,6 +120,7 @@ async def try_handle(
         platform_user_id=event_user_id(event),
         command_uid=command.uid,
         event=event,
+        sentence=sentence,
     )
     reply = await session.replied_result(
         usso_uid,
@@ -121,6 +134,9 @@ async def try_handle(
         await session.recent_results(usso_uid, event.platform, event.chat_id),
         replied=event.reply_to is not None,
     )
+    if resolution.rule == "none" and not planner.may_apply_without_target(sentence):
+        await _record(command.uid, status="skipped")
+        return False
     # A user's notes belong to them alone: never read or shown in a group.
     notes = [item.text for item in await memory.items(usso_uid)] if private else []
     plan = await planner.plan(
@@ -135,7 +151,11 @@ async def try_handle(
         await _record(command.uid, status="chat", latency_ms=elapsed)
         return False
     tool = tools.CATALOG[plan.tool]
-    if tool.group == "memory" and not private:
+    # Memory and library are one person's own: never read them out in a group.
+    # A question under a replied message is about that message, not the library.
+    if (tool.group in ("memory", "library") and not private) or (
+        tool.group == "library" and event.reply_to is not None
+    ):
         await _record(command.uid, status="chat", latency_ms=elapsed)
         return False
     args = plan.args or {}
@@ -164,6 +184,11 @@ async def _dispatch(
     args: dict[str, str],
     resolution: session.Resolution,
 ) -> None:
+    if tool.name == "merge_files":
+        from apps.bots.agent import merge
+
+        await merge.ask(turn, ctx)
+        return
     target: session.Candidate | None = None
     if tool.needs_target:
         if resolution.rule == "none":
@@ -282,6 +307,10 @@ async def run_tool(
     started = time.monotonic()
     try:
         await _execute(turn, ctx, tool, args, target)
+    except _ToolError as exc:
+        await _record(turn.command_uid, status="failed", error=exc.code)
+        await _say(turn, ctx, text(exc.text_key, locale=turn.locale))
+        return
     except Exception as exc:
         logger.exception("agent.tool_failed tool=%s", tool.name)
         await _record(turn.command_uid, status="failed", error=type(exc).__name__)
@@ -347,11 +376,82 @@ async def _execute(
             turn.bot_user,
         )
         return
+    if tool.name == "ask_files":
+        await _ask_files(turn, ctx)
+        return
     await _direct(turn, ctx, tool, args)
 
 
 async def _say(turn: Turn, ctx: BotRuntimeContext, value: str) -> None:
     await ctx.renderer.send_text(turn.chat_id, value, reply_to=turn.reply_to)
+
+
+# Which actions make each kind. The file name is no guide: a result made from
+# a voice message carries no «جزوه» prefix.
+_KIND_ACTIONS = {
+    "notes": NOTES_ACTIONS,
+    "summaries": frozenset({"summarize"}),
+    "all": None,
+}
+
+
+async def _convert_all(turn: Turn, ctx: BotRuntimeContext, kind: str) -> None:
+    """Press the PDF button on each recent result of one kind, oldest first."""
+    rows = await session.recent_results(
+        turn.usso_uid,
+        turn.platform,
+        turn.chat_id,
+        limit=config.BATCH_MAX_RESULTS,
+        actions=_KIND_ACTIONS[kind],
+        within_seconds=config.BATCH_WINDOW_SECONDS,
+    )
+    if not rows:
+        await _say(turn, ctx, text("agent.no_target", locale=turn.locale))
+        return
+    await _say(turn, ctx, text("agent.converting_all", locale=turn.locale,
+                               count=len(rows)))  # fmt: skip
+    from apps.bots.common.callbacks.dispatcher import handle_callback_event
+
+    for row in reversed(rows):
+        await handle_callback_event(
+            CallbackEvent(
+                platform=turn.platform,
+                chat_id=turn.chat_id,
+                message_id=message_id_of(row.message_id),
+                data="convert:pdf",
+                sender=turn.sender,
+                metadata=turn.metadata,
+            ),
+            ctx,
+        )
+
+
+async def _ask_files(turn: Turn, ctx: BotRuntimeContext) -> None:
+    """Answer from the user's library, naming the files the answer came from."""
+    locale = turn.locale
+    await _say(turn, ctx, text("agent.searching_files", locale=locale))
+    try:
+        result = await toolkit.ask_library(
+            turn.sentence,
+            user_id=turn.usso_uid,
+            workspace_id=turn.workspace_id or turn.usso_uid,
+        )
+    except toolkit.ToolkitRequestError as exc:
+        logger.warning("agent.ask_files_failed code=%s", exc.error_code)
+        key = "no_coins" if exc.error_code == "insufficient_quota" else "files_failed"
+        raise _ToolError(exc.error_code, f"agent.{key}") from exc
+    logger.info(
+        "agent.ask_files found=%s files=%s", result["found"], result["files_used"]
+    )
+    if not result["found"]:
+        await _say(turn, ctx, text("agent.files_none", locale=locale))
+        return
+    reply = html.escape(result["answer"])
+    titles = dict.fromkeys(c["title"] for c in result["citations"] if c["title"])
+    if titles:
+        sources = "\n".join(f"• {html.escape(title)}" for title in titles)
+        reply = f"{reply}\n\n{text('agent.files_sources', locale=locale)}\n{sources}"
+    await _say(turn, ctx, reply)
 
 
 async def _direct(
@@ -370,6 +470,8 @@ async def _direct(
     elif tool.name == "set_stt_engine" and turn.platform_user_id:
         await settings.set_preferred_stt_engine(turn.platform_user_id, args["engine"])
         await _say(turn, ctx, text("agent.stt_set", locale=locale))
+    elif tool.name == "convert_all_pdf":
+        await _convert_all(turn, ctx, args["kind"])
     elif tool.name == "remember":
         stored = await memory.add(
             turn.usso_uid,

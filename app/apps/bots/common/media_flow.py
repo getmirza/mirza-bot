@@ -400,6 +400,7 @@ async def submit_ocr_url(
     workspace_id: str | None = None,
     *,
     refresh: bool = False,
+    max_pages: int | None = None,
 ) -> str | None:
     """Submit OCR for a remote file URL."""
     result = await OCRClient.submit(
@@ -409,6 +410,7 @@ async def submit_ocr_url(
         meta_data=meta_data,
         workspace_id=workspace_id,
         refresh=refresh,
+        max_pages=max_pages,
     )
     return str(result.get("uid") or result.get("id") or "") or None
 

@@ -41,6 +41,10 @@ _UNSAFE_DISPLAY_NAME_RE = re.compile(r"[\\/\x00-\x1f\x7f]+")
 
 _MAX_AUTO_TITLE_WORDS = 3
 
+# Text results the reader can rate; votes are stored per message.
+RATEABLE_ACTIONS = frozenset({"summarize", "structure", "translate"})
+
+
 @dataclass(frozen=True, slots=True)
 class _ButtonFacts:
     result: str = ""
@@ -52,7 +56,7 @@ class _ButtonFacts:
     platform: str | None = None
     clip_button: bool = False
     listen_button: bool = False
-    summary: bool = False
+    rateable: bool = False
 
 
 # What the buttons under a result depend on: the delivered text, its origin,
@@ -106,7 +110,7 @@ def _set_button_facts(
                 user_id=user_id,
             ),
             listen_button=wants_listen_button(result),
-            summary=action_name == "summarize",
+            rateable=action_name in RATEABLE_ACTIONS,
         )
     )
 
@@ -147,8 +151,9 @@ def _actions_keyboard(content_type: str, **kwargs) -> kb.InlineKeyboard:
         provider_meta=facts.provider_meta,
         task_uid=facts.task_uid,
     )
-    if facts.summary:
-        sanitized.rows.append([
+    if facts.rateable:
+        # First row: at the bottom of a dozen buttons nobody voted.
+        sanitized.rows.insert(0, [
             kb.InlineButton("👍 مفید بود", callback_data="summary_vote:up"),
             kb.InlineButton("👎 مفید نبود", callback_data="summary_vote:down"),
         ])
@@ -784,6 +789,25 @@ async def deliver_result(
     - If docx_url is provided, send DOCX file along with the result
     - processing_message_id is deleted after successful delivery.
     """
+    if free_request := getattr(result, "free_request", None):
+        from apps.ai.free_offer import offer_chat
+
+        sent = await offer_chat(
+            renderer,
+            free_request,
+            chat={
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "locale": locale,
+                "platform": getattr(renderer, "_platform", None)
+                or getattr(renderer, "platform", None)
+                or "telegram",
+                "bot_name": getattr(renderer, "_bot_name", None)
+                or getattr(renderer, "bot_name", None),
+            },
+        )
+        await _try_delete(renderer, chat_id, processing_message_id)
+        return DeliveryOutcome(message_id=getattr(sent, "message_id", sent))
     result = strip_wrapping_separators(result)
     _set_button_facts(
         result=result,

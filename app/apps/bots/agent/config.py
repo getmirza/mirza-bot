@@ -6,6 +6,9 @@ import os
 
 # Session window: how long «this» may point at the latest result.
 ACTIVE_WINDOW_SECONDS = 30 * 60
+# How far back «all of these» reaches, and how many files it may send at once.
+BATCH_WINDOW_SECONDS = 24 * 60 * 60
+BATCH_MAX_RESULTS = 10
 # Two results this close together make «this» ambiguous: ask, do not guess.
 AMBIGUITY_GAP_SECONDS = 120
 # A tap on a question must come within this time.

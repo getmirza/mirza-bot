@@ -13,6 +13,8 @@ its rows in its own collection (a ``Store``) with its own unique identity.
   submission, ``note_side_effect`` records it on the row. Work that was cut
   (shutdown, crash, lost lease) is queued again only when nothing was sent;
   otherwise it is marked ``failed`` and reported, never replayed.
+* A progress text ("receiving your file...") is not a reply: sent inside
+  ``progress_text``, it leaves the update free to be resumed.
 * A row that cannot be replayed at all (a Telegram callback query, whose id
   expires) is marked ``failed`` instead of being queued again.
 """
@@ -20,10 +22,11 @@ its rows in its own collection (a ``Store``) with its own unique identity.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -144,6 +147,7 @@ class Claim:
 
 
 _active: ContextVar[Claim | None] = ContextVar("inbox_claim", default=None)
+_in_progress_text: ContextVar[bool] = ContextVar("inbox_progress_text", default=False)
 # Rows running in this process; their lease is never reclaimed locally, even
 # if a renewal was missed while Mongo was unreachable.
 _running: set[tuple] = set()
@@ -288,6 +292,22 @@ def _own(claim: Claim) -> dict:
     return {**claim.ident, "state": "processing", "lease": claim.token}
 
 
+@contextlib.contextmanager
+def progress_text() -> Iterator[None]:
+    """
+    Send a "still working" text without counting it as the user's reply.
+
+    A file cut while it downloads has only shown such texts; if they counted,
+    it would never be resumed and the user would wait for nothing. Wrap only
+    texts that promise a later answer, never an answer or an error.
+    """
+    token = _in_progress_text.set(True)
+    try:
+        yield
+    finally:
+        _in_progress_text.reset(token)
+
+
 async def note_side_effect(kind: str) -> None:
     """
     Record, before it happens, that the current update reaches the user.
@@ -300,6 +320,9 @@ async def note_side_effect(kind: str) -> None:
     """
     claim = _active.get()
     if claim is None or claim.closed or claim.side_effect:
+        return
+    # Work that cannot be replayed keeps the mark, so a cut is still reported.
+    if _in_progress_text.get() and claim.replayable:
         return
     try:
         await claim.store.collection().update_one(

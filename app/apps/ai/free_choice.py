@@ -29,7 +29,7 @@ async def is_awaiting(task_uid: str) -> bool:
     return bool(row and row.get("processing_state") == AWAITING)
 
 
-async def awaiting_uids() -> set[str]:
+async def awaiting_uids(user_id: str | None = None) -> set[str]:
     """Return the tasks whose question is open: they wait on the user, not on us."""
     from apps.ai import delivery_ledger
 
@@ -41,6 +41,7 @@ async def awaiting_uids() -> set[str]:
                 "delivery_state": "pending",
                 # Accepted but not yet polled: that is our work again.
                 "free_choice_answered_at": None,
+                **({"user_id": user_id} if user_id else {}),
             },
         )
     )

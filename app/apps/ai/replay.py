@@ -136,7 +136,13 @@ async def _submit(
         )
     if kind == "ocr":
         return await media_flow.submit_ocr_url(
-            task["file_url"], user_id, meta, workspace_id, refresh=fresh
+            task["file_url"],
+            user_id,
+            meta,
+            workspace_id,
+            refresh=fresh,
+            # A run of only the first pages is repeated as such.
+            max_pages=task.get("max_pages"),
         )
     if kind == "webpage":
         result = await WebpageClient.submit(
@@ -194,6 +200,7 @@ async def replay_task(
     *,
     force: bool = False,
     fresh: bool = False,
+    free_approved: bool = False,
 ) -> ReplayOutcome:
     """
     Resubmit a failed task with its original delivery routing.
@@ -218,6 +225,8 @@ async def replay_task(
     if meta.get("blog_publish"):
         raise ReplayError("blog publish tasks have their own retry controls")
     meta.pop("task_uid", None)
+    if free_approved:
+        meta["free_approved"] = True
     meta["retry_of"] = task_uid
     task_lifecycle.stamp_submission(meta, replay=True)
 

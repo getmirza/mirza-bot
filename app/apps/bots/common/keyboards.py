@@ -510,8 +510,22 @@ def with_topup_cta(
     return InlineKeyboard(rows=rows)
 
 
+def free_offer_keyboard(ref: str, locale: str = "fa") -> InlineKeyboard:
+    """Use the free model for this request, or top up (it then runs by itself)."""
+    return InlineKeyboard(
+        rows=[
+            [InlineButton(button("free_offer_use", locale), callback_data=f"ffo:{ref}")],
+            [
+                InlineButton(
+                    button("free_fallback_topup", locale), callback_data="menu:purchase"
+                )
+            ],
+        ]
+    )
+
+
 def free_choice_keyboard(task_uid: str, locale: str = "fa") -> InlineKeyboard:
-    """Confirm (run on the free tier) or decline for a transcription waiting on credit."""
+    """Run on the free tier or top up, for a transcription waiting on credit."""
     return InlineKeyboard(
         rows=[[
             InlineButton(
@@ -519,8 +533,8 @@ def free_choice_keyboard(task_uid: str, locale: str = "fa") -> InlineKeyboard:
                 callback_data=f"ffc:free:{task_uid}",
             ),
             InlineButton(
-                button("free_choice_decline", locale),
-                callback_data=f"ffc:decline:{task_uid}",
+                button("free_fallback_topup", locale),
+                callback_data=f"ffc:charge:{task_uid}",
             ),
         ]]
     )

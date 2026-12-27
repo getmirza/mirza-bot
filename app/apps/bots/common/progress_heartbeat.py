@@ -58,6 +58,8 @@ async def await_with_status_heartbeat[T](
     (Telegram download, Media upload), when the task poller cannot yet send
     "still processing" updates.
     """
+    from apps.bots.runtime.inbox import progress_text
+
     interval = float(Settings.status_heartbeat_seconds or 30)
     timeout = float(Settings.file_download_timeout_seconds or 7200)
     started = time.monotonic()
@@ -86,14 +88,15 @@ async def await_with_status_heartbeat[T](
                 return await work
 
             seconds = max(1, int(time.monotonic() - started))
-            await _edit_status(
-                renderer,
-                chat_id,
-                message_id,
-                with_estimate(
-                    text(status_key, locale=locale, seconds=seconds), keep_line
-                ),
-            )
+            with progress_text():
+                await _edit_status(
+                    renderer,
+                    chat_id,
+                    message_id,
+                    with_estimate(
+                        text(status_key, locale=locale, seconds=seconds), keep_line
+                    ),
+                )
     except Exception:
         if not work.done():
             await _cancel_work(work)
