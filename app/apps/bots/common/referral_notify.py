@@ -87,10 +87,26 @@ async def gift_notice(payload: GiftNoticePayload) -> dict[str, str]:
     if locale == "fa":
         coins, days = coins.translate(_PERSIAN_DIGITS), days.translate(_PERSIAN_DIGITS)
     chat_id = int(raw_chat) if str(raw_chat).isdecimal() else raw_chat
-    await renderer.send_text(
-        chat_id,
-        text(f"messages.gift_{payload.source}", locale=locale, coins=coins, days=days),
-    )
+    try:
+        await renderer.send_text(
+            chat_id,
+            text(
+                f"messages.gift_{payload.source}",
+                locale=locale,
+                coins=coins,
+                days=days,
+            ),
+        )
+    except Exception as exc:
+        # A user who signed up in a group has no private chat with the bot
+        # yet. The gift is in their account; only this message is not sent.
+        logger.warning(
+            "Gift %s for %s not announced: %s",
+            payload.source,
+            payload.user_id,
+            type(exc).__name__,
+        )
+        return {"status": "undelivered"}
     return {"status": "sent"}
 
 

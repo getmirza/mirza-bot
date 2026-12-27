@@ -112,10 +112,11 @@ class ShopClient:
         Give a new account its signup gift, once: {granted, coins, days}.
 
         The shop gives nothing (``granted`` false) when the account already
-        has the gift. The wait is short because the welcome waits for it.
+        has the gift. The wait is short because the welcome waits for it; a
+        call cut short is asked again later.
         """
         async with service_client(
-            Settings.shop_base_url, Settings.shop_api_key, request_timeout=10.0
+            Settings.shop_base_url, Settings.shop_api_key, request_timeout=5.0
         ) as c:
             resp = await c.post("/rewards/signup-gifts", json={"user_id": user_id})
             resp.raise_for_status()

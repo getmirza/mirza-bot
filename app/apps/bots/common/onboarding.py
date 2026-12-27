@@ -167,6 +167,8 @@ async def get_or_create_bot_user_from_messenger(
                 language_code if isinstance(language_code, str) else None
             ),
             platform=event.platform,
+            # Owed from the first moment; cleared when the shop answers.
+            signup_gift_pending=True,
         )
         await bot_user.save()
         is_new = True
@@ -232,6 +234,8 @@ async def get_or_create_bot_user_from_contact(
         phone_verified=True,
         phone_number=phone_number,
         platform=event.platform,
+        # Owed from the first moment; cleared when the shop answers.
+        signup_gift_pending=True,
     )
     await bot_user.save()
     await invalidate_usso_user_cache({
