@@ -22,7 +22,7 @@ from typing import Annotated, Any, Literal
 from urllib.parse import unquote
 
 import httpx
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from apps.bots.agent import core, memory, runner, tools
@@ -94,7 +94,8 @@ def _relay(response: httpx.Response) -> Response:
 
 def _file_ref(grant: core.Grant, body: dict[str, Any]) -> dict[str, Any]:
     """Replace the storage address in an engine's answer with a signed reference."""
-    address = body.pop("storage_uri", None) or body.pop("url", None)
+    stored, url = body.pop("storage_uri", None), body.pop("url", None)
+    address = stored or url
     if address:
         body["file"] = core.sign({
             "t": "file",
@@ -147,7 +148,12 @@ async def read_task(path: str, grant: Granted) -> Response:
 
 
 @router.api_route("/engine/{path:path}", methods=["PATCH", "DELETE"])
-async def edit_library(path: str, request: Request, grant: Granted) -> Response:
+async def edit_library(
+    path: str,
+    request: Request,
+    grant: Granted,
+    body: Annotated[dict[str, Any] | None, Body()] = None,
+) -> Response:
     """Rename a source of the user's library, or take it out."""
     if _SOURCE.fullmatch(path) is None:
         raise HTTPException(status_code=404)
@@ -156,7 +162,7 @@ async def edit_library(path: str, request: Request, grant: Granted) -> Response:
             request.method,
             f"/{path}",
             params={"user_id": grant.user},
-            json=await request.json() if request.method == "PATCH" else None,
+            json=body if request.method == "PATCH" else None,
         )
     return _relay(response)
 
@@ -334,7 +340,10 @@ async def send_file(
     except ValueError as exc:
         raise HTTPException(status_code=422) from exc
     renderer, chat_id = _chat(grant)
-    if int(request.headers.get("content-length") or 0) > MAX_FILE_BYTES:
+    if (
+        int(request.headers.get("content-length") or MAX_FILE_BYTES + 1)
+        > MAX_FILE_BYTES
+    ):
         raise HTTPException(status_code=413)
     data = await request.body()
     target = runner.message_id_of(meta.reply_to) if meta.reply_to else None

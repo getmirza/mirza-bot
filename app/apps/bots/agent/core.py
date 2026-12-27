@@ -10,6 +10,7 @@ When the agent cannot be reached the old path answers instead.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -17,6 +18,7 @@ import html
 import json
 import logging
 import time
+import weakref
 from dataclasses import asdict, dataclass
 
 import httpx
@@ -39,8 +41,9 @@ logger = logging.getLogger(__name__)
 
 # Jobs outlive the message that asked for them (a long video, a restart).
 GRANT_SECONDS = 24 * 60 * 60
-# The agent stops a turn by itself after 90 seconds.
-TURN_TIMEOUT_SECONDS = 120.0
+# The agent stops a turn after 90 seconds; before it, it may still be
+# summarizing the last one (25 seconds).
+TURN_TIMEOUT_SECONDS = 150.0
 EXCERPT_CHARS = 1500
 RECENT_LIMIT = 5
 CALLBACK_PREFIX = "agc:"
@@ -70,6 +73,9 @@ class Live:
 
 # One process runs the bot, so running turns are kept in memory.
 live: dict[str, Live] = {}
+# Messages of one chat wait here for their turn, so waiting does not use up the
+# time the agent has for an answer.
+_queues: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 
 
 def enabled_for(user_id: str | None) -> bool:
@@ -110,22 +116,27 @@ def read_grant(token: str) -> Grant | None:
     return grant if enabled_for(grant.user) else None
 
 
-def _issue(turn: runner.Turn, bot_name: str, turn_id: str) -> str:
-    return sign({
-        "t": "grant",
-        **asdict(
-            Grant(
-                user=turn.usso_uid,
-                workspace=turn.workspace_id or turn.usso_uid,
-                platform=turn.platform,
-                chat=str(turn.chat_id),
-                bot=bot_name,
-                locale=turn.locale,
-                turn=turn_id,
-                exp=time.time() + GRANT_SECONDS,
-            )
-        ),
-    })
+def _issue(
+    *,
+    user: str,
+    workspace: str | None,
+    platform: str,
+    chat: object,
+    bot: str,
+    locale: str,
+    turn: str = "",
+) -> str:
+    grant = Grant(
+        user=user,
+        workspace=workspace or user,
+        platform=platform,
+        chat=str(chat),
+        bot=bot,
+        locale=locale,
+        turn=turn,
+        exp=time.time() + GRANT_SECONDS,
+    )
+    return sign({"t": "grant", **asdict(grant)})
 
 
 async def shown_message(
@@ -226,7 +237,11 @@ async def try_handle(
     live[command.uid] = Live(turn, ctx)
     try:
         async with keep_typing(ctx.renderer, event.chat_id, bot_name=ctx.bot_name):
-            result = await _ask(turn, event, ctx.bot_name, command.uid)
+            queue = _queues.setdefault(
+                f"{event.platform}:{event.chat_id}", asyncio.Lock()
+            )
+            async with queue:
+                result = await _ask(turn, event, ctx.bot_name, command.uid)
     finally:
         live.pop(command.uid, None)
     # Nothing was done for the user yet: the old path can answer, and it knows
@@ -252,11 +267,44 @@ async def try_handle(
 async def _ask(
     turn: runner.Turn, event: MessageEvent, bot_name: str, turn_id: str
 ) -> dict:
+    try:
+        body = await _body(turn, event, bot_name, turn_id)
+    except Exception as exc:
+        # Nothing was asked yet: the old path answers.
+        logger.exception("agent.core_not_asked")
+        return {"status": "failed", "reason": type(exc).__name__}
+    try:
+        response = await _post("/turn", body, TURN_TIMEOUT_SECONDS)
+        response.raise_for_status()
+        result = response.json()
+        if not isinstance(result, dict) or "status" not in result:
+            raise ValueError("not a turn")  # ruff: ignore[raise-within-try]
+    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.HTTPStatusError) as exc:
+        logger.warning("agent.core_unavailable reason=%s", type(exc).__name__)
+        return {"status": "failed", "reason": type(exc).__name__}
+    except (httpx.HTTPError, ValueError) as exc:
+        # The agent may have started work: do not answer a second time.
+        logger.warning("agent.core_lost reason=%s", type(exc).__name__)
+        return {"status": "failed", "reason": type(exc).__name__, "acted": True}
+    return result
+
+
+async def _body(
+    turn: runner.Turn, event: MessageEvent, bot_name: str, turn_id: str
+) -> dict:
     recent = await session.recent_results(
         turn.usso_uid, turn.platform, turn.chat_id, limit=RECENT_LIMIT
     )
-    body = {
-        "grant": _issue(turn, bot_name, turn_id),
+    return {
+        "grant": _issue(
+            user=turn.usso_uid,
+            workspace=turn.workspace_id,
+            platform=turn.platform,
+            chat=turn.chat_id,
+            bot=bot_name,
+            locale=turn.locale,
+            turn=turn_id,
+        ),
         "user_id": turn.usso_uid,
         "platform": turn.platform,
         "chat_id": str(turn.chat_id),
@@ -269,17 +317,6 @@ async def _ask(
             for c in recent
         ],
     }
-    try:
-        response = await _post("/turn", body, TURN_TIMEOUT_SECONDS)
-        response.raise_for_status()
-        return response.json()
-    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.HTTPStatusError) as exc:
-        logger.warning("agent.core_unavailable reason=%s", type(exc).__name__)
-        return {"status": "failed", "reason": type(exc).__name__}
-    except (httpx.HTTPError, ValueError) as exc:
-        # The agent may have started work: do not answer a second time.
-        logger.warning("agent.core_lost reason=%s", type(exc).__name__)
-        return {"status": "failed", "reason": type(exc).__name__, "acted": True}
 
 
 async def _deliver(
@@ -319,6 +356,15 @@ async def handle_callback(
     if not verified or choice not in ("yes", "no") or not enabled_for(verified[0]):
         return True
     body = {
+        # The tap may come long after the message whose grant has run out.
+        "grant": _issue(
+            user=verified[0],
+            workspace=getattr(verified[1], "telegram_workspace_id", None),
+            platform=event.platform,
+            chat=event.chat_id,
+            bot=ctx.bot_name,
+            locale=locale,
+        ),
         "user_id": verified[0],
         "platform": event.platform,
         "chat_id": str(event.chat_id),

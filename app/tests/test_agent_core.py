@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from collections.abc import Iterator
@@ -385,6 +386,48 @@ class TestTryHandle:
             ),
         ):
             assert await core.handle_callback(event.data, event, _ctx(renderer), "fa")
+        assert core.read_grant(post.await_args.args[1]["grant"]).workspace == "u1"
         assert post.await_args.args[1]["id"] == "d1"
         assert post.await_args.args[1]["yes"] is True
         assert renderer.edit_message.await_args.kwargs == {"text": "شد"}
+
+    async def test_messages_of_one_chat_are_asked_one_after_another(self) -> None:
+        running = 0
+        most = 0
+
+        async def slow(*_: object) -> httpx.Response:
+            nonlocal running, most
+            running += 1
+            most = max(most, running)
+            await asyncio.sleep(0.02)
+            running -= 1
+            return httpx.Response(
+                200, json=OK, request=httpx.Request("POST", "http://agent")
+            )
+
+        with (
+            patch.object(core, "_post", slow),
+            patch.object(
+                core,
+                "deliver_md_result",
+                AsyncMock(return_value=SimpleNamespace(message_id=61)),
+            ),
+        ):
+            done = await asyncio.gather(*(
+                core.try_handle(
+                    _event(), _ctx(_renderer()), sentence="س", usso_uid="u1",
+                    bot_user=None, workspace_id="w1", locale="fa",
+                )
+                for _ in range(3)
+            ))  # fmt: skip
+        assert done == [True, True, True]
+        assert most == 1
+
+    async def test_a_broken_store_leaves_the_message_to_the_old_path(self) -> None:
+        with patch.object(
+            core.session, "recent_results", AsyncMock(side_effect=RuntimeError("db"))
+        ):
+            assert (await _say(_event(), OK))[0] is False
+
+    async def test_an_answer_that_is_not_a_turn_is_told_not_repeated(self) -> None:
+        assert (await _say(_event(), {"x": 1}))[0] is True
