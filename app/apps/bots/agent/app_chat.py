@@ -53,6 +53,9 @@ PAGE = 100
 # little back and drops what it already has.
 OVERLAP_MS = 5_000
 _NO_CREDIT = re.compile(r"_402$")
+NO_AGENT = "No agent for this account"
+# They share one line with the messenger's messages, so a burst would block it.
+MAX_WAITING = 5
 
 Ref = Annotated[str, Path(pattern=_REF)]
 
@@ -88,7 +91,7 @@ class Person:
         return {"user_id": self.user, "platform": PLATFORM, "chat_id": self.chat}
 
 
-async def _find_person(user_id: str) -> Person | None:
+async def _find_person(user_id: str, workspace: str | None) -> Person | None:
     if not core.enabled_for(user_id):
         return None
     found = await models.BotUser.find_one({
@@ -98,10 +101,12 @@ async def _find_person(user_id: str) -> Person | None:
     })
     if found is None or not found.telegram_user_id:
         return None
-    # A private chat has its user's id.
+    # A private chat has its user's id. What is asked in the app is paid by the
+    # workspace of the app's sign-in, like everything else there, not by the team
+    # last chosen in the bot.
     return Person(
         user_id,
-        found.telegram_workspace_id,
+        workspace,
         found.telegram_user_id,
         found.preferred_language,
     )
@@ -109,9 +114,12 @@ async def _find_person(user_id: str) -> Person | None:
 
 async def _signed_in(user: Annotated[UserData, Depends(_auth)]) -> Person:
     """404 tells the app that this account has no agent: it shows its old page."""
-    person = await _find_person(str(user.uid))
+    workspace = getattr(user, "workspace_id", None)
+    person = await _find_person(str(user.uid), str(workspace) if workspace else None)
     if person is None:
-        raise HTTPException(status_code=404, detail="No agent for this account")
+        # The app knows it by these words: any other 404 (a proxy while this
+        # restarts) must not make it drop the chat.
+        raise HTTPException(status_code=404, detail=NO_AGENT)
     return person
 
 
@@ -208,7 +216,8 @@ async def _answer(row: models.AppMessage, person: Person) -> None:
         if reply:
             await _add(person.user, content=reply, reply_to=row.ref)
     except Exception as exc:
-        logger.exception("agent.app_failed")
+        # No traceback: an error report would carry the user's words with it.
+        logger.error("agent.app_failed error=%s", type(exc).__name__)  # noqa: TRY400
         result = {"status": "failed", "reason": type(exc).__name__}
         done = False
     reason = result.get("reason")
@@ -256,7 +265,7 @@ async def recover() -> None:
     async for row in models.AppMessage.find({"state": "answering"}):
         await _change(row, "answering", state="failed", reason="interrupted")
     async for row in models.AppMessage.find({"state": "waiting"}).sort("rev"):
-        person = await _find_person(row.user_id)
+        person = await _find_person(row.user_id, row.workspace_id)
         if person:
             _start(row, person)
 
@@ -281,7 +290,7 @@ async def _jobs(person: Person) -> list[dict[str, str]]:
         response.raise_for_status()
         return response.json()["jobs"]
     except (httpx.HTTPError, ValueError, KeyError):
-        logger.warning("agent.app_jobs_unknown", exc_info=True)
+        logger.warning("agent.app_jobs_unknown")
         return []
 
 
@@ -320,6 +329,9 @@ async def say(
 ) -> dict[str, object]:
     """Keep a question and start on it. Safe to repeat: it is asked once."""
     key = {"user_id": person.user, "ref": ref}
+    waiting = {"user_id": person.user, "state": "waiting", "ref": {"$ne": ref}}
+    if await _rows().count_documents(waiting) >= MAX_WAITING:  # type: ignore[attr-defined]
+        raise HTTPException(status_code=429, detail="Too many questions wait")
     row = models.AppMessage(
         **key,
         role="user",
@@ -328,6 +340,7 @@ async def say(
         rev=_now(),
         trace_id=get_trace_id(),
         app_version=x_app_version,
+        workspace_id=person.workspace,
     )
     try:
         await row.insert()
