@@ -121,12 +121,55 @@ async def test_unverified_account_counts_as_not_onboarded(
     chat = "unverified-chat"
     user = await _onboarded_user(chat)
     user.phone_verified = False
+    user.platform = "bale"  # Bale still needs the shared phone number.
     await user.save()
     await _link_request(chat, "u1", when)
 
     buckets = await _classify_window(when - timedelta(hours=1))
 
     assert _msgs(buckets["pre_onboarding"], chat) == ["u1"]
+    assert _msgs(buckets["unmet_silence"], chat) == []
+
+
+@pytest.mark.asyncio
+async def test_telegram_account_without_a_phone_is_watched(
+    db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Telegram signs up without a phone; the bot serves it, so we watch it."""
+    from apps.ai import pending_tasks
+
+    monkeypatch.setattr(pending_tasks, "all_pending", AsyncMock(return_value=[]))
+    when = datetime.now(UTC) - timedelta(days=8)
+    chat = "contactless-telegram-chat"
+    user = await _onboarded_user(chat)
+    user.phone_verified = False
+    await user.save()
+    await _link_request(chat, "t1", when)
+
+    buckets = await _classify_window(when - timedelta(hours=1))
+
+    assert _msgs(buckets["pre_onboarding"], chat) == []
+    assert _msgs(buckets["unmet_silence"], chat) == ["t1"]
+
+
+@pytest.mark.asyncio
+async def test_telegram_account_not_linked_to_usso_is_not_onboarded(
+    db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apps.ai import pending_tasks
+
+    monkeypatch.setattr(pending_tasks, "all_pending", AsyncMock(return_value=[]))
+    when = datetime.now(UTC) - timedelta(days=9)
+    chat = "unlinked-telegram-chat"
+    user = await _onboarded_user(chat)
+    user.phone_verified = False
+    user.usso_user_id = ""
+    await user.save()
+    await _link_request(chat, "n1", when)
+
+    buckets = await _classify_window(when - timedelta(hours=1))
+
+    assert _msgs(buckets["pre_onboarding"], chat) == ["n1"]
     assert _msgs(buckets["unmet_silence"], chat) == []
 
 
