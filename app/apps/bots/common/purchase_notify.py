@@ -7,12 +7,15 @@ import logging
 from decimal import Decimal, InvalidOperation
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from apps.bots.common import models
 from apps.bots.common.billing import fetch_balance, format_quota
-from apps.bots.common.renderer_registry import find_renderer, get_renderer_for_platform
+from apps.bots.common.renderer_registry import (
+    find_platform_renderer,
+    find_renderer,
+)
 from server.config import Settings
 from server.db import get_redis
 from utils.i18n import text
@@ -172,25 +175,34 @@ async def owner_payment_notice(payload: OwnerPaymentPayload) -> dict[str, str]:
     if not Settings.admin_chat_id:
         logger.warning("Owner payment notice skipped: ADMIN_CHAT_ID is not set")
         return {"status": "skipped"}
-    renderer = get_renderer_for_platform("telegram")
-    if renderer is None:
+    # No fallback to another platform: the admin id (and the buyer's phone in
+    # the message) could reach a stranger who has that id there.
+    found = find_platform_renderer("telegram")
+    if found is None:
         logger.warning(
-            "Payment %s not announced to owner: no renderer", payload.purchase_id
+            "Payment %s not announced to owner: no telegram renderer",
+            payload.purchase_id,
         )
-        return {"status": "skipped"}
+        raise HTTPException(status_code=503, detail="telegram bot is not running")
+    renderer = found[1]
     redis = get_redis()
+    claim = f"{_OWNER_CLAIM_PREFIX}{payload.purchase_id}"
     if redis is not None and not await redis.set(
-        f"{_OWNER_CLAIM_PREFIX}{payload.purchase_id}",
-        "1",
-        nx=True,
-        ex=_CLAIM_TTL_SECONDS,
+        claim, "1", nx=True, ex=_CLAIM_TTL_SECONDS
     ):
         return {"status": "duplicate"}
-    bot_user = await models.BotUser.find_one({"usso_user_id": payload.user_id})
-    contact = bot_user.phone_number if bot_user else None
-    chat_id = Settings.admin_chat_id
-    await renderer.send_text(
-        int(chat_id) if chat_id.isdecimal() else chat_id,
-        owner_payment_message(payload, contact),
-    )
+    sent = False
+    try:
+        bot_user = await models.BotUser.find_one({"usso_user_id": payload.user_id})
+        contact = bot_user.phone_number if bot_user else None
+        chat_id = Settings.admin_chat_id
+        await renderer.send_text(
+            int(chat_id) if chat_id.isdecimal() else chat_id,
+            owner_payment_message(payload, contact),
+        )
+        sent = True
+    finally:
+        # A notice that did not go out must stay sendable.
+        if not sent and redis is not None:
+            await redis.delete(claim)
     return {"status": "sent"}

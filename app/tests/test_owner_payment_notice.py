@@ -36,9 +36,9 @@ class FakeRenderer:
 @pytest.fixture
 def renderer():
     fake = FakeRenderer()
-    _renderers["OwnerTestBot"] = fake
-    yield fake
-    _renderers.pop("OwnerTestBot", None)
+    # Only this bot: other tests leave their renderers in the registry.
+    with patch.dict(_renderers, {"OwnerTestBot": fake}, clear=True):
+        yield fake
 
 
 @pytest.fixture(autouse=True)
@@ -125,3 +125,34 @@ async def test_store_purchase_shows_store_and_unknown_price(
     ((_, message),) = renderer.sent
     assert "پرداخت تازه از مایکت" in message
     assert "مبلغ: نامشخص" in message
+
+
+@pytest.mark.asyncio
+async def test_owner_message_never_goes_out_on_another_platform(
+    client: httpx.AsyncClient,
+) -> None:
+    """With only Bale live, the admin's Telegram id could be a stranger on Bale."""
+    bale = FakeRenderer()
+    bale.platform = "bale"
+    with patch.dict(_renderers, {"BaleOnlyBot": bale}, clear=True):
+        resp = await client.post(
+            "/billing/owner-payment-notice", json=PAYLOAD, headers=KEY
+        )
+
+    assert resp.status_code == 503
+    assert bale.sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_send_can_be_retried(renderer: FakeRenderer) -> None:
+    redis = MagicMock(set=AsyncMock(return_value=True), delete=AsyncMock())
+    renderer.send_text = AsyncMock(side_effect=RuntimeError("telegram down"))
+    with (
+        patch.object(purchase_notify, "get_redis", return_value=redis),
+        pytest.raises(RuntimeError),
+    ):
+        await purchase_notify.owner_payment_notice(
+            purchase_notify.OwnerPaymentPayload(**PAYLOAD)
+        )
+
+    redis.delete.assert_awaited_once_with("owner_payment:purchase-1")
