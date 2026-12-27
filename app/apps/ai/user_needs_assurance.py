@@ -785,6 +785,12 @@ async def _add_user_counts(facts: needs_report.Facts, since: datetime) -> None:
     facts.total_users = (await _cumulative_stats())["users"]
 
 
+async def _add_reminders(facts: needs_report.Facts, since: datetime) -> None:
+    from apps.bots.common import outreach
+
+    facts.reminders = await outreach.summary(since.timestamp())
+
+
 async def _report_facts(
     since: datetime,
     hours: int,
@@ -806,6 +812,7 @@ async def _report_facts(
         ("purchases", _add_purchase_counts(facts, since)),
         ("support", _add_waiting_cases(facts)),
         ("outcomes", _add_outcomes(facts, since)),
+        ("reminders", _add_reminders(facts, since)),
     ):
         try:
             await gather

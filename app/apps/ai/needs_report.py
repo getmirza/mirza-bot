@@ -34,6 +34,22 @@ _REASON_FA = {
     "link_access_denied": "لینک باز نشد",
     "link_login_required": "لینک ورود می‌خواست",
 }
+# Reminders to quiet users (bots/common/outreach.py): where they had stopped,
+# and what they answered with one tap.
+_STAGE_FA = {
+    "silent": "چیزی نفرستاده بود",
+    "served": "نتیجه گرفته بود",
+    "wall": "اعتبارش تمام شده بود",
+    "quiet": "سابقه‌اش معلوم نیست",
+}
+_WHY_FA = {
+    "quality": "نتیجه خوب نبود",
+    "price": "گران بود",
+    "confused": "نفهمید چطور کار می‌کند",
+    "no_need": "فعلاً لازم ندارد",
+    "other_tool": "ابزار دیگری دارد",
+    "mute": "پیام نده",
+}
 
 
 @dataclass
@@ -57,6 +73,7 @@ class Facts:
     total_users: int | None = None
     outcomes: Counter = field(default_factory=Counter)
     friction: list[tuple[str, str]] = field(default_factory=list)  # user, reason
+    reminders: dict[str, Any] = field(default_factory=dict)  # outreach.summary
     now: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 
@@ -262,6 +279,39 @@ def _money_and_people_lines(facts: Facts) -> list[str]:
     return lines
 
 
+def _reminder_lines(facts: Facts) -> list[str]:
+    """Reminders to quiet users: how many went, who came back, what they said."""
+    told = facts.reminders
+    sent, reasons = Counter(told.get("sent")), Counter(told.get("reasons"))
+    returned = told.get("returned") or 0
+    if not (sent or reasons or returned):
+        return []
+    bits = []
+    if sent:
+        stages = "، ".join(
+            f"{_STAGE_FA.get(stage, stage)} ×{count}"
+            for stage, count in sent.most_common()
+        )
+        bits.append(f"{sum(sent.values())} فرستاده شد ({stages})")
+    if returned:
+        bits.append(f"{returned} نفر دوباره کار فرستادند")
+    lines = [
+        "",
+        "📣 یادآوری به کاربران ساکت: " + " · ".join(bits or ["در این بازه نرفت"]),
+    ]
+    if reasons:
+        said = "، ".join(
+            f"{_WHY_FA.get(reason, reason)} ×{count}"
+            for reason, count in reasons.most_common()
+        )
+        lines.append(f"  جواب‌های یک‌لمسی: {said}")
+    lines.append(
+        f"  از ابتدا: {told.get('sent_total') or 0} یادآوری،"
+        f" {told.get('returned_total') or 0} نفر برگشتند"
+    )
+    return lines
+
+
 def compose(facts: Facts) -> str:
     """Build the report text."""
     stamp = facts.now.astimezone(TEHRAN).strftime("%H:%M")
@@ -274,6 +324,7 @@ def compose(facts: Facts) -> str:
         *_outcome_lines(facts),
         *_task_lines(facts),
         *_money_and_people_lines(facts),
+        *_reminder_lines(facts),
     ]
     if facts.total_users is not None:
         lines += ["", f"👤 کل کاربران: {facts.total_users:,}"]

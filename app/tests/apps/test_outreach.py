@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -219,3 +220,383 @@ async def test_rate_limit_stops_the_batch_and_retries_later(renderer):
     renderer.send_inline_text.side_effect = None
     assert await outreach.run_once(NOON + 30) == 0
     assert await outreach.run_once(NOON + 61) == 1
+
+
+# --- the reminder to a quiet user (owner, 2026-12-27) ----------------------
+
+
+def said(direction: str, content: str, at: float, kind: str = "text") -> dict:
+    return {
+        "uid": uuid.uuid4().hex,
+        "platform": "telegram",
+        "chat_id": CHAT,
+        "direction": direction,
+        "content": content,
+        "content_type": kind,
+        "sender_is_bot": direction == "outbound",
+        "created_at": datetime.fromtimestamp(at, UTC),
+    }
+
+
+async def log(*messages: tuple) -> None:
+    """Write a chat: (direction, content[, kind]) in order, a minute apart."""
+    rows = [
+        said(m[0], m[1], NOON - 10 * DAY + 60 * i, *m[2:])
+        for i, m in enumerate(messages)
+    ]
+    await MessageLog.get_pymongo_collection().insert_many(rows)
+
+
+START = ("inbound", "/start")
+WELCOME = ("outbound", "سلام، من میرزام 👋")
+VOICE = ("inbound", "", "voice")
+RESULT = ("outbound", "متن ویس: امروز درباره‌ی فصل سه حرف زدیم")
+NO_CREDIT = ("outbound", outreach.text("messages.free_choice_question"))
+FREE_OK = ("outbound", outreach.text("messages.free_choice_accepted"))
+PAID = ("outbound", outreach.text("messages.purchase_charged", coins=100, unit="سکه"))
+PACKAGES = ("outbound", "بسته‌های خرید سکه")
+
+
+@pytest.mark.parametrize(
+    ("chat", "stage"),
+    [
+        ((), "quiet"),
+        ((START, WELCOME), "silent"),
+        ((START, WELCOME, VOICE, RESULT), "served"),
+        ((START, WELCOME, VOICE, NO_CREDIT), "wall"),
+        ((START, WELCOME, VOICE, NO_CREDIT, PACKAGES), "wall"),
+        ((START, WELCOME, VOICE, NO_CREDIT, FREE_OK, RESULT), "served"),
+        ((START, WELCOME, VOICE, NO_CREDIT, PAID, RESULT), "served"),
+        ((START, WELCOME, VOICE, RESULT, VOICE, NO_CREDIT), "wall"),
+        ((START, WELCOME, VOICE, ("outbound", "دارم فایلت رو دریافت می‌کنم")), "quiet"),
+    ],
+)
+async def test_the_stage_is_where_the_user_stopped(chat, stage):
+    if chat:
+        await log(*chat)
+    assert await outreach._stage({"platform": "telegram", "chat_id": CHAT}) == stage
+
+
+@pytest.mark.parametrize("locale", ["fa", "en"])
+@pytest.mark.parametrize("key", outreach._NO_CREDIT)
+async def test_every_no_credit_answer_is_known(key, locale):
+    numbers = dict.fromkeys(
+        ("quota", "unit", "headroom", "debt", "required", "shortfall"), "5"
+    )
+    refusal = outreach.text(f"messages.{key}", locale=locale, **numbers)
+    await log(START, WELCOME, VOICE, ("outbound", refusal))
+    assert await outreach._stage({"platform": "telegram", "chat_id": CHAT}) == "wall"
+
+
+async def remind(renderer, *chat: tuple) -> tuple[str, list[list[str]]]:
+    """Let a user go quiet after this chat; return the reminder and its buttons."""
+    await arrive(NOON - 10 * DAY - 3600)
+    await BotOutreach.get_pymongo_collection().update_many(
+        {}, {"$set": {"hello_at": NOON - 10 * DAY}}
+    )
+    await log(*chat)
+    assert await outreach.run_once(NOON) == 1
+    _chat, body, keyboard = renderer.send_inline_text.await_args.args
+    return body, [[b.callback_data for b in row] for row in keyboard.rows]
+
+
+async def test_a_user_who_sent_nothing_is_shown_what_to_send(renderer):
+    body, buttons = await remind(renderer, START, WELCOME)
+    assert body == outreach.text("messages.outreach_remind_silent")
+    assert (await row())["stage"] == "silent"
+    # They never got a result, so they are not asked to judge one.
+    assert buttons == [
+        ["outreach:why:price"],
+        ["outreach:why:confused"],
+        ["outreach:why:no_need", "outreach:why:other_tool"],
+        ["support:hello"],
+        ["outreach:mute"],
+    ]
+
+
+async def test_a_user_who_got_a_result_can_say_it_was_not_good(renderer):
+    body, buttons = await remind(renderer, START, WELCOME, VOICE, RESULT)
+    assert body == outreach.text("messages.outreach_remind_served")
+    assert buttons[0] == ["outreach:why:quality", "outreach:why:price"]
+
+
+async def test_a_user_out_of_credit_is_told_of_the_free_model_by_its_button(renderer):
+    body, _ = await remind(renderer, START, WELCOME, VOICE, NO_CREDIT)
+    assert outreach.button("free_offer_use") in body
+    assert "{" not in body
+
+
+def tap(data: str) -> SimpleNamespace:
+    return SimpleNamespace(platform="telegram", chat_id=CHAT, data=data, message_id=5)
+
+
+def ctx() -> SimpleNamespace:
+    return SimpleNamespace(
+        bot_name="mirza",
+        renderer=SimpleNamespace(send_text=AsyncMock(), send_inline_text=AsyncMock()),
+    )
+
+
+async def test_a_tapped_reason_is_kept_and_counted_once(renderer):
+    await remind(renderer, START, WELCOME, VOICE, RESULT)
+    before = outreach.REASONS_TOTAL.value(
+        platform="telegram", stage="served", reason="price"
+    )
+    bot = ctx()
+    assert await outreach.handle_callback(tap("outreach:why:price"), bot, "fa")
+    assert await outreach.handle_callback(tap("outreach:why:price"), bot, "fa")
+    assert await outreach.handle_callback(tap("outreach:why:no_need"), bot, "fa")
+    assert (await row())["reasons"] == ["price", "no_need"]
+    after = outreach.REASONS_TOTAL.value(
+        platform="telegram", stage="served", reason="price"
+    )
+    assert after - before == 1
+    answer = bot.renderer.send_text.await_args_list[0].args[1]
+    assert outreach.button("free_offer_use") in answer
+
+
+async def test_not_good_asks_for_a_sentence_that_goes_to_the_founder(renderer):
+    from apps.bots.common import support
+
+    await remind(renderer, START, WELCOME, VOICE, RESULT)
+    assert not await support.has_pending(tap(""), "mirza")
+    await outreach.handle_callback(tap("outreach:why:quality"), ctx(), "fa")
+    assert await support.has_pending(tap(""), "mirza")
+
+
+async def test_no_more_messages_is_kept(renderer):
+    await arrive(NOON - 600)
+    bot = ctx()
+    assert await outreach.handle_callback(tap("outreach:mute"), bot, "fa")
+    assert (await row())["stopped"] == "muted"
+    assert await outreach.run_once(NOON + 3600) == 0
+    assert await outreach.run_once(NOON + 9 * DAY) == 0
+    assert bot.renderer.send_text.await_args.args[1] == outreach.text(
+        "messages.outreach_said_mute"
+    )
+
+
+async def test_a_button_that_is_not_ours_is_left_alone(renderer):
+    bot = ctx()
+    assert not await outreach.handle_callback(tap("outreach:why:spam"), bot, "fa")
+    assert not await outreach.handle_callback(tap("support:hello"), bot, "fa")
+    bot.renderer.send_text.assert_not_awaited()
+
+
+async def test_support_passes_the_tap_on(renderer):
+    from apps.bots.common import support
+
+    await remind(renderer, START, WELCOME, VOICE, RESULT)
+    assert await support.handle_callback(tap("outreach:why:no_need"), ctx(), "fa")
+    assert (await row())["reasons"] == ["no_need"]
+
+
+async def test_coming_back_is_noted_once_and_only_for_work(renderer, monkeypatch):
+    await remind(renderer, START, WELCOME, VOICE, RESULT)
+
+    def counted() -> float:
+        return outreach.RETURNS.value(platform="telegram", stage="served")
+
+    before = counted()
+    await MessageLog.get_pymongo_collection().insert_one(
+        said("inbound", "سلام", NOON + DAY)
+    )
+    monkeypatch.setattr(outreach, "_return_scan_at", 0.0)
+    await outreach.run_once(NOON + 2 * DAY)
+    assert (await row()).get("returned_at") is None
+    await MessageLog.get_pymongo_collection().insert_one(
+        said("inbound", "", NOON + 3 * DAY, "voice")
+    )
+    for _ in range(2):
+        monkeypatch.setattr(outreach, "_return_scan_at", 0.0)
+        await outreach.run_once(NOON + 4 * DAY)
+    assert (await row())["returned_at"] == NOON + 3 * DAY
+    assert counted() - before == 1
+
+
+# --- users from before the founder messages -------------------------------
+
+
+@pytest.fixture
+def old_users(renderer, monkeypatch):
+    """Three accounts from long ago, and the switch for them turned on."""
+    monkeypatch.setattr(Settings, "outreach_winback", True)
+    monkeypatch.setattr(outreach, "_winback_scan_at", 0.0)
+    with patch.object(
+        renderer_registry, "find_platform_renderer", return_value=("mirza", renderer)
+    ):
+        yield renderer
+
+
+async def join(*chats: str, days_ago: float = 90, **more: object) -> None:
+    await BotUser.get_pymongo_collection().insert_many([
+        {
+            "uid": uuid.uuid4().hex,
+            "platform": "telegram",
+            "platform_user_id": chat,
+            "created_at": datetime.fromtimestamp(NOON - days_ago * DAY, UTC),
+            **more,
+        }
+        for chat in chats
+    ])
+
+
+async def test_an_old_user_gets_the_reminder_once_and_no_hello(old_users):
+    await join(CHAT)
+    assert await outreach.run_once(NOON) == 1
+    assert await outreach.run_once(NOON + DAY) == 0
+    kept = await row()
+    assert kept["source"] == "winback"
+    assert kept["hello_at"] is None
+    assert kept["stage"] == "quiet"
+    body = old_users.send_inline_text.await_args.args[1]
+    assert body == outreach.text("messages.outreach_remind_quiet")
+
+
+async def test_old_users_are_left_alone_unless_switched_on(old_users, monkeypatch):
+    monkeypatch.setattr(Settings, "outreach_winback", False)
+    await join(CHAT)
+    assert await outreach.run_once(NOON) == 0
+    assert await row() is None
+
+
+async def test_switching_off_stops_the_old_users_already_taken_in(
+    old_users, monkeypatch
+):
+    monkeypatch.setattr(outreach, "WINBACK_PER_DAY", 1)
+    await join(CHAT, "5552")
+    assert await outreach.run_once(NOON) == 1
+    monkeypatch.setattr(Settings, "outreach_winback", False)
+    assert await outreach.run_once(NOON + 2 * DAY) == 0
+
+
+async def test_only_a_few_old_users_a_day(old_users, monkeypatch):
+    monkeypatch.setattr(outreach, "WINBACK_PER_DAY", 2)
+    await join(CHAT, "5552", "5553")
+    assert await outreach.run_once(NOON) == 2
+    assert await outreach.run_once(NOON + 3600) == 0
+    assert await outreach.run_once(NOON + DAY + 60) == 1
+
+
+async def test_blocked_recent_and_admin_accounts_are_not_taken_in(
+    old_users, monkeypatch
+):
+    monkeypatch.setattr(Settings, "admin_chat_id", "5553")
+    await join("5552", blocked_at=NOON - DAY)
+    await join("5553")
+    await join("5554", days_ago=1)
+    assert await outreach.run_once(NOON) == 0
+    assert await BotOutreach.get_pymongo_collection().count_documents({}) == 0
+
+
+async def test_an_active_old_user_is_not_reminded(old_users):
+    await join(CHAT)
+    await MessageLog.get_pymongo_collection().insert_one(
+        said("inbound", "", NOON - DAY, "voice")
+    )
+    assert await outreach.run_once(NOON) == 0
+    assert await outreach.run_once(NOON + 3 * DAY) == 1
+
+
+async def test_an_old_user_who_left_is_not_reported_one_by_one(old_users):
+    old_users.send_inline_text.side_effect = UserIsBlocked()
+    await join(CHAT)
+    with (
+        patch.object(blocked, "_tell_admin", AsyncMock()) as tell,
+        patch.object(blocked, "mark_user_blocked", AsyncMock()) as mark,
+    ):
+        assert await outreach.run_once(NOON) == 0
+    tell.assert_not_awaited()
+    mark.assert_awaited_once_with("telegram", CHAT)
+    assert (await row())["stopped"] == "blocked"
+
+
+async def test_a_new_user_still_gets_the_hello_first(old_users):
+    await arrive(NOON - 2 * 3600)
+    assert await outreach.run_once(NOON) == 1
+    body = old_users.send_inline_text.await_args.args[1]
+    assert body == outreach.text("messages.outreach_hello")
+
+
+# --- a look at the reminders, and the daily report --------------------------
+
+
+async def test_the_admin_can_look_at_every_reminder(monkeypatch):
+    monkeypatch.setattr(Settings, "admin_chat_id", CHAT)
+    bot = ctx()
+    assert await outreach.preview(start(), bot, "fa")
+    sent = bot.renderer.send_inline_text.await_args_list
+    assert [call.args[1] for call in sent] == [
+        outreach.text(
+            f"messages.outreach_remind_{stage}",
+            free_button=outreach.button("free_offer_use"),
+        )
+        for stage in outreach.STAGES
+    ]
+    data = [b.callback_data for call in sent for r in call.args[2].rows for b in r]
+    assert all(d.endswith(":p") for d in data if d.startswith("outreach:"))
+
+
+async def test_nobody_else_can_unless_the_bot_is_a_test_bot(monkeypatch):
+    monkeypatch.setattr(Settings, "admin_chat_id", "1")
+    bot = ctx()
+    assert not await outreach.preview(start(), bot, "fa")
+    bot.renderer.send_inline_text.assert_not_awaited()
+    monkeypatch.setattr(Settings, "outreach_preview", True)
+    assert await outreach.preview(start(), bot, "fa")
+
+
+async def test_a_tap_in_the_preview_answers_and_keeps_nothing(renderer):
+    from apps.bots.common import support
+
+    await arrive(NOON - 600)
+    bot = ctx()
+    assert await outreach.handle_callback(tap("outreach:why:quality:p"), bot, "fa")
+    assert await outreach.handle_callback(tap("outreach:mute:p"), bot, "fa")
+    assert bot.renderer.send_text.await_count == 2
+    kept = await row()
+    assert kept["reasons"] == []
+    assert kept.get("stopped") is None
+    assert not await support.has_pending(tap(""), "mirza")
+
+
+async def test_the_daily_report_says_what_the_reminders_did(renderer, monkeypatch):
+    from apps.ai import needs_report
+
+    await remind(renderer, START, WELCOME, VOICE, RESULT)
+    monkeypatch.setattr(outreach.time, "time", lambda: NOON + 60)
+    await outreach.handle_callback(tap("outreach:why:price"), ctx(), "fa")
+    await MessageLog.get_pymongo_collection().insert_one(
+        said("inbound", "", NOON + DAY, "voice")
+    )
+    monkeypatch.setattr(outreach, "_return_scan_at", 0.0)
+    await outreach.run_once(NOON + 2 * DAY)
+    told = await outreach.summary(NOON - 3600)
+    assert told == {
+        "sent": {"served": 1},
+        "reasons": {"price": 1},
+        "returned": 1,
+        "sent_total": 1,
+        "returned_total": 1,
+    }
+    facts = needs_report.Facts(
+        hours=24, requests=[], feedback=[], active_users=0, reminders=told
+    )
+    lines = needs_report._reminder_lines(facts)
+    assert lines[1] == (
+        "📣 یادآوری به کاربران ساکت: 1 فرستاده شد (نتیجه گرفته بود ×1)"
+        " · 1 نفر دوباره کار فرستادند"
+    )
+    assert lines[2] == "  جواب‌های یک‌لمسی: گران بود ×1"
+    assert lines[3] == "  از ابتدا: 1 یادآوری، 1 نفر برگشتند"
+    assert "📣" in needs_report.compose(facts)
+
+
+async def test_the_daily_report_is_silent_when_no_reminder_went():
+    from apps.ai import needs_report
+
+    told = await outreach.summary(NOON)
+    facts = needs_report.Facts(
+        hours=24, requests=[], feedback=[], active_users=0, reminders=told
+    )
+    assert needs_report._reminder_lines(facts) == []
