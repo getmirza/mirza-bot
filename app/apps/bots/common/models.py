@@ -345,7 +345,7 @@ class BotOutreach(BaseEntity):
     # Where the user had stopped when the reminder went out.
     stage: str | None = None
     # The one-tap answers under the reminder, and when the last one came.
-    reasons: list[str] = Field(default_factory=list)
+    reasons: dict[str, float] = Field(default_factory=dict)
     reason_at: float | None = None
     # When the user asked for work again after the reminder.
     returned_at: float | None = None

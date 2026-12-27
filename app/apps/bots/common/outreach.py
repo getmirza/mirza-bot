@@ -61,11 +61,13 @@ REASONS = ("quality", "price", "confused", "no_need", "other_tool")
 _REASON_ROWS = (("quality", "price"), ("confused",), ("no_need", "other_tool"))
 # These answers ask for a sentence more; it goes to the founder.
 _ASKS_MORE = ("quality", "other_tool")
-# The texts that say "not enough credit", and those after which the work
-# goes on anyway (the free model, a top-up).
+# "Not enough credit, the free model can do it": only after these may a
+# reminder speak of the free model. The next ones refuse without that way.
+# After the last ones the work goes on anyway (the free model, a top-up).
+_FREE_ASKED = ("free_offer_question", "free_choice_question")
 _NO_CREDIT = (
-    "free_offer_question",
-    "free_choice_question",
+    "free_choice_declined",
+    "credit_overdue",
     "insufficient_credits",
     "insufficient_quota_task",
     "insufficient_quota_task_detailed",
@@ -79,6 +81,9 @@ WINBACK_PER_DAY = 30
 WINBACK_SCAN_EVERY = 3600
 # Asking for work within this time after a reminder counts as coming back.
 RETURN_WINDOW = 14 * 24 * 3600
+# The message log is kept this long (its TTL index); older chats are unknown.
+LOG_KEPT = 30 * 24 * 3600
+_MEDIA = frozenset({"voice", "audio", "video", "document", "photo", "image"})
 RETURN_SCAN_EVERY = 600
 # The loop ticks every few seconds; who is quiet is looked at this often.
 REMIND_SCAN_EVERY = 300
@@ -273,59 +278,102 @@ def note_button(event: CallbackEvent) -> None:
 
 @functools.cache
 def _openings(*keys: str) -> tuple[str, ...]:
-    """Return how each of these texts opens, up to its first number."""
+    """Return how each of these texts opens: its first line, up to a number."""
     found = set()
     for key in keys:
         for locale in ("fa", "en"):
-            opening = re.split(r"[<{]", text(f"messages.{key}", locale), maxsplit=1)[0]
-            if opening.strip():
-                found.add(opening.strip())
+            whole = text(f"messages.{key}", locale)
+            opening = re.split(r"[<{\n]", whole, maxsplit=1)[0].strip()
+            if opening:
+                found.add(opening)
     return tuple(found)
 
 
-async def _stage(row: dict) -> str:
-    """
-    Where the user had stopped, read from what is left of their chat (30 days).
+def _opens_a_line(content: str, marks: tuple[str, ...]) -> bool:
+    """Tell whether a line starts with these words; a transcript may only hold them."""
+    return any(line.lstrip().startswith(marks) for line in content.splitlines())
 
-    ``silent``: asked for nothing. ``wall``: the last request ran out of
-    credit. ``served``: got a result. ``quiet``: the log is gone, or a request
-    got no result; nothing is claimed then.
-    """
+
+def _gave_work(message: dict) -> bool:
+    """Tell whether the user sent media, a file or a link; words can be anything."""
+    kind = (message.get("content_type") or "text").lower()
+    return message.get("sender_is_bot") is False and (
+        kind in _MEDIA
+        or bool(message.get("file_name"))
+        or "://" in (message.get("content") or "")
+    )
+
+
+def _asked(message: dict) -> bool:
+    """Work, or a written line that is neither a menu button nor a command."""
+    from apps.ai import user_needs_assurance as needs
+    from apps.bots.common.menu import resolve_menu_action
+
+    if _gave_work(message):
+        return True
+    written = (message.get("content") or "").strip()
+    return (
+        not written.startswith("/")
+        and not resolve_menu_action(written)
+        and needs.is_content_request(
+            content=written,
+            content_type=message.get("content_type"),
+            sender_is_bot=message.get("sender_is_bot"),
+        )
+    )
+
+
+def _is_result(message: dict) -> bool:
+    """Tell a file or a task's answer in words from a menu, a notice or a hello."""
     from apps.ai import user_needs_assurance as needs
 
-    no_credit, goes_on = _openings(*_NO_CREDIT), _openings(*_GOES_ON)
-    seen = asked = waiting = False
-    stage = "quiet"
+    kind = (message.get("content_type") or "text").lower()
+    if kind in _MEDIA or message.get("file_name"):
+        return True
+    return bool(message.get("task_uid")) and needs.is_satisfying_reply(
+        content=message.get("content") or "", content_type=kind
+    )
+
+
+async def _stage(row: dict, now: float) -> str:
+    """
+    Where the user had stopped; it says only what their chat log proves.
+
+    ``wall``: what they last sent was refused for credit with the free model
+    offered, and no result came after. ``served``: a result reached them.
+    ``silent``: they joined within the life of the log and sent nothing to
+    work on. ``quiet``: anything else; the reminder then claims nothing.
+    """
+    free_asked = _openings(*_FREE_ASKED)
+    refused = _openings(*_NO_CREDIT)
+    goes_on = _openings(*_GOES_ON)
+    seen = asked = served = walled = False
     log = MessageLog.get_pymongo_collection().find(
         {"platform": row["platform"], "chat_id": row["chat_id"]},
         sort=[("created_at", 1)],
     )
     async for message in log:
         seen = True
-        said = {
-            "content": message.get("content") or "",
-            "content_type": message.get("content_type"),
-            "file_name": message.get("file_name"),
-        }
+        content = message.get("content") or ""
         if message.get("direction") == "inbound":
-            if needs.is_content_request(
-                **said, sender_is_bot=message.get("sender_is_bot")
-            ):
-                asked = waiting = True
-        elif not asked:
-            continue  # the welcome and the menus are not a result
-        elif any(mark in said["content"] for mark in no_credit):
-            stage, waiting = "wall", False
-        elif any(mark in said["content"] for mark in goes_on):
-            waiting = True
-        elif waiting and needs.is_satisfying_reply(**said):
-            stage, waiting = "served", False
-    return "silent" if seen and not asked else stage
+            if _asked(message):
+                asked, walled = True, False
+        elif _opens_a_line(content, free_asked):
+            walled = True
+        elif _opens_a_line(content, goes_on):
+            walled = False
+        elif not _opens_a_line(content, refused) and _is_result(message):
+            served, walled = True, False
+    if walled:
+        return "wall"
+    if served:
+        return "served"
+    joined_in_the_log = row["started_at"] > now - LOG_KEPT
+    return "silent" if seen and joined_in_the_log and not asked else "quiet"
 
 
 def _reminder(stage: str, locale: str, mark: str = "") -> tuple[str, InlineKeyboard]:
     """Return the reminder for a stage and its buttons; the preview sets ``mark``."""
-    free = button("free_offer_use", locale)
     rows = [
         [
             InlineButton(
@@ -346,7 +394,7 @@ def _reminder(stage: str, locale: str, mark: str = "") -> tuple[str, InlineKeybo
             button("outreach_mute", locale), callback_data=f"{MUTE_CALLBACK}{mark}"
         )
     ])
-    body = text(f"messages.outreach_remind_{stage}", locale=locale, free_button=free)
+    body = text(f"messages.outreach_remind_{stage}", locale=locale)
     return body, InlineKeyboard(rows=[row for row in rows if row])
 
 
@@ -419,7 +467,7 @@ async def _send(row: dict, kind: str, now: float) -> bool:
     old = row.get("source") == WINBACK
     change = {f"{kind}_at": now, "typed_closed": None}
     if kind == "checkin":
-        stage = await _stage(row)
+        stage = await _stage(row, now)
         change["stage"] = stage
         body, keyboard = _reminder(stage, locale)
     else:
@@ -591,10 +639,12 @@ def _seconds(moment: datetime) -> float:
     return moment.timestamp()
 
 
-async def _asked_again(row: dict) -> float | None:
-    """When the user first asked for work after the reminder, if they did."""
-    from apps.ai import user_needs_assurance as needs
+async def _worked_again(row: dict) -> float | None:
+    """
+    When the user first sent work after the reminder, if they did.
 
+    A written line does not count: it is often the answer the reminder asked for.
+    """
     later = MessageLog.get_pymongo_collection().find(
         {
             "platform": row["platform"],
@@ -605,18 +655,13 @@ async def _asked_again(row: dict) -> float | None:
         sort=[("created_at", 1)],
     )
     async for message in later:
-        if needs.is_content_request(
-            content=message.get("content") or "",
-            content_type=message.get("content_type"),
-            file_name=message.get("file_name"),
-            sender_is_bot=message.get("sender_is_bot"),
-        ):
+        if _gave_work(message):
             return _seconds(message["created_at"])
     return None
 
 
 async def _note_returns(now: float) -> None:
-    """Mark the reminded users who asked for work again; every ten minutes."""
+    """Mark the reminded users who sent work again; every ten minutes."""
     global _return_scan_at
     if now < _return_scan_at:
         return
@@ -627,7 +672,7 @@ async def _note_returns(now: float) -> None:
         "returned_at": None,
     }
     async for row in _rows().find(open_rows):
-        came = await _asked_again(row)
+        came = await _worked_again(row)
         if came is None:
             continue
         marked = await _rows().update_one(
@@ -651,26 +696,28 @@ async def handle_callback(
         return False
     if not preview:
         await _note_reason(event, ctx.bot_name, reason)
-        if reason in _ASKS_MORE:
-            from apps.bots.common import support
+    said = text(f"messages.outreach_said_{reason}", locale=locale)
+    if reason not in _ASKS_MORE:
+        await ctx.renderer.send_text(event.chat_id, said)
+        return True
+    from apps.bots.common import support
 
-            await support.set_pending(event, ctx.bot_name)
-    await ctx.renderer.send_text(
-        event.chat_id,
-        text(
-            f"messages.outreach_said_{reason}",
-            locale=locale,
-            free_button=button("free_offer_use", locale),
-        ),
+    if not preview:
+        await support.set_pending(event, ctx.bot_name)
+    # Their next message goes to the founder, so they get the way out of it.
+    cancel = InlineButton(
+        button("support_cancel", locale), callback_data=support.CANCEL_CALLBACK
+    )
+    await ctx.renderer.send_inline_text(
+        event.chat_id, said, InlineKeyboard(rows=[[cancel]])
     )
     return True
 
 
 async def _note_reason(event: CallbackEvent, bot_name: str, reason: str) -> None:
-    change: dict = {
-        "$addToSet": {"reasons": reason},
-        "$set": {"reason_at": time.time()},
-    }
+    now = time.time()
+    # ``$min`` keeps the first time each reason was said, for the day's report.
+    change: dict = {"$min": {f"reasons.{reason}": now}, "$set": {"reason_at": now}}
     if reason == "mute":
         change["$set"]["stopped"] = "muted"
     before = await _rows().find_one_and_update(
@@ -681,7 +728,7 @@ async def _note_reason(event: CallbackEvent, bot_name: str, reason: str) -> None
         },
         change,
     )
-    if before is not None and reason not in (before.get("reasons") or []):
+    if before is not None and reason not in (before.get("reasons") or {}):
         REASONS_TOTAL.inc(
             platform=event.platform, stage=before.get("stage") or "quiet", reason=reason
         )
@@ -707,13 +754,15 @@ async def preview(event: MessageEvent, ctx: BotRuntimeContext, locale: str) -> b
 async def summary(since: float) -> dict:
     """Tell what the reminders did since then, and in all; for the daily report."""
     rows = _rows()
-    reminded = {"stage": {"$ne": None}}
+    # A claimed row of a user who had blocked the bot got no reminder.
+    reminded = {"stage": {"$ne": None}, "stopped": {"$nin": ["blocked", "failed"]}}
     sent: Tally = Tally()
     async for row in rows.find(reminded | {"checkin_at": {"$gt": since}}):
         sent[row["stage"]] += 1
     reasons: Tally = Tally()
     async for row in rows.find({"reason_at": {"$gt": since}}):
-        reasons.update(row.get("reasons") or [])
+        said = row.get("reasons") or {}
+        reasons.update(reason for reason, at in said.items() if at > since)
     return {
         "sent": dict(sent),
         "reasons": dict(reasons),
