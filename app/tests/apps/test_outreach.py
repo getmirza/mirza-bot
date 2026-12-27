@@ -33,6 +33,8 @@ class UserIsBlocked(Exception):  # ruff: ignore[exception-class-without-error-su
 async def clean(db, monkeypatch):
     monkeypatch.setattr(Settings, "outreach_enabled", True)
     monkeypatch.setattr(outreach, "_paused_until", 0.0)
+    for timer in ("_winback_scan_at", "_return_scan_at", "_remind_scan_at"):
+        monkeypatch.setattr(outreach, timer, 0.0)
     for model in (BotOutreach, BotUser, FeedbackCase, MessageLog):
         await model.get_pymongo_collection().delete_many({})
 
@@ -421,7 +423,6 @@ async def test_coming_back_is_noted_once_and_only_for_work(renderer, monkeypatch
 def old_users(renderer, monkeypatch):
     """Three accounts from long ago, and the switch for them turned on."""
     monkeypatch.setattr(Settings, "outreach_winback", True)
-    monkeypatch.setattr(outreach, "_winback_scan_at", 0.0)
     with patch.object(
         renderer_registry, "find_platform_renderer", return_value=("mirza", renderer)
     ):
@@ -600,3 +601,16 @@ async def test_the_daily_report_is_silent_when_no_reminder_went():
         hours=24, requests=[], feedback=[], active_users=0, reminders=told
     )
     assert needs_report._reminder_lines(facts) == []
+
+
+async def test_the_command_reaches_the_preview_and_no_one_else(monkeypatch):
+    from apps.bots.common import support
+
+    monkeypatch.setattr(Settings, "admin_chat_id", CHAT)
+    bot = ctx()
+    assert await support.handle_message(start(), bot, "/reminders", "fa")
+    assert bot.renderer.send_inline_text.await_count == len(outreach.STAGES)
+    monkeypatch.setattr(Settings, "admin_chat_id", "1")
+    stranger = ctx()
+    assert not await support.handle_message(start(), stranger, "/reminders", "fa")
+    stranger.renderer.send_inline_text.assert_not_awaited()

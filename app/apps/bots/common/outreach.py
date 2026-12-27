@@ -80,6 +80,8 @@ WINBACK_SCAN_EVERY = 3600
 # Asking for work within this time after a reminder counts as coming back.
 RETURN_WINDOW = 14 * 24 * 3600
 RETURN_SCAN_EVERY = 600
+# The loop ticks every few seconds; who is quiet is looked at this often.
+REMIND_SCAN_EVERY = 300
 # No messages at night (Tehran time).
 SEND_HOURS = range(9, 21)
 BATCH = 20
@@ -104,6 +106,7 @@ _ARABIC_LETTERS = str.maketrans("يك", "یک")
 _paused_until = 0.0
 _winback_scan_at = 0.0
 _return_scan_at = 0.0
+_remind_scan_at = 0.0
 
 _PLATFORMS = ("telegram", "bale")
 OUTREACH = REGISTRY.register(
@@ -487,6 +490,7 @@ async def _wants_checkin(row: dict, now: float) -> bool:
 
 
 async def _send_due(now: float) -> int:
+    global _remind_scan_at
     from apps.bots.common.renderer_registry import get_renderer
 
     # A bot that is not running must not fill every batch.
@@ -504,6 +508,9 @@ async def _send_due(now: float) -> int:
     }
     for row in await _rows().find(hello_due).to_list(length=BATCH):
         sent += await _send(row, "hello", now)
+    if now < _remind_scan_at:
+        return sent
+    _remind_scan_at = now + REMIND_SCAN_EVERY
     checkin_due = base | {
         "checkin_at": None,
         "$or": [{"hello_at": {"$lte": now - QUIET_AFTER}}, {"source": WINBACK}],
