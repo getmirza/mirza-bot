@@ -6,6 +6,8 @@ import logging
 from datetime import UTC, datetime
 from typing import Literal
 
+import httpx
+
 from server.config import Settings
 from utils.clients.toolkit import toolkit_client
 
@@ -70,6 +72,15 @@ async def emit_job_event(
                 headers={"X-Mirza-Events-Key": api_key},
             )
             response.raise_for_status()
+    except httpx.TransportError:
+        # ai-toolkit restarting (every deploy) or busy: the event is lost, the
+        # user's job is not affected. Not a code error.
+        logger.warning(
+            "Unable to emit insight event %s for job %s",
+            event_type,
+            job_id,
+            exc_info=True,
+        )
     except Exception:
         # Observability must not turn a completed user job into a failure.
         logger.exception(
