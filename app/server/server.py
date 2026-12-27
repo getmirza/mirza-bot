@@ -19,6 +19,7 @@ from apps.ai.user_needs_assurance import start_needs_assurance
 from apps.bots.agent.app_chat import recover as recover_app_chats
 from apps.bots.agent.app_chat import router as agent_app_router
 from apps.bots.agent.core_routes import router as agent_core_router
+from apps.bots.agent.standing import start_standing_orders
 from apps.bots.bale.routes import router as bale_router
 from apps.bots.common.purchase_notify import router as purchase_notify_router
 from apps.bots.common.referral_notify import router as referral_notify_router
@@ -46,6 +47,7 @@ _INIT_FUNCTIONS = [
     start_needs_assurance,
     start_friction_judge,
     recover_app_chats,
+    start_standing_orders,
 ]
 
 

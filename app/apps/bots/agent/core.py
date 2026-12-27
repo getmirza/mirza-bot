@@ -145,6 +145,22 @@ def issue(
     return sign({"t": "grant", **asdict(grant)})
 
 
+def renew(token: str) -> tuple[Grant, str] | None:
+    """
+    Return an old grant and a fresh one with the same rights.
+
+    For a standing order: it keeps the grant of the message that made it, which
+    names the user and who pays, and only this bot can have signed it.
+    """
+    value = unsign(token)
+    if value is None or value.get("t") != "grant" or not enabled_for(value["user"]):
+        return None
+    names = ("user", "workspace", "platform", "chat", "bot", "locale")
+    fresh = issue(**{name: value[name] for name in names})
+    grant = read_grant(fresh)
+    return (grant, fresh) if grant else None
+
+
 def is_own_document(artifact: models.Artifact) -> bool:
     """Return whether this is a file the user sent, kept by the bot."""
     return artifact.source_type == "document" and bool(artifact.mime_type)

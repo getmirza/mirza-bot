@@ -597,6 +597,10 @@ class AppMessage(BaseEntity):
     rev: int = 0
     trace_id: str | None = None
     app_version: str | None = None
+    # What the agent did for a question, as the user may see it.
+    steps: list[dict] | None = None
+    # The standing order behind it and this run of it: nobody typed such a row.
+    order: str | None = None
     # Who pays for a question: kept, for one that is asked after a restart.
     workspace_id: str | None = None
 
