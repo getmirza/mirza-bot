@@ -227,7 +227,9 @@ async def test_rate_limit_stops_the_batch_and_retries_later(renderer):
 # --- the reminder to a quiet user (owner, 2026-12-27) ----------------------
 
 
-def said(direction: str, content: str, at: float, kind: str = "text") -> dict:
+def said(
+    direction: str, content: str, at: float, kind: str = "text", task: str = ""
+) -> dict:
     return {
         "uid": uuid.uuid4().hex,
         "platform": "telegram",
@@ -237,11 +239,11 @@ def said(direction: str, content: str, at: float, kind: str = "text") -> dict:
         "content_type": kind,
         "sender_is_bot": direction == "outbound",
         "created_at": datetime.fromtimestamp(at, UTC),
-    }
+    } | ({"task_uid": task} if task else {})
 
 
 async def log(*messages: tuple) -> None:
-    """Write a chat: (direction, content[, kind]) in order, a minute apart."""
+    """Write a chat: (direction, content[, kind[, task]]) in order, a minute apart."""
     rows = [
         said(m[0], m[1], NOON - 10 * DAY + 60 * i, *m[2:])
         for i, m in enumerate(messages)
@@ -252,11 +254,32 @@ async def log(*messages: tuple) -> None:
 START = ("inbound", "/start")
 WELCOME = ("outbound", "سلام، من میرزام 👋")
 VOICE = ("inbound", "", "voice")
-RESULT = ("outbound", "متن ویس: امروز درباره‌ی فصل سه حرف زدیم")
+# A task's answer in words, and one as a file.
+RESULT = ("outbound", "متن ویس: امروز درباره‌ی فصل سه حرف زدیم", "text", "task-1")
+FILE = ("outbound", "📄 فایل پاسخ", "document")
 NO_CREDIT = ("outbound", outreach.text("messages.free_choice_question"))
+ASK_FREE = ("outbound", outreach.text("messages.free_offer_question"))
+REFUSED = ("outbound", outreach.text("messages.insufficient_credits"))
 FREE_OK = ("outbound", outreach.text("messages.free_choice_accepted"))
 PAID = ("outbound", outreach.text("messages.purchase_charged", coins=100, unit="سکه"))
 PACKAGES = ("outbound", "بسته‌های خرید سکه")
+HELLO = ("outbound", outreach.text("messages.outreach_hello"))
+WORKING = ("outbound", "دارم فایلت رو دریافت می‌کنم", "text", "task-1")
+# The user's own words can hold the words of a refusal.
+QUOTING = (
+    "outbound",
+    "متن ویس: گفت " + outreach.text("messages.free_choice_question"),
+    "text",
+    "task-1",
+)
+
+
+def joined(days_ago: float = 10) -> dict:
+    return {
+        "platform": "telegram",
+        "chat_id": CHAT,
+        "started_at": NOON - days_ago * DAY,
+    }
 
 
 @pytest.mark.parametrize(
@@ -265,29 +288,63 @@ PACKAGES = ("outbound", "بسته‌های خرید سکه")
         ((), "quiet"),
         ((START, WELCOME), "silent"),
         ((START, WELCOME, VOICE, RESULT), "served"),
+        ((START, WELCOME, VOICE, FILE), "served"),
         ((START, WELCOME, VOICE, NO_CREDIT), "wall"),
+        ((START, WELCOME, VOICE, ASK_FREE), "wall"),
         ((START, WELCOME, VOICE, NO_CREDIT, PACKAGES), "wall"),
         ((START, WELCOME, VOICE, NO_CREDIT, FREE_OK, RESULT), "served"),
         ((START, WELCOME, VOICE, NO_CREDIT, PAID, RESULT), "served"),
         ((START, WELCOME, VOICE, RESULT, VOICE, NO_CREDIT), "wall"),
-        ((START, WELCOME, VOICE, ("outbound", "دارم فایلت رو دریافت می‌کنم")), "quiet"),
+        ((START, WELCOME, VOICE, WORKING), "quiet"),
+        # The free model was taken and the answer came, with no "accepted" line.
+        ((START, WELCOME, VOICE, ASK_FREE, WORKING, RESULT), "served"),
+        ((START, WELCOME, VOICE, NO_CREDIT, FILE), "served"),
+        # It was taken, and nothing came: "half way" is not known any more.
+        ((START, WELCOME, VOICE, NO_CREDIT, FREE_OK), "quiet"),
+        # They tried again after the refusal, and that try is not known to have failed.
+        ((START, WELCOME, VOICE, NO_CREDIT, VOICE, WORKING), "quiet"),
+        # A refusal that offers no free way is not followed by a promise of one.
+        ((START, WELCOME, VOICE, REFUSED), "quiet"),
+        ((START, WELCOME, VOICE, RESULT, VOICE, REFUSED), "served"),
+        ((START, WELCOME, VOICE, QUOTING), "served"),
+        # Menu buttons, commands and what the bot says by itself are not work.
+        ((START, WELCOME, ("inbound", "تعرفه و قیمت‌ها"), PACKAGES), "silent"),
+        (
+            (START, WELCOME, ("inbound", outreach.button("buy_credits")), PACKAGES),
+            "silent",
+        ),
+        ((START, WELCOME, ("inbound", "/support"), PACKAGES), "silent"),
+        ((START, WELCOME, HELLO), "silent"),
+        ((START, WELCOME, VOICE, WORKING, HELLO), "quiet"),
+        ((START, WELCOME, VOICE, ("outbound", "الان نشد، دوباره بفرست")), "quiet"),
+        # A written question is a try, so "you sent nothing" is not said.
+        ((START, WELCOME, ("inbound", "میرزا چه کارهایی می‌کنه؟"), PACKAGES), "quiet"),
     ],
 )
-async def test_the_stage_is_where_the_user_stopped(chat, stage):
+async def test_the_stage_says_only_what_the_log_proves(chat, stage):
     if chat:
         await log(*chat)
-    assert await outreach._stage({"platform": "telegram", "chat_id": CHAT}) == stage
+    assert await outreach._stage(joined(), NOON) == stage
+
+
+async def test_an_old_account_is_never_told_it_sent_nothing():
+    """The log is 30 days long; before that the user may have worked a lot."""
+    await log(START, WELCOME)
+    assert await outreach._stage(joined(days_ago=200), NOON) == "quiet"
+    assert await outreach._stage(joined(days_ago=29), NOON) == "silent"
 
 
 @pytest.mark.parametrize("locale", ["fa", "en"])
-@pytest.mark.parametrize("key", outreach._NO_CREDIT)
+@pytest.mark.parametrize("key", outreach._FREE_ASKED + outreach._NO_CREDIT)
 async def test_every_no_credit_answer_is_known(key, locale):
+    """None of them is taken for a result; only the free offers make a wall."""
     numbers = dict.fromkeys(
         ("quota", "unit", "headroom", "debt", "required", "shortfall"), "5"
     )
     refusal = outreach.text(f"messages.{key}", locale=locale, **numbers)
-    await log(START, WELCOME, VOICE, ("outbound", refusal))
-    assert await outreach._stage({"platform": "telegram", "chat_id": CHAT}) == "wall"
+    await log(START, WELCOME, VOICE, ("outbound", refusal, "text", "task-1"))
+    wall = "wall" if key in outreach._FREE_ASKED else "quiet"
+    assert await outreach._stage(joined(), NOON) == wall
 
 
 async def remind(renderer, *chat: tuple) -> tuple[str, list[list[str]]]:
@@ -322,10 +379,25 @@ async def test_a_user_who_got_a_result_can_say_it_was_not_good(renderer):
     assert buttons[0] == ["outreach:why:quality", "outreach:why:price"]
 
 
-async def test_a_user_out_of_credit_is_told_of_the_free_model_by_its_button(renderer):
+async def test_a_user_out_of_credit_is_told_of_the_free_model(renderer):
     body, _ = await remind(renderer, START, WELCOME, VOICE, NO_CREDIT)
-    assert outreach.button("free_offer_use") in body
-    assert "{" not in body
+    assert body == outreach.text("messages.outreach_remind_wall")
+    assert (await row())["stage"] == "wall"
+
+
+@pytest.mark.parametrize("locale", ["fa", "en"])
+def test_no_text_names_a_button_the_user_may_not_see(locale):
+    """Two keyboards offer the free model, each with its own label."""
+    labels = [
+        outreach.button(key, locale)
+        for key in ("free_offer_use", "free_choice_confirm")
+    ]
+    keys = [f"outreach_remind_{stage}" for stage in outreach.STAGES]
+    keys += [f"outreach_said_{reason}" for reason in (*outreach.REASONS, "mute")]
+    for key in keys:
+        body = outreach.text(f"messages.{key}", locale=locale)
+        assert "{" not in body, key
+        assert not any(label in body for label in labels), key
 
 
 def tap(data: str) -> SimpleNamespace:
@@ -348,13 +420,13 @@ async def test_a_tapped_reason_is_kept_and_counted_once(renderer):
     assert await outreach.handle_callback(tap("outreach:why:price"), bot, "fa")
     assert await outreach.handle_callback(tap("outreach:why:price"), bot, "fa")
     assert await outreach.handle_callback(tap("outreach:why:no_need"), bot, "fa")
-    assert (await row())["reasons"] == ["price", "no_need"]
+    assert sorted((await row())["reasons"]) == ["no_need", "price"]
     after = outreach.REASONS_TOTAL.value(
         platform="telegram", stage="served", reason="price"
     )
     assert after - before == 1
     answer = bot.renderer.send_text.await_args_list[0].args[1]
-    assert outreach.button("free_offer_use") in answer
+    assert answer == outreach.text("messages.outreach_said_price")
 
 
 async def test_not_good_asks_for_a_sentence_that_goes_to_the_founder(renderer):
@@ -362,8 +434,15 @@ async def test_not_good_asks_for_a_sentence_that_goes_to_the_founder(renderer):
 
     await remind(renderer, START, WELCOME, VOICE, RESULT)
     assert not await support.has_pending(tap(""), "mirza")
-    await outreach.handle_callback(tap("outreach:why:quality"), ctx(), "fa")
+    bot = ctx()
+    await outreach.handle_callback(tap("outreach:why:quality"), bot, "fa")
     assert await support.has_pending(tap(""), "mirza")
+    # Their next message is taken for the founder, so they can call it off.
+    _chat, body, keyboard = bot.renderer.send_inline_text.await_args.args
+    assert body == outreach.text("messages.outreach_said_quality")
+    assert [[b.callback_data for b in r] for r in keyboard.rows] == [
+        [support.CANCEL_CALLBACK]
+    ]
 
 
 async def test_no_more_messages_is_kept(renderer):
@@ -390,7 +469,7 @@ async def test_support_passes_the_tap_on(renderer):
 
     await remind(renderer, START, WELCOME, VOICE, RESULT)
     assert await support.handle_callback(tap("outreach:why:no_need"), ctx(), "fa")
-    assert (await row())["reasons"] == ["no_need"]
+    assert list((await row())["reasons"]) == ["no_need"]
 
 
 async def test_coming_back_is_noted_once_and_only_for_work(renderer, monkeypatch):
@@ -400,8 +479,9 @@ async def test_coming_back_is_noted_once_and_only_for_work(renderer, monkeypatch
         return outreach.RETURNS.value(platform="telegram", stage="served")
 
     before = counted()
+    # The sentence the reminder asked for is an answer, not a return.
     await MessageLog.get_pymongo_collection().insert_one(
-        said("inbound", "سلام", NOON + DAY)
+        said("inbound", "نتیجه‌ی فایل آخرم خیلی غلط داشت", NOON + DAY)
     )
     monkeypatch.setattr(outreach, "_return_scan_at", 0.0)
     await outreach.run_once(NOON + 2 * DAY)
@@ -554,9 +634,10 @@ async def test_a_tap_in_the_preview_answers_and_keeps_nothing(renderer):
     bot = ctx()
     assert await outreach.handle_callback(tap("outreach:why:quality:p"), bot, "fa")
     assert await outreach.handle_callback(tap("outreach:mute:p"), bot, "fa")
-    assert bot.renderer.send_text.await_count == 2
+    assert bot.renderer.send_inline_text.await_count == 1
+    assert bot.renderer.send_text.await_count == 1
     kept = await row()
-    assert kept["reasons"] == []
+    assert kept["reasons"] == {}
     assert kept.get("stopped") is None
     assert not await support.has_pending(tap(""), "mirza")
 
@@ -591,6 +672,30 @@ async def test_the_daily_report_says_what_the_reminders_did(renderer, monkeypatc
     assert lines[2] == "  جواب‌های یک‌لمسی: گران بود ×1"
     assert lines[3] == "  از ابتدا: 1 یادآوری، 1 نفر برگشتند"
     assert "📣" in needs_report.compose(facts)
+
+
+async def test_the_report_does_not_count_a_reminder_nobody_got(old_users):
+    old_users.send_inline_text.side_effect = UserIsBlocked()
+    await join(CHAT)
+    with (
+        patch.object(blocked, "_tell_admin", AsyncMock()),
+        patch.object(blocked, "mark_user_blocked", AsyncMock()),
+    ):
+        await outreach.run_once(NOON)
+    told = await outreach.summary(NOON - 3600)
+    assert told["sent"] == {}
+    assert told["sent_total"] == 0
+
+
+async def test_a_reason_is_counted_on_the_day_it_was_said(renderer, monkeypatch):
+    await remind(renderer, START, WELCOME, VOICE, RESULT)
+    monkeypatch.setattr(outreach.time, "time", lambda: NOON + 60)
+    await outreach.handle_callback(tap("outreach:why:price"), ctx(), "fa")
+    monkeypatch.setattr(outreach.time, "time", lambda: NOON + DAY + 60)
+    await outreach.handle_callback(tap("outreach:why:no_need"), ctx(), "fa")
+    await outreach.handle_callback(tap("outreach:why:price"), ctx(), "fa")
+    assert (await outreach.summary(NOON))["reasons"] == {"price": 1, "no_need": 1}
+    assert (await outreach.summary(NOON + DAY))["reasons"] == {"no_need": 1}
 
 
 async def test_the_daily_report_is_silent_when_no_reminder_went():

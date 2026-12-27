@@ -278,7 +278,7 @@ messages:
     Just reply here; I read it myself.
   outreach_remind_silent: |
     Hi, Mahdi from Mirza.
-    You opened the bot but have not sent anything yet. Send a voice message, an audio file or a photo of your notes, and I will write out the text.
+    You opened the bot but have not sent a voice message or a file yet. Send a voice message, an audio file or a photo of your notes, and Mirza writes out the text.
     If something stopped you, tap a button below to tell me what.
   outreach_remind_served: |
     Hi, Mahdi from Mirza.
@@ -286,15 +286,15 @@ messages:
     If you no longer use it, tap a button below to tell me why; that is what I want to fix.
   outreach_remind_wall: |
     Hi, Mahdi from Mirza.
-    Last time your credit ran out and the work stopped half way. I can also turn voice and audio into text with the free model; its quality is lower and it takes longer. Send the file again and tap «{free_button}».
-    If it was something else, tap a button below.
+    Last time your credit ran out and the work stopped half way. Send it again; when Mirza offers the free model, accept it and it is done without a top-up. Its quality is lower and it takes longer.
+    If something else stopped you, tap a button below to tell me what.
   outreach_remind_quiet: |
     Hi, I'm Mahdi, the maker of Mirza.
-    You haven't been here for a while. I am still here: send a voice message, an audio file or a photo of your notes, and I will write out the text.
+    You haven't been here for a while. Mirza is still here: send a voice message, an audio file or a photo of your notes, and it writes out the text.
     If you no longer use it, tap a button below to tell me why; that is what I want to fix.
-  outreach_said_quality: "Thank you for saying it straight. If you write which file it was or what was wrong with it, I will look at it myself. Just write it here."
-  outreach_said_price: "Thank you for telling me. When your credit runs out, I can still turn voice and audio into text with the free model; its quality is lower and it takes longer. Send the file and tap «{free_button}»."
-  outreach_said_confused: "Fair enough, it should be simpler. Here is all of it: send a voice message, an audio file, a video, a photo or a link here and I write out the text. For a summary, notes or a translation, tap the buttons under the answer. If you get stuck, tap «💬 Support»."
+  outreach_said_quality: "Thank you for saying it straight. If you write which file it was or what was wrong with it, it reaches me myself. Just write it here."
+  outreach_said_price: "Thank you for telling me. When your credit runs out, voice and audio can still be turned into text with the free model; its quality is lower and it takes longer. Send the file and, when Mirza offers the free model, accept it."
+  outreach_said_confused: "Fair enough, it should be simpler. Here is all of it: send a voice message, an audio file, a video, a photo or a link here and Mirza writes out the text. For a summary, notes or a translation, tap the buttons under the answer. If you get stuck, tap «💬 Support»."
   outreach_said_no_need: "All right 🙏 I am here whenever you need it."
   outreach_said_other_tool: "Thank you for telling me. If you write which tool and what it does better for you, it helps me improve Mirza. Just write it here."
   outreach_said_mute: "All right, no more messages from me. Send your work here whenever you like."
