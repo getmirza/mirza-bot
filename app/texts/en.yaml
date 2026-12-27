@@ -87,6 +87,12 @@ buttons:
   support: "💬 Support"
   support_cancel: "Cancel"
   outreach_answer: "✍️ Answer Mahdi"
+  outreach_why_quality: "The result was not good"
+  outreach_why_price: "Too expensive"
+  outreach_why_confused: "I did not get how it works"
+  outreach_why_no_need: "No need for now"
+  outreach_why_other_tool: "I use another tool"
+  outreach_mute: "🔕 No more messages"
 
 messages:
   messenger_bale: "Bale"
@@ -270,9 +276,28 @@ messages:
     Hi, I'm Mahdi, the maker of Mirza. Welcome 🙌
     I'd love to know what brought you here, and if anything got stuck or felt wrong, tell me straight.
     Just reply here; I read it myself.
-  outreach_checkin: |
+  outreach_remind_silent: |
     Hi, Mahdi from Mirza.
-    I haven't seen you for a few days. Was something missing or not working? Even one sentence helps.
+    You opened the bot but have not sent anything yet. Send a voice message, an audio file or a photo of your notes, and I will write out the text.
+    If something stopped you, tap a button below to tell me what.
+  outreach_remind_served: |
+    Hi, Mahdi from Mirza.
+    You used Mirza before and I haven't seen you for a while. Whenever you have a new voice message, file or handout, send it here.
+    If you no longer use it, tap a button below to tell me why; that is what I want to fix.
+  outreach_remind_wall: |
+    Hi, Mahdi from Mirza.
+    Last time your credit ran out and the work stopped half way. I can also turn voice and audio into text with the free model; its quality is lower and it takes longer. Send the file again and tap «{free_button}».
+    If it was something else, tap a button below.
+  outreach_remind_quiet: |
+    Hi, I'm Mahdi, the maker of Mirza.
+    You haven't been here for a while. I am still here: send a voice message, an audio file or a photo of your notes, and I will write out the text.
+    If you no longer use it, tap a button below to tell me why; that is what I want to fix.
+  outreach_said_quality: "Thank you for saying it straight. If you write which file it was or what was wrong with it, I will look at it myself. Just write it here."
+  outreach_said_price: "Thank you for telling me. When your credit runs out, I can still turn voice and audio into text with the free model; its quality is lower and it takes longer. Send the file and tap «{free_button}»."
+  outreach_said_confused: "Fair enough, it should be simpler. Here is all of it: send a voice message, an audio file, a video, a photo or a link here and I write out the text. For a summary, notes or a translation, tap the buttons under the answer. If you get stuck, tap «💬 Support»."
+  outreach_said_no_need: "All right 🙏 I am here whenever you need it."
+  outreach_said_other_tool: "Thank you for telling me. If you write which tool and what it does better for you, it helps me improve Mirza. Just write it here."
+  outreach_said_mute: "All right, no more messages from me. Send your work here whenever you like."
   support_received: "Your message reached the Mirza support team as case {number}. You will get the answer right here."
   support_appended: "Your message was added to case {number} and reached the Mirza support team. You will get the answer right here."
   support_send_failed: "Your message was saved in case {number}, but it did not reach the support team just now. Please send it again in a few minutes."

@@ -66,6 +66,10 @@ class Settings(config.Settings):
     only_messenger_ids: str = os.getenv("ONLY_MESSENGER_IDS", "")
     # Founder's hello to new users (bots/common/outreach.py).
     outreach_enabled: bool = (os.getenv("OUTREACH_ENABLED") or "").lower() == "true"
+    # The reminder also goes, once, to users from before the founder messages.
+    outreach_winback: bool = (os.getenv("OUTREACH_WINBACK") or "").lower() == "true"
+    # Anyone may ask for a look at the reminders (/reminders); for a test bot.
+    outreach_preview: bool = (os.getenv("OUTREACH_PREVIEW") or "").lower() == "true"
     blog_automation_url: str = os.getenv(
         "BLOG_AUTOMATION_URL", "http://mirza-blog:4321/blog/api/automation/publish"
     )
