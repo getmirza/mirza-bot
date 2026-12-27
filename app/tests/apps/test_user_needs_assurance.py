@@ -153,6 +153,29 @@ async def test_telegram_account_without_a_phone_is_watched(
 
 
 @pytest.mark.asyncio
+async def test_bale_account_linked_by_code_is_watched(
+    db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A one-time code stands in for the phone (account_link.py)."""
+    from apps.ai import pending_tasks
+
+    monkeypatch.setattr(pending_tasks, "all_pending", AsyncMock(return_value=[]))
+    when = datetime.now(UTC) - timedelta(days=10)
+    chat = "linked-by-code-bale-chat"
+    user = await _onboarded_user(chat)
+    user.phone_verified = False
+    user.platform = "bale"
+    user.linked_by_code = True
+    await user.save()
+    await _link_request(chat, "b1", when)
+
+    buckets = await _classify_window(when - timedelta(hours=1))
+
+    assert _msgs(buckets["pre_onboarding"], chat) == []
+    assert _msgs(buckets["unmet_silence"], chat) == ["b1"]
+
+
+@pytest.mark.asyncio
 async def test_telegram_account_not_linked_to_usso_is_not_onboarded(
     db: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:

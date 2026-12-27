@@ -297,12 +297,12 @@ async def _onboarded_at(chat_ids: set[str]) -> dict[str, datetime]:
     """
     Map platform user id -> when the bot started serving the user.
 
-    Same rule as the gate (auth_gate._identity_verified): a verified phone, or
-    an account on a messenger that signs up without one. Watching only
-    verified phones left every Telegram user out of the report and alerts.
+    Asks the gate itself (auth_gate._identity_verified), so the watcher cannot
+    drift from it again. Watching only verified phones left every Telegram
+    user out of the report and alerts.
     """
+    from apps.bots.common.auth_gate import _identity_verified
     from apps.bots.common.models import BotUser
-    from apps.bots.common.onboarding import allows_contactless_signup
 
     if not chat_ids:
         return {}
@@ -315,9 +315,7 @@ async def _onboarded_at(chat_ids: set[str]) -> dict[str, datetime]:
     }).to_list()
     result: dict[str, datetime] = {}
     for user in users:
-        if not user.phone_verified and not (
-            allows_contactless_signup(user.platform) and user.usso_user_id
-        ):
+        if not _identity_verified(user, user.platform):
             continue
         for key in (user.platform_user_id, user.telegram_user_id):
             if not key or user.created_at is None:
