@@ -574,7 +574,6 @@ action_progress:
   chat_transcript: "Preparing chat"
 
 agent:
-  core_failed: "I could not finish this time. Please say it again."
   searching_files: "Looking through the files you sent…"
   files_sources: "From these files:"
   files_none: "I found nothing about this in the files you sent. Try other words, or reply to the file itself."

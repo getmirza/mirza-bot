@@ -54,13 +54,6 @@ class Settings(config.Settings):
     support_admin_platform: str = (
         os.getenv("SUPPORT_ADMIN_PLATFORM") or "telegram"
     ).strip().lower()
-    # The agent service that answers private chats (apps/bots/agent/core.py).
-    # Its address, the key the bot shows it, the secret that signs what it may
-    # do, and who gets it: USSO user ids, "*" = everyone, empty = nobody.
-    agent_core_url: str = os.getenv("AGENT_CORE_URL", "").rstrip("/")
-    agent_core_key: str | None = os.getenv("AGENT_CORE_KEY")
-    agent_grant_secret: str | None = os.getenv("AGENT_GRANT_SECRET")
-    agent_core_users: str = os.getenv("AGENT_CORE_USERS", "")
     # Founder's hello to new users (bots/common/outreach.py).
     outreach_enabled: bool = (os.getenv("OUTREACH_ENABLED") or "").lower() == "true"
     blog_automation_url: str = os.getenv(

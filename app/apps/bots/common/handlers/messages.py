@@ -781,19 +781,6 @@ async def _handle_chat_text(
         await _acknowledge_feedback(event, ctx, cleaned, locale, user_id=usso_uid)
         return
 
-    from apps.bots.agent import core as agent_core
-
-    if await agent_core.try_handle(
-        event,
-        ctx,
-        sentence=cleaned,
-        usso_uid=usso_uid,
-        bot_user=bot_user,
-        workspace_id=workspace_id,
-        locale=locale,
-    ):
-        return
-
     if _is_long_paste_for_actions(cleaned):
         delivery = await deliver_md_result(
             ctx.renderer,
