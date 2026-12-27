@@ -40,7 +40,13 @@ from pymongo.errors import DuplicateKeyError
 from apps.bots.common.events import CallbackEvent, MessageEvent
 from apps.bots.common.handler_context import BotRuntimeContext
 from apps.bots.common.keyboards import InlineButton, InlineKeyboard
-from apps.bots.common.models import BotOutreach, BotUser, FeedbackCase, MessageLog
+from apps.bots.common.models import (
+    BotOutreach,
+    BotUser,
+    FeedbackCase,
+    MessageLog,
+    TaskDelivery,
+)
 from apps.bots.common.unreachable import is_user_unreachable
 from server.config import Settings
 from utils.i18n import button, text
@@ -84,6 +90,8 @@ RETURN_WINDOW = 14 * 24 * 3600
 # The message log is kept this long (its TTL index); older chats are unknown.
 LOG_KEPT = 30 * 24 * 3600
 _MEDIA = frozenset({"voice", "audio", "video", "document", "photo", "image"})
+# What the bot sends as a result. Its only voice is the sample of the first run.
+_FILES = _MEDIA - {"voice"}
 RETURN_SCAN_EVERY = 600
 # The loop ticks every few seconds; who is quiet is looked at this often.
 REMIND_SCAN_EVERY = 300
@@ -323,16 +331,43 @@ def _asked(message: dict) -> bool:
     )
 
 
-def _is_result(message: dict) -> bool:
+def _is_result(message: dict, failed: set[str]) -> bool:
     """Tell a file or a task's answer in words from a menu, a notice or a hello."""
     from apps.ai import user_needs_assurance as needs
 
     kind = (message.get("content_type") or "text").lower()
-    if kind in _MEDIA or message.get("file_name"):
+    task = message.get("task_uid")
+    if task in failed:
+        return False  # the last word of a failed task is its error
+    if kind in _FILES or message.get("file_name"):
         return True
-    return bool(message.get("task_uid")) and needs.is_satisfying_reply(
+    return bool(task) and needs.is_satisfying_reply(
         content=message.get("content") or "", content_type=kind
     )
+
+
+async def _failed_tasks(log: list[dict]) -> set[str]:
+    """Return the tasks in this chat that ended without a result."""
+    tasks = list({message["task_uid"] for message in log if message.get("task_uid")})
+    if not tasks:
+        return set()
+    failed = TaskDelivery.get_pymongo_collection().find(
+        {"task_uid": {"$in": tasks}, "outcome": "failed"}, {"task_uid": 1}
+    )
+    return {row["task_uid"] async for row in failed}
+
+
+async def _works_elsewhere(row: dict) -> bool:
+    """Tell whether this user writes to the bot in another chat, such as a group."""
+    if not row.get("user_id"):
+        return False
+    other = await MessageLog.get_pymongo_collection().find_one({
+        "platform": row["platform"],
+        "platform_user_id": row["user_id"],
+        "direction": "inbound",
+        "chat_id": {"$ne": row["chat_id"]},
+    })
+    return other is not None
 
 
 async def _stage(row: dict, now: float) -> str:
@@ -347,29 +382,36 @@ async def _stage(row: dict, now: float) -> str:
     free_asked = _openings(*_FREE_ASKED)
     refused = _openings(*_NO_CREDIT)
     goes_on = _openings(*_GOES_ON)
-    seen = asked = served = walled = False
-    log = MessageLog.get_pymongo_collection().find(
-        {"platform": row["platform"], "chat_id": row["chat_id"]},
-        sort=[("created_at", 1)],
+    asked = served = walled = False
+    log = await (
+        MessageLog
+        .get_pymongo_collection()
+        .find(
+            {"platform": row["platform"], "chat_id": row["chat_id"]},
+            sort=[("created_at", 1)],
+        )
+        .to_list(None)
     )
-    async for message in log:
-        seen = True
+    failed = await _failed_tasks(log)
+    for message in log:
         content = message.get("content") or ""
         if message.get("direction") == "inbound":
             if _asked(message):
                 asked, walled = True, False
-        elif _opens_a_line(content, free_asked):
+        elif content.lstrip().startswith(free_asked):
             walled = True
         elif _opens_a_line(content, goes_on):
             walled = False
-        elif not _opens_a_line(content, refused) and _is_result(message):
+        elif not _opens_a_line(content, refused) and _is_result(message, failed):
             served, walled = True, False
     if walled:
         return "wall"
     if served:
         return "served"
     joined_in_the_log = row["started_at"] > now - LOG_KEPT
-    return "silent" if seen and joined_in_the_log and not asked else "quiet"
+    if log and joined_in_the_log and not asked and not await _works_elsewhere(row):
+        return "silent"
+    return "quiet"
 
 
 def _reminder(stage: str, locale: str, mark: str = "") -> tuple[str, InlineKeyboard]:
@@ -400,12 +442,12 @@ def _reminder(stage: str, locale: str, mark: str = "") -> tuple[str, InlineKeybo
 
 async def _last_inbound(row: dict) -> float:
     """When the user last wrote to the bot (their start if nothing is logged)."""
+    # A user who works with the bot in a group is not quiet.
+    where = [{"chat_id": row["chat_id"]}]
+    if row.get("user_id"):
+        where.append({"platform_user_id": row["user_id"]})
     last = await MessageLog.get_pymongo_collection().find_one(
-        {
-            "platform": row["platform"],
-            "chat_id": row["chat_id"],
-            "direction": "inbound",
-        },
+        {"platform": row["platform"], "direction": "inbound", "$or": where},
         sort=[("created_at", -1)],
     )
     if not last:
@@ -581,9 +623,11 @@ async def _winback_left(now: float) -> int:
     """How many more old users may be reminded today; none when switched off."""
     if not Settings.outreach_winback:
         return 0
+    # A user who could not be reached got nothing, so takes no place.
     today = await _rows().count_documents({
         "source": WINBACK,
         "checkin_at": {"$gt": now - 24 * 3600},
+        "stopped": {"$nin": ["blocked", "failed"]},
     })
     return WINBACK_PER_DAY - today
 
@@ -696,7 +740,11 @@ async def handle_callback(
         return False
     if not preview:
         await _note_reason(event, ctx.bot_name, reason)
-    said = text(f"messages.outreach_said_{reason}", locale=locale)
+    said = text(
+        f"messages.outreach_said_{reason}",
+        locale=locale,
+        answer_button=button("outreach_answer", locale),
+    )
     if reason not in _ASKS_MORE:
         await ctx.renderer.send_text(event.chat_id, said)
         return True
