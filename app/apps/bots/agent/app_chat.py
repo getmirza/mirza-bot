@@ -349,7 +349,13 @@ async def say(
 ) -> dict[str, object]:
     """Keep a question and start on it. Safe to repeat: it is asked once."""
     key = {"user_id": person.user, "ref": ref}
-    waiting = {"user_id": person.user, "state": "waiting", "ref": {"$ne": ref}}
+    waiting = {
+        "user_id": person.user,
+        "state": "waiting",
+        "ref": {"$ne": ref},
+        # Work of a standing order must not take the user's own place in the line.
+        "order": None,
+    }
     if await _rows().count_documents(waiting) >= MAX_WAITING:  # type: ignore[attr-defined]
         raise HTTPException(status_code=429, detail="Too many questions wait")
     row = models.AppMessage(
@@ -446,6 +452,9 @@ async def start_run(grant: core.Grant, due: dict[str, str]) -> None:
     Its row has an id made from the run, so a run that is given out again uses
     the row it had.
     """
+    person = await _find_person(grant.user, grant.workspace)
+    if person is None:
+        return
     ref = f"app{due['run']}"
     task, title = due["task"], due.get("title")
     row = models.AppMessage(
@@ -455,7 +464,7 @@ async def start_run(grant: core.Grant, due: dict[str, str]) -> None:
         content=f"{task}\n«{title}»" if title else task,
         state="waiting",
         rev=_now(),
-        trace_id=get_trace_id(),
+        trace_id=due["run"],
         order=due["order"],
         workspace_id=grant.workspace,
     )
@@ -464,13 +473,11 @@ async def start_run(grant: core.Grant, due: dict[str, str]) -> None:
     except DuplicateKeyError:
         found = await models.AppMessage.find_one({"user_id": grant.user, "ref": ref})
         if found is None or not await _change(
-            found, "failed", state="waiting", reason=None, trace_id=get_trace_id()
+            found, "failed", state="waiting", reason=None
         ):
             return
         row = found
-    person = await _find_person(grant.user, grant.workspace)
-    if person:
-        _start(row, person)
+    _start(row, person)
 
 
 @router.get("/files/{ref}")
