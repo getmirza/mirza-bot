@@ -78,6 +78,11 @@ live: dict[str, Live] = {}
 _queues: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 
 
+def chat_queue(platform: str, chat_id: object) -> asyncio.Lock:
+    """Return the lock that makes one chat's messages wait for each other."""
+    return _queues.setdefault(f"{platform}:{chat_id}", asyncio.Lock())
+
+
 def enabled_for(user_id: str | None) -> bool:
     """Return whether the agent core answers this user. ``*`` means all."""
     if not (Settings.agent_core_url and Settings.agent_core_key and user_id):
@@ -116,7 +121,7 @@ def read_grant(token: str) -> Grant | None:
     return grant if enabled_for(grant.user) else None
 
 
-def _issue(
+def issue(
     *,
     user: str,
     workspace: str | None,
@@ -126,6 +131,7 @@ def _issue(
     locale: str,
     turn: str = "",
 ) -> str:
+    """Return a grant for one user and chat, good for a day."""
     grant = Grant(
         user=user,
         workspace=workspace or user,
@@ -187,7 +193,8 @@ async def _replied(turn: runner.Turn, event: MessageEvent) -> dict | None:
     return {**shown, "text": shown["text"][:EXCERPT_CHARS]}
 
 
-async def _post(path: str, body: dict, wait: float) -> httpx.Response:
+async def post(path: str, body: dict, wait: float) -> httpx.Response:
+    """Call the agent service."""
     async with httpx.AsyncClient(timeout=httpx.Timeout(wait, connect=5.0)) as client:
         return await client.post(
             f"{Settings.agent_core_url}{path}",
@@ -245,10 +252,7 @@ async def try_handle(
     live[command.uid] = Live(turn, ctx)
     try:
         async with keep_typing(ctx.renderer, event.chat_id, bot_name=ctx.bot_name):
-            queue = _queues.setdefault(
-                f"{event.platform}:{event.chat_id}", asyncio.Lock()
-            )
-            async with queue:
+            async with chat_queue(event.platform, event.chat_id):
                 result = await _ask(turn, event, ctx.bot_name, command.uid)
     finally:
         live.pop(command.uid, None)
@@ -281,8 +285,13 @@ async def _ask(
         # Nothing was asked yet: the old path answers.
         logger.exception("agent.core_not_asked")
         return {"status": "failed", "reason": type(exc).__name__}
+    return await ask_agent(body)
+
+
+async def ask_agent(body: dict) -> dict:
+    """Send one message to the agent; what comes back always has a ``status``."""
     try:
-        response = await _post("/turn", body, TURN_TIMEOUT_SECONDS)
+        response = await post("/turn", body, TURN_TIMEOUT_SECONDS)
         response.raise_for_status()
         result = response.json()
         if not isinstance(result, dict) or "status" not in result:
@@ -304,7 +313,7 @@ async def _body(
         turn.usso_uid, turn.platform, turn.chat_id, limit=RECENT_LIMIT
     )
     return {
-        "grant": _issue(
+        "grant": issue(
             user=turn.usso_uid,
             workspace=turn.workspace_id,
             platform=turn.platform,
@@ -365,7 +374,7 @@ async def handle_callback(
         return True
     body = {
         # The tap may come long after the message whose grant has run out.
-        "grant": _issue(
+        "grant": issue(
             user=verified[0],
             workspace=getattr(verified[1], "telegram_workspace_id", None),
             platform=event.platform,
@@ -380,7 +389,7 @@ async def handle_callback(
         "yes": choice == "yes",
     }
     try:
-        response = await _post("/answer", body, 30.0)
+        response = await post("/answer", body, 30.0)
         response.raise_for_status()
         answer = response.json()["text"]
     except (httpx.HTTPError, ValueError, KeyError):
