@@ -597,6 +597,8 @@ class AppMessage(BaseEntity):
     rev: int = 0
     trace_id: str | None = None
     app_version: str | None = None
+    # Who pays for a question: kept, for one that is asked after a restart.
+    workspace_id: str | None = None
 
     class Settings:
         """Indexes: one row per id the phone made, and reading what is new."""

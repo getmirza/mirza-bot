@@ -78,7 +78,9 @@ async def call(
 ) -> httpx.Response:
     app.dependency_overrides.clear()
     if user:
-        app.dependency_overrides[app_chat._auth] = lambda: SimpleNamespace(uid=user)
+        app.dependency_overrides[app_chat._auth] = lambda: SimpleNamespace(
+            uid=user, workspace_id=f"app-{user}"
+        )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://bot"
     ) as client:
@@ -120,7 +122,10 @@ async def test_only_a_signed_in_user_with_the_agent_gets_in() -> None:
         ("GET", f"/app/files/{REF}", None),
         ("POST", f"/app/messages/{REF}/answer", {"yes": True}),
     ):
-        assert (await call(method, path, user="u2", json=body)).status_code == 404
+        reply = await call(method, path, user="u2", json=body)
+        assert reply.status_code == 404
+        # The app looks for these words (MirzaApi.kt, NO_AGENT).
+        assert "No agent for this account" in reply.text
 
 
 async def test_a_question_is_asked_in_the_same_session_as_the_bots_chat() -> None:
@@ -134,7 +139,7 @@ async def test_a_question_is_asked_in_the_same_session_as_the_bots_chat() -> Non
     assert body["message_id"] == REF
     opened = core.read_grant(body["grant"])
     assert opened
-    assert (opened.user, opened.workspace, opened.chat) == ("u1", "w-u1", "5")
+    assert (opened.user, opened.workspace, opened.chat) == ("u1", "app-u1", "5")
     question, answer = (await feed())["items"]
     assert (question["state"], question["role"]) == ("done", "user")
     assert (answer["text"], answer["reply_to"]) == ("جواب", REF)
@@ -151,6 +156,17 @@ async def test_the_same_question_sent_twice_is_asked_once() -> None:
     await say(agent, retry=True)  # it did not fail
     assert len(agent.asked) == 1
     assert len((await feed())["items"]) == 2
+
+
+async def test_a_burst_of_questions_does_not_block_the_messenger() -> None:
+    for n in range(app_chat.MAX_WAITING):
+        await models.AppMessage(
+            user_id="u1", ref=f"app{n:032x}", role="user", content="س",
+            state="waiting", rev=n + 1,
+        ).insert()  # fmt: skip
+    path = f"/app/messages/{REF}"
+    assert (await call("PUT", path, json={"text": "س"})).status_code == 429
+    assert (await feed())["items"][-1]["ref"] != REF
 
 
 async def test_a_failed_question_says_why_and_can_be_asked_again() -> None:
@@ -233,13 +249,14 @@ async def test_a_restart_asks_what_waited_and_frees_what_was_cut_off() -> None:
     for ref, state in (("app" + "c" * 32, "answering"), (REF, "waiting")):
         await models.AppMessage(
             user_id="u1", ref=ref, role="user", content="س", state=state,
-            rev=int(time.time() * 1000),
+            rev=int(time.time() * 1000), workspace_id="app-u1",
         ).insert()  # fmt: skip
     agent = Agent()
     with patch.object(core, "post", agent):
         await app_chat.recover()
         await settle()
     assert [body["message_id"] for _, body in agent.asked] == [REF]
+    assert core.read_grant(agent.asked[0][1]["grant"]).workspace == "app-u1"  # type: ignore[union-attr]
     states = {
         i["ref"]: i["state"] for i in (await feed())["items"] if i["role"] == "user"
     }
