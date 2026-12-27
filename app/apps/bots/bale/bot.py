@@ -19,6 +19,7 @@ from telebot.types import (
     User,
 )
 
+from apps.bots.common.unreachable import log_send_failure
 from utils.texttools import split_text
 
 logger = logging.getLogger(__name__)
@@ -337,6 +338,6 @@ class BaleBot(metaclass=singleton.Singleton):
                 )
                 logging.warning("send_message error: %s", e)
             else:
-                logging.exception("send_message error")
+                log_send_failure(logging.getLogger(__name__), "send_message error", e)
                 raise
         return sent
