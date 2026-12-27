@@ -343,6 +343,8 @@ async def _body(
         "chat_id": str(turn.chat_id),
         "message_id": str(event.message_id),
         "text": turn.sentence,
+        # Words of someone else: the agent learns nothing about the user from them.
+        "forwarded": bool(event.metadata.get("forwarded")),
         "notes": [item.text for item in await memory.items(turn.usso_uid)],
         "reply": await _replied(turn, event),
         "recent": [

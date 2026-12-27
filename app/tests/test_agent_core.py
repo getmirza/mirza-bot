@@ -369,6 +369,9 @@ class TestTryHandle:
         assert (handled, said) == (True, "جواب")
         assert asked["reply"]["text"] == "متن جزوه"
         assert asked["recent"][0]["id"] == "m40"
+        assert asked["forwarded"] is False
+        theirs = _event("دارم خانه می‌خرم", metadata={"forwarded": True})
+        assert (await _say(theirs, OK))[1]["forwarded"] is True
         opened = core.read_grant(asked["grant"])
         assert (opened.user, opened.workspace, opened.chat) == ("u1", "w1", "5")
         kept = await models.Message.find_one({"platform_message_id": "61"})
