@@ -294,7 +294,7 @@ messages:
     If you no longer use it, tap a button below to tell me why; that is what I want to fix.
   outreach_said_quality: "Thank you for saying it straight. If you write which file it was or what was wrong with it, it reaches me myself. Just write it here."
   outreach_said_price: "Thank you for telling me. When your credit runs out, voice and audio can still be turned into text with the free model; its quality is lower and it takes longer. Send the file and, when Mirza offers the free model, accept it."
-  outreach_said_confused: "Fair enough, it should be simpler. Here is all of it: send a voice message, an audio file, a video, a photo or a link here and Mirza writes out the text. For a summary, notes or a translation, tap the buttons under the answer. If you get stuck, tap «💬 Support»."
+  outreach_said_confused: "Fair enough, it should be simpler. Here is all of it: send a voice message, an audio file, a video, a photo or a link here and Mirza writes out the text. For a summary, notes or a translation, tap the buttons under the answer. If you get stuck, tap «{answer_button}» under that message and write to me."
   outreach_said_no_need: "All right 🙏 I am here whenever you need it."
   outreach_said_other_tool: "Thank you for telling me. If you write which tool and what it does better for you, it helps me improve Mirza. Just write it here."
   outreach_said_mute: "All right, no more messages from me. Send your work here whenever you like."

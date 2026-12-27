@@ -11,7 +11,13 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from apps.bots.common import blocked, outreach, renderer_registry
-from apps.bots.common.models import BotOutreach, BotUser, FeedbackCase, MessageLog
+from apps.bots.common.models import (
+    BotOutreach,
+    BotUser,
+    FeedbackCase,
+    MessageLog,
+    TaskDelivery,
+)
 from server.config import Settings
 
 CHAT = "5551"
@@ -274,6 +280,14 @@ QUOTING = (
 )
 
 
+QUOTED_LINE = (
+    "outbound",
+    "متن ویس:\n" + outreach.text("messages.free_choice_question"),
+    "text",
+    "task-1",
+)
+
+
 def joined(days_ago: float = 10) -> dict:
     return {
         "platform": "telegram",
@@ -307,6 +321,9 @@ def joined(days_ago: float = 10) -> dict:
         ((START, WELCOME, VOICE, REFUSED), "quiet"),
         ((START, WELCOME, VOICE, RESULT, VOICE, REFUSED), "served"),
         ((START, WELCOME, VOICE, QUOTING), "served"),
+        ((START, WELCOME, VOICE, QUOTED_LINE), "served"),
+        # The sample voice of the first run is the bot's, not the user's work.
+        ((START, WELCOME, ("outbound", "", "voice")), "silent"),
         # Menu buttons, commands and what the bot says by itself are not work.
         ((START, WELCOME, ("inbound", "تعرفه و قیمت‌ها"), PACKAGES), "silent"),
         (
@@ -332,6 +349,56 @@ async def test_an_old_account_is_never_told_it_sent_nothing():
     await log(START, WELCOME)
     assert await outreach._stage(joined(days_ago=200), NOON) == "quiet"
     assert await outreach._stage(joined(days_ago=29), NOON) == "silent"
+
+
+async def test_a_new_user_with_only_the_sample_voice_has_sent_nothing():
+    """Through the real first-run code and the renderer that writes the log."""
+    from apps.bots.common import trial
+    from apps.bots.common.message_log import LoggingRenderer
+
+    await log(START, WELCOME)
+    inner = SimpleNamespace(send_voice=AsyncMock(), send_inline_text=AsyncMock())
+    bot = SimpleNamespace(
+        renderer=LoggingRenderer(inner, platform="telegram", bot_name="mirza")
+    )
+    assert await trial.send_offer(bot, CHAT, "fa")
+    inner.send_voice.assert_awaited_once()
+    assert await outreach._stage(joined(), NOON) == "silent"
+
+
+async def test_the_error_of_a_failed_task_is_not_a_result():
+    """Its notice carries the task id like an answer does."""
+    notice = ("outbound", "توی این فایل صدای واضحی پیدا نکردم", "text", "task-9")
+    await TaskDelivery.get_pymongo_collection().insert_one({
+        "uid": uuid.uuid4().hex,
+        "task_uid": "task-9",
+        "outcome": "failed",
+    })
+    await log(START, WELCOME, VOICE, ASK_FREE, WORKING, notice)
+    assert await outreach._stage(joined(), NOON) == "wall"
+    await MessageLog.get_pymongo_collection().delete_many({})
+    await log(START, WELCOME, VOICE, notice)
+    assert await outreach._stage(joined(), NOON) == "quiet"
+
+
+async def test_a_user_who_works_in_a_group_is_neither_silent_nor_quiet(renderer):
+    await arrive(NOON - 10 * DAY - 3600)
+    await BotOutreach.get_pymongo_collection().update_many(
+        {}, {"$set": {"hello_at": NOON - 10 * DAY}}
+    )
+    await log(START, WELCOME)
+
+    def in_group(at: float) -> dict:
+        return said("inbound", "", at, "voice") | {
+            "chat_id": "-100777",
+            "platform_user_id": CHAT,
+        }
+
+    await MessageLog.get_pymongo_collection().insert_one(in_group(NOON - 5 * DAY))
+    assert await outreach._stage(await row(), NOON) == "quiet"
+    # Five days ago is quiet; yesterday is not.
+    await MessageLog.get_pymongo_collection().insert_one(in_group(NOON - DAY))
+    assert await outreach.run_once(NOON) == 0
 
 
 @pytest.mark.parametrize("locale", ["fa", "en"])
@@ -390,14 +457,22 @@ def test_no_text_names_a_button_the_user_may_not_see(locale):
     """Two keyboards offer the free model, each with its own label."""
     labels = [
         outreach.button(key, locale)
-        for key in ("free_offer_use", "free_choice_confirm")
+        # Two free-model keyboards, and the menu a user sees only after signup.
+        for key in ("free_offer_use", "free_choice_confirm", "support")
     ]
     keys = [f"outreach_remind_{stage}" for stage in outreach.STAGES]
     keys += [f"outreach_said_{reason}" for reason in (*outreach.REASONS, "mute")]
     for key in keys:
-        body = outreach.text(f"messages.{key}", locale=locale)
+        body = outreach.text(f"messages.{key}", locale=locale, answer_button="✍️")
         assert "{" not in body, key
         assert not any(label in body for label in labels), key
+
+
+def test_a_tap_under_a_reminder_shows_no_working_toast():
+    from apps.bots.common import actions
+
+    assert actions.processing_text_for_callback("outreach:why:price", "fa") == ""
+    assert actions.processing_text_for_callback("outreach:mute", "fa") == ""
 
 
 def tap(data: str) -> SimpleNamespace:
@@ -427,6 +502,11 @@ async def test_a_tapped_reason_is_kept_and_counted_once(renderer):
     assert after - before == 1
     answer = bot.renderer.send_text.await_args_list[0].args[1]
     assert answer == outreach.text("messages.outreach_said_price")
+    # "I did not get it" points at a button that is under the reminder itself.
+    await outreach.handle_callback(tap("outreach:why:confused"), bot, "fa")
+    assert (
+        outreach.button("outreach_answer") in bot.renderer.send_text.await_args.args[1]
+    )
 
 
 async def test_not_good_asks_for_a_sentence_that_goes_to_the_founder(renderer):
@@ -577,6 +657,18 @@ async def test_an_active_old_user_is_not_reminded(old_users):
     )
     assert await outreach.run_once(NOON) == 0
     assert await outreach.run_once(NOON + 3 * DAY) == 1
+
+
+async def test_old_users_who_left_take_no_place_of_the_day(old_users, monkeypatch):
+    monkeypatch.setattr(outreach, "WINBACK_PER_DAY", 1)
+    await join("9001", "9002")
+    old_users.send_inline_text.side_effect = [UserIsBlocked(), SimpleNamespace(id=5)]
+    with (
+        patch.object(blocked, "_tell_admin", AsyncMock()),
+        patch.object(blocked, "mark_user_blocked", AsyncMock()),
+    ):
+        assert await outreach.run_once(NOON) == 1
+    assert await outreach._winback_left(NOON) == 0
 
 
 async def test_an_old_user_who_left_is_not_reported_one_by_one(old_users):
