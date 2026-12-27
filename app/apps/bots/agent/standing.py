@@ -46,16 +46,27 @@ async def run_due() -> None:
     response = await core.post("/due", {}, 30.0)
     response.raise_for_status()
     for due in response.json()["due"]:
-        renewed = core.renew(due["grant"])
-        if renewed is None:
-            # The account lost the agent. Not started, so nothing was paid.
-            logger.warning("agent.order_refused order=%s", due["order"])
-            continue
-        if due["place"] == "app":
-            await app_chat.start_run(renewed[0], due)
-        else:
-            task = asyncio.create_task(_run_in_chat(*renewed, due), name="agent-order")
-            background.track(task)
+        try:
+            await _start(due)
+        except Exception as exc:
+            # One user's trouble stops nobody else; the agent gives it out again.
+            logger.error(  # ruff: ignore[error-instead-of-exception]
+                "agent.order_not_started run=%s error=%s",
+                due["run"],
+                type(exc).__name__,
+            )
+
+
+async def _start(due: dict[str, str]) -> None:
+    renewed = core.renew(due["grant"])
+    if renewed is None:
+        # The account lost the agent. Not started, so nothing was paid.
+        logger.warning("agent.order_refused run=%s", due["run"])
+    elif due["place"] == "app":
+        await app_chat.start_run(renewed[0], due)
+    else:
+        task = asyncio.create_task(_run_in_chat(*renewed, due), name="agent-order")
+        background.track(task)
 
 
 async def _run_in_chat(grant: core.Grant, token: str, due: dict[str, str]) -> None:
@@ -84,10 +95,11 @@ async def _run_in_chat(grant: core.Grant, token: str, due: dict[str, str]) -> No
         if reply:
             await _tell(grant, reply)
     except Exception as exc:
-        logger.error("agent.order_lost error=%s", type(exc).__name__)  # ruff: ignore[error-instead-of-exception]
+        logger.error("agent.order_lost run=%s error=%s", due["run"], type(exc).__name__)  # ruff: ignore[error-instead-of-exception]
         return
     logger.info(
-        "agent.order_run status=%s reason=%s skipped=%s ms=%d tools=%s",
+        "agent.order_run run=%s status=%s reason=%s skipped=%s ms=%d tools=%s",
+        due["run"],
         result["status"],
         result.get("reason"),
         bool(result.get("skipped")),

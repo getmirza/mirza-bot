@@ -94,6 +94,32 @@ async def test_a_run_for_the_app_has_a_row_and_is_paid_by_the_orders_workspace()
     assert len(agent.asked) == 1
 
 
+async def test_a_run_given_out_after_it_was_done_is_not_called_unrelated() -> None:
+    await run(Core(due(), answer={"status": "ok", "text": "", "tools": []}))
+    (row,) = (await feed())["items"]
+    assert (row["state"], row["reason"]) == ("done", None)
+
+
+async def test_waiting_orders_leave_the_users_own_place_free() -> None:
+    for n in range(app_chat.MAX_WAITING):
+        await models.AppMessage(
+            user_id="u1", ref=f"app{n:032x}", role="user", content="س",
+            state="waiting", rev=n + 1, order="s1",
+        ).insert()  # fmt: skip
+    with patch.object(core, "post", Agent()):
+        said = await call("PUT", f"/app/messages/{REF}", json={"text": "سلام"})
+        await settle()
+    assert said.status_code == 202
+
+
+async def test_one_broken_run_does_not_stop_the_next() -> None:
+    broken = due(run="d" * 32)
+    del broken["task"]
+    agent = Core(broken, due())
+    await run(agent)
+    assert [body["run"] for _, body in agent.asked] == [RUN]
+
+
 async def test_a_failed_run_uses_its_row_again_and_a_skipped_one_says_so() -> None:
     await run(Core(due(), answer={"status": "failed", "again": True, "reason": "x"}))
     assert [i["state"] for i in (await feed())["items"]] == ["failed"]
