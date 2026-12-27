@@ -203,11 +203,13 @@ async def _answer(row: models.AppMessage, person: Person) -> None:
     """Ask the agent and keep its answer. Never raises: the row says how it went."""
     started = time.monotonic()
     result: dict = {"status": "failed"}
+    steps = None
     try:
         async with core.chat_queue(PLATFORM, person.chat):
             if not await _change(row, "waiting", state="answering"):
                 return
             result = await core.ask_agent(await _body(row, person))
+        steps = result.get("steps")
         reply = result.get("text") or ""
         done = result["status"] == "ok" or bool(result.get("acted"))
         if result["status"] != "ok" and done:
@@ -217,13 +219,16 @@ async def _answer(row: models.AppMessage, person: Person) -> None:
             await _add(person.user, content=reply, reply_to=row.ref)
     except Exception as exc:
         # No traceback: an error report would carry the user's words with it.
-        logger.error("agent.app_failed error=%s", type(exc).__name__)  # noqa: TRY400
+        logger.error("agent.app_failed error=%s", type(exc).__name__)  # ruff: ignore[error-instead-of-exception]
         result = {"status": "failed", "reason": type(exc).__name__}
         done = False
     reason = result.get("reason")
     if _NO_CREDIT.search(reason or ""):
         reason = "no_credit"
-    await _change(row, "answering", state="done" if done else "failed", reason=reason)
+    if done and result.get("skipped"):
+        reason = "not_meant"  # the order was not about this file
+    state = "done" if done else "failed"
+    await _change(row, "answering", state=state, reason=reason, steps=steps)
     # Counts and names only, never what was written.
     logger.info(
         "agent.app_turn status=%s reason=%s ms=%d tools=%s app=%s trace=%s",
@@ -245,6 +250,7 @@ async def _body(row: models.AppMessage, person: Person) -> dict:
         "grant": person.grant(),
         "message_id": row.ref,
         "text": row.content,
+        "run": row.ref.removeprefix("app") if row.order else None,
         "notes": [item.text for item in await memory.items(person.user)],
         "reply": None,
         "recent": [
@@ -277,21 +283,35 @@ def _view(row: models.AppMessage) -> dict[str, object]:
     fields = ("ref", "role", "kind", "title", "state", "reason", "reply_to", "rev")
     return {
         **{name: getattr(row, name) for name in fields},
+        "steps": row.steps,
+        "order": row.order,
         "text": row.content,
         "at": int(row.created_at.timestamp() * 1000),
         "file": row.file and {k: row.file[k] for k in ("kind", "bytes")},
     }
 
 
-async def _jobs(person: Person) -> list[dict[str, str]]:
-    """Return what is being made for the app now; a hiccup only hides the progress."""
+async def _state(person: Person) -> dict[str, object]:
+    """
+    Return what the agent does for this user now, and the standing orders.
+
+    A hiccup only hides the progress: ``orders`` is then null, not empty.
+    """
     try:
         response = await core.post("/jobs", person.who(), 5.0)
         response.raise_for_status()
-        return response.json()["jobs"]
+        state = response.json()
+        now = state.get("now")
+        return {
+            "jobs": state["jobs"],
+            # What is asked in the messenger is not shown here.
+            "now": now if now and is_app(now["ref"]) else None,
+            "orders": state.get("orders", []),
+            "orders_left_today": state.get("orders_left_today"),
+        }
     except (httpx.HTTPError, ValueError, KeyError):
         logger.warning("agent.app_jobs_unknown")
-        return []
+        return {"jobs": [], "now": None, "orders": None, "orders_left_today": None}
 
 
 @router.get("/feed")
@@ -309,7 +329,7 @@ async def feed(
         "items": [_view(row) for row in page],
         "cursor": max([since, *(row.rev for row in page)]),
         "more": bool(since) and len(rows) > PAGE,
-        "jobs": await _jobs(person),
+        **await _state(person),
     }
 
 
@@ -389,6 +409,68 @@ async def tap(ref: Ref, data: Tap, person: SignedIn) -> dict[str, object]:
         logger.info("agent.app_tap yes=%s trace=%s", data.yes, row.trace_id)
         row = await models.AppMessage.find_one(key) or row
     return _view(row)
+
+
+class Switch(BaseModel):
+    """The user's own switch of a standing order."""
+
+    on: bool
+
+
+@router.post("/orders/{order}")
+async def switch_order(
+    order: Annotated[str, Path(pattern=r"^s\d{1,4}$")], data: Switch, person: SignedIn
+) -> dict[str, object]:
+    """Switch a standing order on or off; return them all."""
+    body = {**person.who(), "id": order, "on": data.on}
+    try:
+        response = await core.post("/order", body, 10.0)
+        response.raise_for_status()
+        result = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("agent.app_order_failed", exc_info=True)
+        raise HTTPException(status_code=503) from exc
+    if not result["found"]:
+        raise HTTPException(status_code=404)
+    logger.info("agent.app_order_switched on=%s", data.on)
+    return {"orders": result["orders"]}
+
+
+# --- standing orders ----------------------------------------------------------------
+
+
+async def start_run(grant: core.Grant, due: dict[str, str]) -> None:
+    """
+    Start one run of a standing order whose results go to the app.
+
+    Its row has an id made from the run, so a run that is given out again uses
+    the row it had.
+    """
+    ref = f"app{due['run']}"
+    task, title = due["task"], due.get("title")
+    row = models.AppMessage(
+        user_id=grant.user,
+        ref=ref,
+        role="user",
+        content=f"{task}\n«{title}»" if title else task,
+        state="waiting",
+        rev=_now(),
+        trace_id=get_trace_id(),
+        order=due["order"],
+        workspace_id=grant.workspace,
+    )
+    try:
+        await row.insert()
+    except DuplicateKeyError:
+        found = await models.AppMessage.find_one({"user_id": grant.user, "ref": ref})
+        if found is None or not await _change(
+            found, "failed", state="waiting", reason=None, trace_id=get_trace_id()
+        ):
+            return
+        row = found
+    person = await _find_person(grant.user, grant.workspace)
+    if person:
+        _start(row, person)
 
 
 @router.get("/files/{ref}")

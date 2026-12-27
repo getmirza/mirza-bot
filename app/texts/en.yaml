@@ -577,6 +577,8 @@ action_progress:
 
 agent:
   core_failed: "I could not finish this time. Please say it again."
+  order_failed: "One of your standing orders did not finish this time:\n“{task}”\nIt is still on. If you want this result, tell me."
+  order_no_credit: "Your coins ran out, so I switched this standing order off:\n“{task}”\nAfter buying coins, say “switch it on”."
   searching_files: "Looking through the files you sent…"
   files_sources: "From these files:"
   files_none: "I found nothing about this in the files you sent. Try other words, or reply to the file itself."
