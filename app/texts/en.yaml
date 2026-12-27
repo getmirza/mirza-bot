@@ -398,6 +398,11 @@ messages:
   credit_overdue: "An overdue invoice is blocking your remaining credit. Please settle the invoice first."
   insufficient_quota_postpaid: "Not enough credit for this. You only have <b>{headroom}</b> {unit} of headroom left, and your debt is <b>{debt}</b> {unit}. Top up a bit and try again."
   insufficient_quota_postpaid_detailed: "This needs about <b>{required}</b> {unit}, but you only have <b>{headroom}</b> {unit} of headroom left (debt: <b>{debt}</b> {unit}). Top up at least <b>{shortfall}</b> {unit} more and try again."
+  # The signup gift as the shop really gave it. The welcomes below take it as
+  # {gift_line} (this text, a full stop and a line break; empty with no gift)
+  # and {gift_summary} (this text; welcome_prices with no gift).
+  welcome_gift: "🎁 You have {coins} coins as a gift: about {minutes} minutes of voice, for {days} days"
+  welcome_prices: "💳 Prices"
   onboarding_success: |
     Hi, I'm Mirza. 👋
     Anything you don't have time to listen to or read, give it to me.
@@ -406,8 +411,7 @@ messages:
     🔗 YouTube video → summary
     📄 Photo or PDF → its text
 
-    🎁 You have 50 coins as a gift: about 40 minutes of voice, for 14 days.
-    A minute of voice, a photo or PDF page, or a link: about 1.2 coins.
+    {gift_line}A minute of voice, a photo or PDF page, or a link: about 1.2 coins.
     After the gift is used up, your usage goes on a periodic invoice.
 
     <b>Forward the last voice message someone sent you, right here 👇</b>
@@ -416,7 +420,7 @@ messages:
     <p>Anything you don't have time to listen to or read, give it to me.</p>
     <ul><li>🎙 Voice message or meeting → text and summary</li><li>🔗 YouTube video → summary</li><li>📄 Photo or PDF → its text</li></ul>
     <p><b>Forward the last voice message someone sent you, right here 👇</b></p>
-    <details><summary>🎁 You have 50 coins as a gift: about 40 minutes of voice, for 14 days</summary><p>It costs about:</p>
+    <details><summary>{gift_summary}</summary><p>It costs about:</p>
     <table bordered striped><tr><th>Task</th><th>Coins</th></tr>
     <tr><td>A minute of voice to text</td><td>1.2</td></tr>
     <tr><td>A photo or PDF page</td><td>1.2</td></tr>
@@ -426,8 +430,7 @@ messages:
     Hi, I'm Mirza. 👋
     A friend sent you my way. I turn the voice messages you don't feel like playing into text and a summary.
 
-    🎁 You have 50 coins as a gift: about 40 minutes of voice, for 14 days.
-    A minute of voice, a photo or PDF page, or a link: about 1.2 coins.
+    {gift_line}A minute of voice, a photo or PDF page, or a link: about 1.2 coins.
     After the gift is used up, your usage goes on a periodic invoice.
 
     <b>Try me with your first unplayed voice message: forward it here 👇</b>
@@ -435,7 +438,7 @@ messages:
     <h3>Hi, I'm Mirza 👋</h3>
     <p>A friend sent you my way. I turn the voice messages you don't feel like playing into text and a summary.</p>
     <p><b>Try me with your first unplayed voice message: forward it here 👇</b></p>
-    <details><summary>🎁 You have 50 coins as a gift: about 40 minutes of voice, for 14 days</summary><p>It costs about:</p>
+    <details><summary>{gift_summary}</summary><p>It costs about:</p>
     <table bordered striped><tr><th>Task</th><th>Coins</th></tr>
     <tr><td>A minute of voice to text</td><td>1.2</td></tr>
     <tr><td>A photo or PDF page</td><td>1.2</td></tr>

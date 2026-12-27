@@ -356,12 +356,23 @@ async def test_welcome_is_rich_on_telegram_and_plain_otherwise(
         assert call.kwargs["reply_keyboard"] is not None
 
 
-@pytest.mark.parametrize(("locale", "gift"), [("fa", "۵۰ سکه"), ("en", "50 coins")])
-def test_only_new_user_welcomes_promise_the_signup_gift(locale: str, gift: str) -> None:
+@pytest.mark.parametrize("locale", ["fa", "en"])
+def test_no_welcome_text_carries_a_gift_amount_of_its_own(locale: str) -> None:
+    """The amount comes from the shop's answer; see test_signup_gift."""
     from utils.i18n import text
 
     for key in ("onboarding_success", "onboarding_referral"):
-        assert gift in text(f"messages.{key}", locale=locale)
-        assert gift in text(f"messages.{key}_rich", locale=locale)
-    for key in ("start", "gift_received", "onboarding_team", "onboarding_gift"):
-        assert gift not in text(f"messages.{key}", locale=locale)
+        assert "{gift_line}" in text(f"messages.{key}", locale=locale)
+        assert "{gift_summary}" in text(f"messages.{key}_rich", locale=locale)
+    for key in (
+        "start",
+        "gift_received",
+        "onboarding_team",
+        "onboarding_gift",
+        "onboarding_success",
+        "onboarding_referral",
+    ):
+        for variant in (key, f"{key}_rich"):
+            message = text(f"messages.{variant}", locale=locale)
+            assert "50" not in message
+            assert "۵۰" not in message

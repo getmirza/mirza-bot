@@ -79,6 +79,24 @@ async def db(mongo_client: object) -> AsyncGenerator[None]:
 
 
 @pytest.fixture(autouse=True)
+def no_signup_gift_call() -> Generator[object]:
+    """
+    Keep every signup in a test away from the real shop, which gives nothing.
+
+    Yields the real client method, for the test of that method itself.
+    """
+    from unittest.mock import AsyncMock, patch
+
+    from utils.clients.finance import ShopClient
+
+    real = ShopClient.grant_signup_gift
+    with patch.object(
+        ShopClient, "grant_signup_gift", AsyncMock(return_value={"granted": False})
+    ):
+        yield real
+
+
+@pytest.fixture(autouse=True)
 def no_title_model() -> Generator[None]:
     """
     Never call the real title model; files are named from their content.

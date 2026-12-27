@@ -107,6 +107,21 @@ class ShopClient:
             return resp.json()
 
     @staticmethod
+    async def grant_signup_gift(user_id: str) -> dict:
+        """
+        Give a new account its signup gift, once: {granted, coins, days}.
+
+        The shop gives nothing (``granted`` false) when the account already
+        has the gift. The wait is short because the welcome waits for it.
+        """
+        async with service_client(
+            Settings.shop_base_url, Settings.shop_api_key, request_timeout=10.0
+        ) as c:
+            resp = await c.post("/rewards/signup-gifts", json={"user_id": user_id})
+            resp.raise_for_status()
+            return resp.json()
+
+    @staticmethod
     async def create_gift_code(max_uses: int) -> dict:
         """Mint a new admin gift code."""
         async with service_client(Settings.shop_base_url, Settings.shop_api_key) as c:

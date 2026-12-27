@@ -273,8 +273,14 @@ def contact_user_id_matches(
 
 
 def onboarding_success_message(locale: str) -> str:
-    """Localized message shown after successful onboarding."""
-    return text("messages.onboarding_success", locale=locale)
+    """Localized message shown after successful onboarding, naming no gift."""
+    from apps.bots.common import signup_gift
+
+    return text(
+        "messages.onboarding_success",
+        locale=locale,
+        **signup_gift.welcome_values(locale, None),
+    )
 
 
 def contact_mismatch_message(locale: str = "fa") -> str:
