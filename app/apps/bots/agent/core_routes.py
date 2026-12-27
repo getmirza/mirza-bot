@@ -26,7 +26,7 @@ from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request, Re
 from pydantic import BaseModel, Field
 
 from apps.bots.agent import core, memory, runner, tools
-from apps.bots.common import context
+from apps.bots.common import context, models
 from apps.bots.common import notes as saved_notes
 from apps.bots.common.audio_convert import mp3_to_ogg
 from apps.bots.common.audio_export import fetch_audio
@@ -165,6 +165,32 @@ async def edit_library(
             json=body if request.method == "PATCH" else None,
         )
     return _relay(response)
+
+
+class DocumentName(BaseModel):
+    """The new name of a file."""
+
+    title: str = Field(min_length=1, max_length=200)
+
+
+@router.api_route("/document/{uid}", methods=["PATCH", "DELETE"], status_code=204)
+async def edit_document(
+    uid: str, request: Request, grant: Granted, body: DocumentName | None = None
+) -> None:
+    """Rename or take out a file the bot keeps itself (it has no engine task)."""
+    document = await models.Artifact.find_one({
+        "uid": uid,
+        "user_id": grant.user,
+        "is_deleted": {"$ne": True},
+    })
+    if document is None or not core.is_own_document(document):
+        raise HTTPException(status_code=404)
+    if request.method == "DELETE":
+        await document.set({"is_deleted": True})
+    elif body is None:
+        raise HTTPException(status_code=422)
+    else:
+        await document.set({"base_name": body.title})
 
 
 @router.get("/file")
