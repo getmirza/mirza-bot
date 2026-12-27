@@ -35,30 +35,45 @@ MAX_TOTAL_BYTES = 45 * 1024 * 1024
 _MARKS = "①②③④⑤⑥⑦⑧"
 
 
-async def _uploaded_pdfs(platform: str, chat_id: int | str) -> list[dict]:
+async def _uploaded_pdfs(
+    platform: str, bot_name: str, chat_id: int | str
+) -> list[dict]:
     since = datetime.now(UTC) - timedelta(seconds=config.BATCH_WINDOW_SECONDS)
     rows = models.MessageLog.find({
         "direction": "inbound",
         "platform": platform,
+        # A file id only works for the bot that received it.
+        "bot_name": bot_name,
         "chat_id": str(chat_id),
         "content_type": "document",
         "file_id": {"$ne": None},
         "created_at": {"$gte": since},
     }).sort("created_at")
-    latest: dict[str, dict] = {}
+    items: list[dict] = []
     async for row in rows:
         name = row.file_name or ""
         if not name.lower().endswith(".pdf"):
             continue
-        # A file sent again replaces the earlier copy and takes its new place.
-        latest.pop(name, None)
-        latest[name] = {
+        item = {
             "kind": "file",
             "ref": row.file_id,
             "title": name[:-4][:40],
             "at": row.created_at.isoformat(),
         }
-    return list(latest.values())[-MAX_ITEMS:]
+        # A file sent again later replaces the earlier copy. Two files with one
+        # name sent together are two different files.
+        items = [
+            old
+            for old in items
+            if old["title"] != item["title"] or not _resent(old, item)
+        ]
+        items.append(item)
+    return items[-MAX_ITEMS:]
+
+
+def _resent(old: dict, new: dict) -> bool:
+    gap = datetime.fromisoformat(new["at"]) - datetime.fromisoformat(old["at"])
+    return gap > timedelta(minutes=1)
 
 
 async def _results(turn: runner.Turn) -> list[dict]:
@@ -119,7 +134,7 @@ async def ask(turn: runner.Turn, ctx: BotRuntimeContext) -> None:
         await runner._record(turn.command_uid, status="refused", error="not_private")
         await runner._say(turn, ctx, text("agent.merge_private", locale=turn.locale))
         return
-    items = await _uploaded_pdfs(turn.platform, turn.chat_id)
+    items = await _uploaded_pdfs(turn.platform, ctx.bot_name, turn.chat_id)
     if len(items) < 2:
         items = await _results(turn)
     if len(items) < 2:
@@ -221,7 +236,14 @@ async def _merge_files(
                 metadata={"download_by_file_id": True},
             ),
         )
-        downloaded = await ctx.renderer.download_attached_file(source)
+        try:
+            downloaded = await ctx.renderer.download_attached_file(source)
+        except Exception as exc:
+            # Both messengers raise on a failed download: say «send it again».
+            logger.warning("agent.merge_download_failed", exc_info=True)
+            raise runner._ToolError(
+                "merge_download", "agent.merge_download_failed"
+            ) from exc
         if not downloaded or not downloaded[0]:
             raise runner._ToolError("merge_download", "agent.merge_download_failed")
         total += len(downloaded[0])

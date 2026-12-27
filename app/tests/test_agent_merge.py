@@ -42,9 +42,11 @@ def _pdf(width: int, password: str | None = None) -> bytes:
     return out.getvalue()
 
 
-async def _upload(file_id: str, name: str, minutes_ago: float = 0) -> None:
+async def _upload(
+    file_id: str, name: str, minutes_ago: float = 0, bot: str = "bot"
+) -> None:
     row = models.MessageLog(
-        direction="inbound", platform="telegram", chat_id="5",
+        direction="inbound", platform="telegram", chat_id="5", bot_name=bot,
         content_type="document", file_id=file_id, file_name=name,
     )  # fmt: skip
     row.created_at = datetime.now(UTC) - timedelta(minutes=minutes_ago)
@@ -60,7 +62,7 @@ def _ctx(files: dict[str, bytes]) -> SimpleNamespace:
 
     renderer.download_attached_file.side_effect = download
     renderer.send_document.return_value = SimpleNamespace(message_id=90)
-    return SimpleNamespace(renderer=renderer)
+    return SimpleNamespace(renderer=renderer, bot_name="bot")
 
 
 def _turn(chat_type: str = "private") -> runner.Turn:
@@ -219,3 +221,30 @@ async def test_results_are_joined_into_one_result_without_two_pdfs() -> None:
 
     combined = delivered.await_args.kwargs["result"]
     assert combined == "جزوه‌ی اول\n\n---\n\nجزوه‌ی دوم"
+
+
+async def test_a_resent_file_counts_once_and_another_bots_files_never() -> None:
+    await _upload("a1", "x.pdf", minutes_ago=9)
+    await _upload("a2", "x.pdf", minutes_ago=5)
+    await _upload("s1", "scan.pdf", minutes_ago=2)
+    await _upload("s2", "scan.pdf", minutes_ago=2)
+    await _upload("other", "z.pdf", bot="another")
+    ctx = _ctx({})
+
+    await merge.ask(_turn(), ctx)
+
+    pending = await models.AgentPending.find_one({"kind": "merge"})
+    assert [item["ref"] for item in pending.options] == ["a2", "s1", "s2"]
+
+
+async def test_a_failed_download_asks_to_send_the_file_again() -> None:
+    await _upload("a", "x.pdf", minutes_ago=2)
+    await _upload("b", "y.pdf", minutes_ago=1)
+    ctx = _ctx({})
+    ctx.renderer.download_attached_file.side_effect = TimeoutError()
+    await merge.ask(_turn(), ctx)
+    pending = await models.AgentPending.find_one({"kind": "merge"})
+
+    await _tap(f"agt:mgo:{pending.uid}", ctx)
+
+    assert "دوباره بفرست" in _said(ctx)
