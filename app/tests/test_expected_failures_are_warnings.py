@@ -9,6 +9,7 @@ from telebot.asyncio_helper import ApiTelegramException
 
 from apps.ai import insights
 from apps.bots.bale.bot import BaleBot
+from utils.clients import toolkit
 
 
 def _errors(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
@@ -60,3 +61,21 @@ async def test_a_lost_insight_event_during_a_restart_is_a_warning(
 
     assert _errors(caplog) == []
     assert "Unable to emit insight event job_failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_slow_conversion_is_waited_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    """MIRZA-BOT issue 658: a book with ~280 pictures converts in ~150 s."""
+    waits: list[float] = []
+
+    async def post(client: httpx.AsyncClient, *_a: object, **_k: object) -> object:
+        waits.append(client.timeout.read)
+        return httpx.Response(
+            200, json={"uid": "a"}, request=httpx.Request("POST", "http://t/convert")
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+
+    await toolkit.convert_artifact("a", "pdf")
+
+    assert waits == [240.0]

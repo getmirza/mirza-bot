@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 # 404 cached by an edge for an earlier URL cannot block the later attempts.
 MEDIA_DOWNLOAD_ATTEMPTS = 5
 MEDIA_DOWNLOAD_BACKOFF_SECONDS = (0.25, 0.5, 1.0, 2.0)
+CONVERT_TIMEOUT_SECONDS = 240.0
 _RETRYABLE_DOWNLOAD_STATUSES = frozenset({404, 408, 425, 429, 500, 502, 503, 504})
 
 # ai-toolkit >= 0.1.86 answers a transient Media failure on /convert with 503
@@ -229,7 +230,8 @@ async def convert_artifact(
     if workspace_id:
         payload["workspace_id"] = workspace_id
     subject = f"artifact_id={artifact_id} target={target_format}"
-    async with toolkit_client(request_timeout=30.0) as client:
+    # A book with hundreds of pictures takes minutes: 30 s failed it every time.
+    async with toolkit_client(request_timeout=CONVERT_TIMEOUT_SECONDS) as client:
         for attempt in range(1, CONVERT_ATTEMPTS + 1):
             resp = await client.post(
                 "/convert",
