@@ -7,12 +7,16 @@ import logging
 from decimal import Decimal, InvalidOperation
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from apps.bots.common import models
 from apps.bots.common.billing import fetch_balance, format_quota
-from apps.bots.common.renderer_registry import find_renderer
+from apps.bots.common.renderer_registry import (
+    find_platform_renderer,
+    find_renderer,
+)
+from server.config import Settings
 from server.db import get_redis
 from utils.i18n import text
 from utils.webhook_auth import require_purchase_notify_key
@@ -103,4 +107,102 @@ async def purchase_charged(payload: PurchaseChargedPayload) -> dict[str, str]:
 
     asyncio.create_task(replay_recent_failed_tasks_for_user(payload.user_id))
     asyncio.create_task(run_after_purchase(payload.user_id))
+    return {"status": "sent"}
+
+
+class OwnerPaymentItem(BaseModel):
+    """One purchased line."""
+
+    name: str
+    quantity: str = "1"
+
+
+class OwnerPaymentPayload(BaseModel):
+    """What the shop sends for every paid basket, so the owner hears about it."""
+
+    user_id: str
+    purchase_id: str
+    # Empty when the store's price is not known (a Myket coin pack).
+    amount: str
+    currency: str
+    # Persian store name for Bazaar and Myket purchases; empty for the gateway.
+    source: str = ""
+    items: list[OwnerPaymentItem]
+
+
+_OWNER_CLAIM_PREFIX = "owner_payment:"
+_CURRENCY_FA = {"IRR": "ریال", "IRT": "تومان", "USD": "دلار", "USDT": "تتر"}
+_PERSIAN_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+
+
+def _money(amount: str, currency: str) -> str:
+    try:
+        number = Decimal(amount)
+        shown = f"{number:,.0f}" if number == number.to_integral() else f"{number:,}"
+    except (InvalidOperation, ValueError):
+        shown = amount
+    return f"{shown} {_CURRENCY_FA.get(currency.upper(), currency)}".translate(
+        _PERSIAN_DIGITS
+    )
+
+
+def owner_payment_message(
+    payload: OwnerPaymentPayload, contact: str | None = None
+) -> str:
+    """Persian notice for the owner: who paid, how much, and what they bought."""
+    amount = _money(payload.amount, payload.currency) if payload.amount else "نامشخص"
+    lines = [
+        f"پرداخت تازه از {payload.source}" if payload.source else "پرداخت تازه",
+        f"مبلغ: {amount}",
+    ]
+    lines.append("خرید:")
+    for item in payload.items:
+        count = f" (تعداد: {item.quantity.translate(_PERSIAN_DIGITS)})"
+        lines.append(f"- {item.name}" + (count if item.quantity != "1" else ""))
+    lines += [
+        "",
+        f"کاربر: {contact}" if contact else "کاربر:",
+        payload.user_id,
+        "شناسه‌ی پرداخت:",
+        payload.purchase_id,
+    ]
+    return "\n".join(lines)
+
+
+@router.post("/owner-payment-notice")
+async def owner_payment_notice(payload: OwnerPaymentPayload) -> dict[str, str]:
+    """Tell the owner (admin chat) that someone paid: user, amount, purchase."""
+    if not Settings.admin_chat_id:
+        logger.warning("Owner payment notice skipped: ADMIN_CHAT_ID is not set")
+        return {"status": "skipped"}
+    # No fallback to another platform: the admin id (and the buyer's phone in
+    # the message) could reach a stranger who has that id there.
+    found = find_platform_renderer("telegram")
+    if found is None:
+        logger.warning(
+            "Payment %s not announced to owner: no telegram renderer",
+            payload.purchase_id,
+        )
+        raise HTTPException(status_code=503, detail="telegram bot is not running")
+    renderer = found[1]
+    redis = get_redis()
+    claim = f"{_OWNER_CLAIM_PREFIX}{payload.purchase_id}"
+    if redis is not None and not await redis.set(
+        claim, "1", nx=True, ex=_CLAIM_TTL_SECONDS
+    ):
+        return {"status": "duplicate"}
+    sent = False
+    try:
+        bot_user = await models.BotUser.find_one({"usso_user_id": payload.user_id})
+        contact = bot_user.phone_number if bot_user else None
+        chat_id = Settings.admin_chat_id
+        await renderer.send_text(
+            int(chat_id) if chat_id.isdecimal() else chat_id,
+            owner_payment_message(payload, contact),
+        )
+        sent = True
+    finally:
+        # A notice that did not go out must stay sendable.
+        if not sent and redis is not None:
+            await redis.delete(claim)
     return {"status": "sent"}
