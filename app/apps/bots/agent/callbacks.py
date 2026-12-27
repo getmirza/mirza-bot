@@ -1,11 +1,11 @@
-"""Taps on the agent's own questions: ``agt:pick|yes|no:<id>[:<n>]``."""
+"""Taps on the agent's own questions: ``agt:pick|yes|no|mrg|mgo|mno:<id>[:<n>]``."""
 
 from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
 
-from apps.bots.agent import config, runner, session, tools
+from apps.bots.agent import config, merge, runner, session, tools
 from apps.bots.common import models
 from apps.bots.common.events import CallbackEvent
 from apps.bots.common.handler_context import (
@@ -80,9 +80,17 @@ async def handle_agent_callback(
     tool = tools.CATALOG.get(pending.tool) if pending else None
     if pending is None or tool is None or pending.state != "open":
         return True
-    if not config.enabled_for(usso_uid) or pending.kind != (
-        "target" if op == "pick" else "confirm"
-    ):
+    kind = {"pick": "target", "mrg": "merge", "mgo": "merge", "mno": "merge"}
+    if not config.enabled_for(usso_uid) or pending.kind != kind.get(op, "confirm"):
+        return True
+    if op == "mrg" and not _expired(pending):
+        index = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else -1
+        await merge.toggle(pending, index, event, ctx, locale)
+        return True
+    if op == "mgo" and not _expired(pending) and len(merge.chosen(pending)) < 2:
+        await ctx.renderer.send_text(
+            event.chat_id, text("agent.merge_need_two", locale=locale)
+        )
         return True
     if _expired(pending) or not await _close(pending_uid):
         await _drop_question(event, ctx)
@@ -107,13 +115,16 @@ async def handle_agent_callback(
         command_uid=pending.command_uid,
     )
     args = pending.args or {}
-    if op == "no":
+    if op in ("no", "mno"):
         await runner._record(pending.command_uid, status="cancelled")
         await ctx.renderer.send_text(
             event.chat_id,
             text("agent.cancelled", locale=locale),
             reply_to=turn.reply_to,
         )
+        return True
+    if op == "mgo":
+        await merge.run(turn, ctx, event, merge.chosen(pending))
         return True
     target = _chosen(op, parts, pending)
     if op == "pick":

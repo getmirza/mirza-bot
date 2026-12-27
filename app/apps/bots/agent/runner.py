@@ -184,6 +184,11 @@ async def _dispatch(
     args: dict[str, str],
     resolution: session.Resolution,
 ) -> None:
+    if tool.name == "merge_files":
+        from apps.bots.agent import merge
+
+        await merge.ask(turn, ctx)
+        return
     target: session.Candidate | None = None
     if tool.needs_target:
         if resolution.rule == "none":

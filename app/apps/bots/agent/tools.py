@@ -187,6 +187,13 @@ CATALOG: dict[str, Tool] = {
             "output",
             args={"kind": Arg("Which results", ("notes", "summaries", "all"))},
         ),
+        Tool(
+            "merge_files",
+            "Join several files or results the user sent into ONE file: «ادغام کن», "
+            "«این دو تا جزوه رو یکی کن», «به انتهای اون اضافه کن», «همه رو تو یه "
+            "فایل بذار». The bot then asks which ones and in which order.",
+            "output",
+        ),
         # --- the user's library (every file they sent before)
         Tool(
             "ask_files",
