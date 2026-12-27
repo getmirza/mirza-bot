@@ -25,6 +25,7 @@ from apps.bots.common.events import (
 )
 from apps.bots.common.handler_context import BotRuntimeContext
 from server.config import Settings
+from utils.i18n import text
 from server.server import app
 
 BASE = "/api/bot/v1/agent"
@@ -238,6 +239,31 @@ class TestChatRoutes:
             "متن من", "جزوه", "job1",
         )  # fmt: skip
         assert (await ask("GET", "/message/41")).status_code == 404
+
+    async def test_the_question_has_real_button_labels(self) -> None:
+        for locale in ("fa", "en"):
+            for answer in ("yes", "no"):
+                assert text(f"agent.{answer}", locale=locale) != f"agent.{answer}"
+
+    async def test_a_file_the_bot_read_itself_is_renamed_and_removed(self) -> None:
+        await context.store_artifact_message(
+            platform="telegram", platform_chat_id="5", platform_message_id="60",
+            reply_to_platform_message_id=None, user_id="u1", workspace_id="w1",
+            source_type="document", artifact_content="متن", base_name="bagh",
+            mime_type="text/plain",
+        )  # fmt: skip
+        file_id = (await ask("GET", "/message/60")).json()["file_id"]
+        path = f"/document/{file_id.removeprefix('doc-')}"
+        assert file_id.startswith("doc-")
+        with patch.object(Settings, "agent_core_users", "u1,u2"):
+            other = await ask("DELETE", path, token=grant(user="u2"))
+        assert other.status_code == 404
+        assert (await ask("PATCH", path)).status_code == 422
+        renamed = await ask("PATCH", path, json={"title": "باغ"})
+        assert renamed.status_code == 204
+        assert (await ask("GET", "/message/60")).json()["title"] == "باغ"
+        assert (await ask("DELETE", path)).status_code == 204
+        assert (await ask("DELETE", path)).status_code == 404
 
     async def test_texts_go_to_the_grants_chat_and_results_are_kept(self) -> None:
         renderer = _renderer()

@@ -139,6 +139,11 @@ def _issue(
     return sign({"t": "grant", **asdict(grant)})
 
 
+def is_own_document(artifact: models.Artifact) -> bool:
+    """Return whether this is a file the user sent, kept by the bot."""
+    return artifact.source_type == "document" and bool(artifact.mime_type)
+
+
 async def shown_message(
     user_id: str, platform: str, chat_id: str, message_id: str
 ) -> dict[str, str] | None:
@@ -154,14 +159,17 @@ async def shown_message(
     # A message keeps its own text only when it differs from its artifact.
     value = message.content or (artifact.content if artifact else "")
     names = (artifact.base_name, artifact.original_name) if artifact else ()
+    task_uid = str(((artifact and artifact.meta_data) or {}).get("task_uid") or "")
+    # A file the bot read itself (Word, Excel, text): no engine task, so the
+    # engine's library does not have it.
+    own_file = artifact and is_own_document(artifact) and not task_uid
     first_line = (value.strip().splitlines() or [""])[0]
     return {
         "id": f"m{message_id}",
         "title": next((n for n in names if n), first_line)[:80],
         "text": value,
-        "task_uid": str(
-            ((artifact and artifact.meta_data) or {}).get("task_uid") or ""
-        ),
+        "task_uid": task_uid,
+        "file_id": f"doc-{artifact.uid}" if own_file else "",
     }
 
 
