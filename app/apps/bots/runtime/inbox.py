@@ -299,7 +299,8 @@ def progress_text() -> Iterator[None]:
 
     A file cut while it downloads has only shown such texts; if they counted,
     it would never be resumed and the user would wait for nothing. Wrap only
-    texts that promise a later answer, never an answer or an error.
+    texts that promise a later answer, never an answer or an error. The welcome
+    of a user whose first message is still to be answered is such a text too.
     """
     token = _in_progress_text.set(True)
     try:

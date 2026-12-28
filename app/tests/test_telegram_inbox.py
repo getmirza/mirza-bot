@@ -22,8 +22,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from pyrogram.storage import UpdateState
 
+from apps.bots.common import handler_context
+from apps.bots.common.auth_gate import VerifiedUserStatus
 from apps.bots.common.events import MessageEvent, Sender
-from apps.bots.common.models import MessageLog
+from apps.bots.common.models import BotUser, MessageLog
 from apps.bots.runtime import inbox, telegram_inbox
 from apps.bots.telegram import gateway as gateway_module
 from apps.bots.telegram.gateway import KurigramGateway
@@ -801,3 +803,99 @@ async def test_catch_up_skips_a_channel_position_without_pts() -> None:
     assert await gw._recover_once(client, snapshot) == (0, 0)
     assert sent == ["GetDifference"]  # the bot's own position is recovered
     await client.storage.close()
+
+
+# --------------------------------------- a new user's first message is a file
+
+
+class SignupHandler:
+    """The real signup gate, then the work the first message asked for."""
+
+    def __init__(self, *, answer_follows: bool = True) -> None:
+        self.answer_follows = answer_follows
+        self.accounts = 0
+        self.answers = 0
+        self.runs = 0
+        self.sent_at_cut = 0
+        self.welcomed = asyncio.Event()
+
+    async def resolve(self, _event: object) -> tuple:
+        if not self.accounts:
+            return VerifiedUserStatus.needs_contact, None
+        user = BotUser(user_id="u", usso_user_id="u")
+        return VerifiedUserStatus.ok, SimpleNamespace(usso_uid="u", bot_user=user)
+
+    async def create(self, _event: object, referrer_code: object = None) -> tuple:
+        self.accounts += 1
+        return BotUser(user_id="u", usso_user_id="u"), True
+
+    async def __call__(self, event: MessageEvent, client: FakeClient) -> None:
+        async def send(*_args: object, **_kwargs: object) -> object:
+            return await client.invoke(raw_call("SendMessage"))
+
+        self.runs += 1
+        renderer = SimpleNamespace(
+            send_text=send, send_rich_html=send, send_voice=send, send_inline_text=send
+        )
+        ctx = SimpleNamespace(platform="telegram", renderer=renderer, bot_name=BOT)
+        event.chat_type = "private"
+        if self.answer_follows:
+            assert await handler_context.require_verified_user(event, ctx, "fa")
+        else:  # /start: the welcome is the whole answer
+            await handler_context.onboard_or_prompt(ctx, event, "fa")
+        self.welcomed.set()
+        if self.runs == 1:
+            await asyncio.Event().wait()  # cut here by the restart
+        await send()
+        self.answers += 1
+
+
+async def _cut_after_welcome(handler: SignupHandler, message_id: int) -> FakeClient:
+    """Sign up on the first message, restart right after the welcome."""
+    message = make_message(message_id)
+    client = FakeClient({message_id: message})
+    with (
+        patch.object(handler_context, "resolve_verified_user", handler.resolve),
+        patch(
+            "apps.bots.common.onboarding.get_or_create_bot_user_from_messenger",
+            handler.create,
+        ),
+        patch("apps.bots.common.onboarding.get_bot_user", AsyncMock(return_value=None)),
+        patch("apps.bots.common.admin_notify.notify_admin_new_signup", AsyncMock()),
+    ):
+        gw = make_gateway(handler, client)  # type: ignore[arg-type]
+        task = asyncio.create_task(gw._dispatch_message(client, message))
+        await asyncio.wait_for(handler.welcomed.wait(), timeout=5)
+        handler.sent_at_cut = len(client.sent)
+        assert handler.sent_at_cut  # the welcome really went out
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+        await resume(restart(handler, client))  # type: ignore[arg-type]
+    return client
+
+
+async def test_first_message_cut_after_the_welcome_is_resumed() -> None:
+    """The welcome is not the answer: a new user's first file must still run."""
+    handler = SignupHandler()
+    client = await _cut_after_welcome(handler, 70)
+
+    assert handler.answers == 1
+    assert handler.accounts == 1
+    # After the restart only the answer goes out: no second welcome.
+    assert len(client.sent) == handler.sent_at_cut + 1
+    stored = await row_of(70)
+    assert stored is not None
+    assert stored["state"] == "done"
+    assert stored["side_effect"] == "reply"
+
+
+async def test_start_cut_after_the_welcome_is_not_welcomed_twice() -> None:
+    handler = SignupHandler(answer_follows=False)
+    await _cut_after_welcome(handler, 71)
+
+    assert handler.runs == 1
+    stored = await row_of(71)
+    assert stored is not None
+    assert stored["state"] == "failed"
+    assert stored["failure_reason"] == "interrupted_after_reply (shutdown)"
