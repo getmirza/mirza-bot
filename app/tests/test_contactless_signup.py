@@ -5,12 +5,14 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from apps.bots.common import handler_context, onboarding
 from apps.bots.common.auth_gate import VerifiedUserStatus, resolve_verified_user
 from apps.bots.common.events import MessageEvent, Sender
 from apps.bots.common.models import BotUser
+from utils.i18n import text
 
 
 def _event(platform: str = "telegram", *, is_bot: bool = False) -> MessageEvent:
@@ -151,6 +153,36 @@ async def test_telegram_onboards_without_asking_for_contact() -> None:
     create.assert_awaited_once()
     finish.assert_awaited_once()
     ctx.renderer.send_contact_request.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("locale", "phone_word"), [("fa", "شماره"), ("en", "phone")])
+async def test_failed_contactless_signup_does_not_mention_a_phone(
+    locale: str, phone_word: str
+) -> None:
+    """A slow USSO on /start must not blame a phone number nobody asked for."""
+    ctx = _ctx("telegram")
+    event = _event()
+    event.text = "/start"
+    client = _usso_client(
+        get_or_create_user_by_identifier=AsyncMock(side_effect=httpx.ReadTimeout("")),
+    )
+    p_resolve, p_get, _, p_finish, p_ref = _signup_patches()
+    with (
+        p_resolve,
+        p_get,
+        patch.object(onboarding, "get_bot_user", AsyncMock(return_value=None)),
+        patch.object(onboarding, "usso_accounts_client", return_value=client),
+        p_finish as finish,
+        p_ref,
+    ):
+        done = await handler_context.onboard_or_prompt(ctx, event, locale)
+    assert done is False
+    finish.assert_not_called()
+    ctx.renderer.send_text.assert_awaited_once()
+    sent = ctx.renderer.send_text.await_args.args[1]
+    assert sent == text("messages.signup_error", locale=locale)
+    assert phone_word not in sent
 
 
 @pytest.mark.asyncio

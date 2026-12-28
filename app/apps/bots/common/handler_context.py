@@ -284,8 +284,9 @@ async def _onboard_locked(
             "signup", status="fail", detail=type(exc).__name__,
             refs=[f"chat:{event.platform}:{event.chat_id}"],
         )  # fmt: skip
+        # Not onboarding_error: that one blames a phone number never asked for here.
         await ctx.renderer.send_text(
-            event.chat_id, text("messages.onboarding_error", locale=locale)
+            event.chat_id, text("messages.signup_error", locale=locale)
         )
         return False
     from apps.bots.common.handlers.contact import finish_onboarding
