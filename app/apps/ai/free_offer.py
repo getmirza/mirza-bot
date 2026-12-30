@@ -134,7 +134,7 @@ async def _answer(offer_id: str, pending: dict, renderer: object) -> None:
             platform=pending["platform"],
             platform_chat_id=str(pending["chat_id"]),
             platform_message_id=str(outcome.message_id),
-            role=context.MessageRole.assistant,
+            role="assistant",
             content=reply,
             user_id=pending["user_id"],
             reply_to_platform_message_id=str(pending["message_id"]),

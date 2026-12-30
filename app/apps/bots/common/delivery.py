@@ -807,7 +807,9 @@ async def deliver_result(
             },
         )
         await _try_delete(renderer, chat_id, processing_message_id)
-        return DeliveryOutcome(message_id=getattr(sent, "message_id", sent))
+        # Telegram's message has ``id``, Bale's ``message_id``.
+        sent_id = getattr(sent, "id", None) or getattr(sent, "message_id", sent)
+        return DeliveryOutcome(message_id=sent_id)
     result = strip_wrapping_separators(result)
     _set_button_facts(
         result=result,
