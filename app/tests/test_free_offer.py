@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -15,8 +16,9 @@ from apps.ai.clients import (
     _can_ask_free,
     _completion_reply,
 )
+from apps.bots.common import context, models
 from apps.bots.common.context import message_for_credit_failure
-from apps.bots.common.delivery import deliver_md_result
+from apps.bots.common.delivery import DeliveryOutcome, deliver_md_result
 from utils.i18n import text
 
 pytestmark = pytest.mark.unit
@@ -132,6 +134,64 @@ async def test_credit_failure_is_delivered_as_a_question_with_two_buttons() -> N
     assert buttons[1] == "menu:purchase"
     kept = json.loads(next(iter(redis.values.values())))
     assert (kept["message_id"], kept["bot_name"]) == (9, "mirza")
+
+
+async def test_sent_question_is_stored_under_its_telegram_id() -> None:
+    """A Telegram message has ``id``, not ``message_id`` (MIRZA-BOT-2L)."""
+    reply = context.failure_reply("no credit", "insufficient_credits")
+    reply.free_request = REQUEST
+    renderer = MagicMock(_platform="telegram", _bot_name="mirza")
+    renderer.send_inline_text = AsyncMock(return_value=SimpleNamespace(id=20688))
+    with patch.object(free_offer, "get_redis", return_value=_Redis()):
+        outcome = await deliver_md_result(
+            renderer, chat_id=7, message_id=9, result=reply, content_type="chat"
+        )
+
+    assert outcome.message_id == 20688
+
+
+async def test_free_answer_joins_the_chat_history() -> None:
+    """
+    The tap answers and keeps the answer for the next question.
+
+    ``_answer`` runs for real here: it used to send the answer, then crash
+    before storing it (MIRZA-BOT-2L).
+    """
+    redis = _Redis()
+    redis.values["free_offer:abc"] = json.dumps({
+        **REQUEST,
+        "chat_id": 7,
+        "message_id": 9,
+        "locale": "fa",
+        "platform": "telegram",
+        "bot_name": "mirza",
+    })
+    ctx = MagicMock()
+    ctx.renderer.edit_message = AsyncMock()
+    with (
+        patch.object(free_offer, "get_redis", return_value=redis),
+        patch.object(
+            free_offer,
+            "require_verified_callback",
+            AsyncMock(return_value=("u1", None)),
+        ),
+        patch.object(CompletionClient, "complete", AsyncMock(return_value="جواب")),
+        patch(
+            "apps.bots.common.delivery.deliver_md_result",
+            AsyncMock(return_value=DeliveryOutcome(message_id=20689)),
+        ),
+        patch.object(free_offer.request_events, "emit") as emit,
+    ):
+        handled = await free_offer.handle_free_offer_callback(
+            "ffo:c:abc", MagicMock(), ctx, "fa"
+        )
+
+    assert handled is True
+    stored = await models.Message.find_one({"platform_message_id": "20689"})
+    assert stored is not None
+    assert (stored.role, stored.content) == ("assistant", "جواب")
+    assert stored.reply_to_platform_message_id == "9"
+    assert emit.call_args.args == ("free_offer.accepted",)
 
 
 async def test_purchase_answers_the_waiting_question_once() -> None:
