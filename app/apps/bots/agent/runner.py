@@ -139,9 +139,12 @@ async def try_handle(
         from apps.bots.agent import waiting
 
         coming = waiting.announces_a_file(sentence)
-        file_id = await waiting.file_in_progress(
-            usso_uid, event.platform, ctx.bot_name, event.chat_id
-        )
+        if await waiting.cancel(turn, ctx):
+            return True
+        if not waiting.names_an_earlier_one(sentence):
+            file_id = await waiting.file_in_progress(
+                usso_uid, event.platform, ctx.bot_name, event.chat_id
+            )
     if (
         resolution.rule in ("none", "stale")
         and not (file_id or coming)
@@ -188,6 +191,11 @@ async def try_handle(
             )  # fmt: skip
             await waiting.keep(turn, ctx, tool, args, None if coming else file_id)
             return True
+    if tool.needs_target and file_id and resolution.rule in ("none", "stale"):
+        # Heavy work asks first, on a result the user can see.
+        await _record(command.uid, tool=tool.name, status="still_working")
+        await _say(turn, ctx, text("agent.still_working", locale=locale))
+        return True
     await _record(
         command.uid, tool=tool.name, args=args, target_rule=resolution.rule,
         latency_ms=elapsed,

@@ -55,9 +55,19 @@ async def _task(uid: str, file_id: int, **fields: object) -> None:
     ).insert()
 
 
-async def _say(sentence: str, tool: str | None, message_id: int = 50) -> tuple:
+async def _say(
+    sentence: str, tool: str | None, message_id: int = 50, *, during: object = None
+) -> tuple:
+    """Say it to the bot; ``during`` runs while the sentence is being read."""
     renderer = _renderer()
     plan = _plan(tool)
+    if during is not None:
+
+        async def slow(*_args: object, **_kwargs: object) -> planner.Plan:
+            await during()
+            return planner.Plan(tool)
+
+        plan = AsyncMock(side_effect=slow)
     with patch.object(planner, "plan", plan):
         handled = await runner.try_handle(
             replace(_event(sentence), message_id=message_id), _ctx(renderer),
@@ -132,6 +142,15 @@ class TestOrderAfterTheFile:
         await _result(60, 0)
         assert await _deliver("t1", 60) == [("action:structure", 60)]
 
+    async def test_a_summary_and_its_pdf_are_both_made(self) -> None:
+        await _task("t1", 40)
+        await _say("خلاصه کن", "summarize")
+        await _say("پی‌دی‌افش هم بده", "convert_pdf", 51)
+        await _result(60, 0)
+        assert sorted(await _deliver("t1", 60)) == [
+            ("action:summarize", 60), ("convert:pdf", 60),
+        ]  # fmt: skip
+
     async def test_automatic_notes_are_not_made_twice(self) -> None:
         await _task("t1", 40)
         await _say("جزوه کن", "structure")
@@ -202,6 +221,106 @@ class TestOrderBeforeTheFile:
         assert await _deliver("t1", 60) == []
 
 
+async def _delivered(uid: str, result_id: int) -> None:
+    await models.TaskDelivery.get_pymongo_collection().update_one(
+        {"task_uid": uid},
+        {"$set": {"delivery_state": "delivered", "message_ids": [str(result_id)]}},
+    )
+    await _result(result_id, 0)
+
+
+@pytest.mark.asyncio
+class TestReviewFindings:
+    async def test_the_result_came_while_the_order_was_read(self) -> None:
+        await _task("t1", 40)
+        press = AsyncMock()
+        with (
+            patch(PRESS, press),
+            patch(
+                "apps.bots.common.renderer_registry.get_renderer",
+                lambda _name: _renderer(),
+            ),
+        ):
+            await _say("خلاصه کن", "summarize", during=lambda: _delivered("t1", 60))
+        assert press.await_args.args[0].message_id == 60
+        press.assert_awaited_once()
+
+    async def test_the_next_file_came_while_the_order_was_read(self) -> None:
+        async def upload() -> None:
+            await _upload(55, seconds_ago=0)
+            await _task("t1", 55)
+
+        await _say("یه فایل می‌فرستم خلاصه کن", "summarize", during=upload)
+        await _result(60, 0)
+        assert await _deliver("t1", 60) == [("action:summarize", 60)]
+
+    async def test_repeating_the_order_leaves_nothing_for_a_later_file(self) -> None:
+        await _say("یه فایل می‌فرستم خلاصه کن", "summarize")
+        await _upload(55, seconds_ago=0)
+        await _task("t1", 55)
+        await _say("خلاصه کن", "summarize", 56)
+        await _result(60, 0)
+        assert await _deliver("t1", 60) == [("action:summarize", 60)]
+        await _upload(57, seconds_ago=-1)
+        await _task("t2", 57)
+        await _result(61, 0)
+        assert await _deliver("t2", 61) == []
+
+    async def test_a_captioned_file_still_gets_the_follow_up(self) -> None:
+        await _task("t1", 40, meta={"user_prompt": "خلاصه کن"})
+        await _say("پی‌دی‌افش هم کن", "convert_pdf")
+        await _result(60, 0)
+        assert await _deliver("t1", 60) == [("convert:pdf", 60)]
+
+    async def test_a_caption_replaces_the_order_for_the_next_file(self) -> None:
+        await _say("یه فایل می‌فرستم خلاصه کن", "summarize")
+        await _upload(55, seconds_ago=-1)
+        await _task("t1", 55, meta={"user_prompt": "خلاصه کن"})
+        await _result(60, 0)
+        assert await _deliver("t1", 60) == []
+        assert await models.AgentPending.find_one({"state": "open"}) is None
+
+    async def test_reading_aloud_waits_too_and_heavy_work_is_told(self) -> None:
+        await _task("t1", 40)
+        await _say("بخونش", "read_aloud")
+        with patch.object(
+            planner, "plan",
+            AsyncMock(return_value=planner.Plan("highlight_clip", {})),
+        ):  # fmt: skip
+            handled, renderer, _ = await _say("کلیپ لحظه‌های مهم", "highlight_clip", 51)
+        assert handled is True
+        assert "کار می‌کنم" in renderer.send_text.await_args.args[1]
+        await _result(60, 0)
+        assert await _deliver("t1", 60) == [("listen:get", 60)]
+
+    async def test_an_order_about_the_earlier_one_does_not_wait(self) -> None:
+        await _result(30, 5)
+        await _task("t1", 40)
+        press = AsyncMock()
+        with patch(PRESS, press):
+            await _say("جزوه قبلی رو پی دی اف کن", "convert_pdf")
+        assert press.await_args.args[0].message_id == 30
+
+    async def test_never_mind_cancels_the_waiting_order(self) -> None:
+        await _task("t1", 40)
+        await _say("خلاصه کن", "summarize")
+        handled, _, plan = await _say("ولش کن", None, 51)
+        assert handled is True
+        plan.assert_not_awaited()
+        await _result(60, 0)
+        assert await _deliver("t1", 60) == []
+        assert (await _say("ولش کن", None, 52))[0] is False
+
+    async def test_a_delivery_confirmed_later_runs_the_order(self) -> None:
+        from apps.ai import delivery_ledger
+
+        await _task("t1", 40, delivery_state="uncertain", message_ids=["60"])
+        await _say("خلاصه کن", "summarize")
+        with patch.object(waiting, "run_for_task", AsyncMock()) as run:
+            assert await delivery_ledger.reconcile("t1") is True
+        run.assert_awaited_once_with("t1")
+
+
 @pytest.mark.asyncio
 async def test_a_result_of_this_morning_is_offered_not_denied() -> None:
     # «این متن رو پی‌دی‌اف کن» 40 minutes later used to get «I cannot make PDFs».
@@ -220,14 +339,14 @@ def test_a_coming_file_is_recognized(sentence: str) -> None:
     assert waiting.announces_a_file(sentence)
 
 
-@pytest.mark.parametrize("sentence", ["فایل قبلی رو خلاصه کن", "فایلی که فرستادم"])
+@pytest.mark.parametrize("sentence", ["فایل قبلی رو خلاصه کن", "فایلی که فرستادم", "فایل نمیاد", "به نظر میاد فایل خرابه"])
 def test_a_sent_file_is_not_a_coming_one(sentence: str) -> None:
     assert not waiting.announces_a_file(sentence)
 
 
 @pytest.mark.parametrize(
     "order",
-    ["ترجم للغة العربية", "به ترکی", "به فارسی ترجمه کن", "خلاصه‌اش کن", "translate to Arabic"],
+    ["ترجم للغة العربية", "به ترکی", "به فارسی ترجمه کن", "خلاصه‌اش کن", "translate to Arabic", "ترجمه به عربی"],
 )
 def test_a_long_text_with_an_order_is_answered(order: str) -> None:
     body = "متن بلند اطلاعیه " * 60
@@ -236,7 +355,7 @@ def test_a_long_text_with_an_order_is_answered(order: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "title", ["خلاصه‌ی درس اول", "خلاصه:", "به فارسی سخن گفتن آسان است", "ترجمه‌ی کتاب ایلیاد"]
+    "title", ["خلاصه‌ی درس اول", "خلاصه:", "به فارسی سخن گفتن آسان است", "ترجمه‌ی کتاب ایلیاد", "ترجمه المیزان جلد اول", "ترجمه الکترونیکی متون", "ترجمه"]
 )
 def test_a_title_is_not_an_order(title: str) -> None:
     assert _is_long_paste_for_actions(f"{title}\n" + "متن بلند اطلاعیه " * 60)

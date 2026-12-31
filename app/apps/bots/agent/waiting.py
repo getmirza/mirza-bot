@@ -14,9 +14,9 @@ import re
 import time
 from datetime import UTC, datetime, timedelta
 
-from apps.bots.agent import config, runner, session, tools
+from apps.bots.agent import runner, session, tools
 from apps.bots.common import models
-from apps.bots.common.events import PlatformCapabilities, Sender
+from apps.bots.common.events import MessageEvent, PlatformCapabilities, Sender
 from apps.bots.common.files import UNREADABLE_EXTENSIONS
 from apps.bots.common.handler_context import BotRuntimeContext
 from utils.i18n import text
@@ -24,33 +24,48 @@ from utils.i18n import text
 logger = logging.getLogger(__name__)
 
 KIND = "after_file"
-# What may run later without a second question: work on a result, nothing heavy.
+# What may run later without a second question: a button that is not heavy.
 TOOLS = frozenset(
     name
     for name, tool in tools.CATALOG.items()
-    if tool.button is not None
-    and not tool.confirm
-    and (tool.group == "content" or name in {"convert_docx", "convert_pdf"})
+    if tool.button is not None and not tool.confirm
 )
 MEDIA_TYPES = ("voice", "audio", "video", "video_note", "document", "photo")
-# A long lecture on the free queue can take a while.
-RUNNING_WINDOW_SECONDS = 2 * 60 * 60
+# As long as a task may take to deliver (delivery_ledger.SUBMISSION_DEADLINE).
+RUNNING_WINDOW_SECONDS = 4 * 60 * 60
 # From the upload until the task is registered (the download of the file).
 UPLOAD_WINDOW_SECONDS = 3 * 60
 # «I will send it now»: a file sent much later is about something else.
 NEXT_FILE_SECONDS = 30 * 60
 
 _COMING = re.compile(
-    r"(?:می ?فرستم|می ?فرستمش|می ?ذارم|می ?زارم|می ?گذارم|می ?اد|میاد|می ?آید|"
+    r"(?<!\w)(?<!نظر )(?:می ?فرستم(?:ش)?|می ?ذارم|می ?زارم|می ?گذارم|می ?اد|می ?آید|"
     r"will send|sending|coming)(?!\w)",
+    re.IGNORECASE,
+)
+_EARLIER = re.compile(r"(?<!\w)(?:قبلی|قبل|دیروز|دیشب|previous|earlier)(?!\w)", re.I)
+_NEW = re.compile(r"(?<!\w)(?:الان|جدید|new)(?!\w)", re.IGNORECASE)
+_CANCEL = re.compile(
+    r"^(?:نه\s+)?(?:ولش(?: کن)?|بی ?خیال(?:ش)?|نمی ?خوا[دم]|نمی ?خواهم|لازم نیست|"
+    r"لغو(?: کن)?|انصراف|cancel|never ?mind)\s*[.!]*$",
     re.IGNORECASE,
 )
 
 
+def _fold(sentence: str) -> str:
+    return sentence.replace("ي", "ی").replace("ك", "ک").replace("\u200c", " ").strip()
+
+
 def announces_a_file(sentence: str) -> bool:
     """Return whether the sentence is about a file that is still to come."""
-    folded = sentence.replace("ي", "ی").replace("ك", "ک").replace("\u200c", " ")
+    folded = _fold(sentence)
     return "فایل" in folded and _COMING.search(folded) is not None
+
+
+def names_an_earlier_one(sentence: str) -> bool:
+    """Return whether the sentence is about an older result, not the new file."""
+    folded = _fold(sentence)
+    return _EARLIER.search(folded) is not None and _NEW.search(folded) is None
 
 
 def _chat_ids(chat_id: int | str) -> list[int | str]:
@@ -73,7 +88,9 @@ async def file_in_progress(
             "$and": [
                 {
                     "$or": [
-                        {"delivery_state": {"$in": ["pending", "sending", "retry"]}},
+                        {"delivery_state": {
+                            "$in": ["pending", "sending", "retry", "uncertain"]
+                        }},
                         # Out of coins: it runs once the user picks the free model.
                         {"processing_state": "awaiting_choice"},
                     ]
@@ -130,20 +147,27 @@ async def keep(
     file_message_id: str | None,
 ) -> None:
     """Remember the command for that file (or the next one) and say so."""
-    scope = {
-        "user_id": turn.usso_uid,
-        "platform": turn.platform,
-        "chat_id": str(turn.chat_id),
-        "kind": KIND,
-    }
-    # The newest order for the same file wins: «خلاصه کن… نه، جزوه کن».
+    scope = _open_scope(turn)
+    # The newest order of a kind wins for a file («خلاصه کن… نه، جزوه کن»), but a
+    # PDF is wanted besides the summary. An order for «the next file» is over
+    # once the user speaks of a file again.
+    same_kind = [n for n in TOOLS if tools.CATALOG[n].group == tool.group]
     await models.AgentPending.get_pymongo_collection().update_many(
-        {**scope, "state": "open", "target_message_id": file_message_id},
+        {
+            **scope,
+            "$or": [
+                {"target_message_id": file_message_id, "tool": {"$in": same_kind}},
+                {"target_message_id": None},
+            ],
+        },
         {"$set": {"state": "closed"}},
     )
+    command = await models.AgentCommand.find_one({"uid": turn.command_uid})
     seconds = RUNNING_WINDOW_SECONDS if file_message_id else NEXT_FILE_SECONDS
     await models.AgentPending(
         **scope,
+        # When the user said it, not when it was understood seconds later.
+        created_at=command.created_at if command else datetime.now(UTC),
         message_id=str(turn.reply_to or ""),
         tool=tool.name,
         args=args,
@@ -159,6 +183,109 @@ async def keep(
         text(key, locale=turn.locale, tool=runner._label(tool, turn.locale)),
         reply_to=turn.reply_to,
     )
+    await _run_if_already_here(turn, ctx, file_message_id)
+
+
+def _open_scope(turn: runner.Turn) -> dict[str, str]:
+    return {
+        "user_id": turn.usso_uid,
+        "platform": turn.platform,
+        "chat_id": str(turn.chat_id),
+        "kind": KIND,
+        "state": "open",
+    }
+
+
+async def cancel(turn: runner.Turn, ctx: BotRuntimeContext) -> bool:
+    """«ولش کن»: drop the waiting orders of this chat. False when none waits."""
+    if not _CANCEL.search(_fold(turn.sentence)):
+        return False
+    result = await models.AgentPending.get_pymongo_collection().update_many(
+        {**_open_scope(turn), "expires_at": {"$gt": datetime.now(UTC)}},
+        {"$set": {"state": "closed"}},
+    )
+    if not result.modified_count:
+        return False
+    await runner._record(turn.command_uid, status="cancelled")
+    await ctx.renderer.send_text(
+        turn.chat_id, text("agent.cancelled", locale=turn.locale), reply_to=turn.reply_to
+    )
+    return True
+
+
+async def _run_if_already_here(
+    turn: runner.Turn, ctx: BotRuntimeContext, file_message_id: str | None
+) -> None:
+    """
+    Run the order now when its result came while the sentence was being read.
+
+    Understanding takes seconds; a short voice is delivered in less. The order
+    is taken once, so a delivery at the same moment cannot run it twice.
+    """
+    try:
+        if file_message_id is None:
+            command = await models.AgentCommand.find_one({"uid": turn.command_uid})
+            upload = (
+                await models.MessageLog
+                .find({
+                    "direction": "inbound",
+                    "platform": turn.platform,
+                    "bot_name": ctx.bot_name,
+                    "chat_id": str(turn.chat_id),
+                    "content_type": {"$in": MEDIA_TYPES},
+                    "created_at": {"$gt": command.created_at},
+                })
+                .sort("created_at")
+                .first_or_none()
+                if command
+                else None
+            )
+            if upload is None or not upload.message_id:
+                return
+            file_message_id = upload.message_id
+        row = await models.TaskDelivery.get_pymongo_collection().find_one(
+            {
+                "user_id": turn.usso_uid,
+                "meta_data.platform": turn.platform,
+                "meta_data.bot_name": ctx.bot_name,
+                "meta_data.chat_id": {"$in": _chat_ids(turn.chat_id)},
+                "meta_data.reply_to_message_id": {"$in": _chat_ids(file_message_id)},
+                "delivery_state": "delivered",
+                "outcome": {"$ne": "failed"},
+            },
+            sort=[("submitted_at", -1)],
+        )
+        if row:
+            await run_for_task(row["task_uid"])
+            return
+        # A Word or text file has no task: its result is a reply to the file.
+        reply = (
+            await models.Message
+            .find({
+                "user_id": turn.usso_uid,
+                "platform": turn.platform,
+                "platform_chat_id": str(turn.chat_id),
+                "reply_to_platform_message_id": file_message_id,
+                "role": "assistant",
+                "artifact_id": {"$ne": None},
+            })
+            .sort("-created_at")
+            .first_or_none()
+        )
+        if reply:
+            await run_for_file(
+                user_id=turn.usso_uid,
+                platform=turn.platform,
+                bot_name=ctx.bot_name,
+                chat_id=turn.chat_id,
+                file_message_id=file_message_id,
+                result_message_ids=[str(reply.platform_message_id)],
+                sender_id=turn.platform_user_id,
+                workspace_id=turn.workspace_id,
+                locale=turn.locale,
+            )
+    except Exception:
+        logger.exception("agent.waiting_failed command=%s", turn.command_uid)
 
 
 async def _take(
@@ -210,8 +337,6 @@ async def run_for_task(task_uid: str) -> None:
             return
         if row["task_type"] == "promptic" and not meta.get("auto_structure_source_uid"):
             return
-        if meta.get("user_prompt"):
-            return  # its own caption was the order
         await run_for_file(
             user_id=str(row["user_id"]),
             platform=str(meta.get("platform") or "telegram"),
@@ -222,9 +347,38 @@ async def run_for_task(task_uid: str) -> None:
             sender_id=meta.get("platform_user_id"),
             workspace_id=meta.get("workspace_id"),
             locale=str(meta.get("locale") or "fa"),
+            captioned=bool(meta.get("user_prompt")),
         )
     except Exception:
         logger.exception("agent.waiting_failed task=%s", task_uid)
+
+
+async def run_for_event(
+    event: MessageEvent,
+    ctx: BotRuntimeContext,
+    result_message_id: int | str,
+    *,
+    user_id: str,
+    workspace_id: str | None,
+    locale: str,
+    captioned: bool,
+) -> None:
+    """Run what waited for a file that was answered at once, without a task."""
+    try:
+        await run_for_file(
+            user_id=user_id,
+            platform=event.platform,
+            bot_name=ctx.bot_name,
+            chat_id=event.chat_id,
+            file_message_id=str(event.message_id),
+            result_message_ids=[str(result_message_id)],
+            sender_id=event.sender.id if event.sender else None,
+            workspace_id=workspace_id,
+            locale=locale,
+            captioned=captioned,
+        )
+    except Exception:
+        logger.exception("agent.waiting_failed message=%s", event.message_id)
 
 
 async def run_for_file(
@@ -238,8 +392,14 @@ async def run_for_file(
     sender_id: int | str | None,
     workspace_id: str | None,
     locale: str,
+    captioned: bool = False,
 ) -> None:
-    """Press the waiting command's button on the delivered result."""
+    """
+    Press the waiting command's button on the delivered result.
+
+    A file with an order in its caption was answered by that order, so one
+    kept for «the next file» is over and does not run on top of it.
+    """
     from apps.bots.common.renderer_registry import get_renderer
 
     renderer = get_renderer(bot_name)
@@ -251,46 +411,51 @@ async def run_for_file(
     # Checked before the command is taken: a retry of the delivery finds it.
     if renderer is None or target is None or sender_id is None:
         return
-    pending = await _take(user_id, platform, bot_name, str(chat_id), file_message_id)
-    if pending is None:
-        return
+    while pending := await _take(
+        user_id, platform, bot_name, str(chat_id), file_message_id
+    ):
+        if captioned and pending.get("target_message_id") is None:
+            await runner._record(pending.get("command_uid"), status="replaced")
+            continue
+        turn = runner.Turn(
+            platform=platform,
+            chat_id=chat_id,
+            reply_to=runner.message_id_of(pending["message_id"])
+            if pending.get("message_id")
+            else None,
+            sender=Sender(id=sender_id),
+            metadata={},
+            usso_uid=user_id,
+            bot_user=None,
+            locale=locale,
+            workspace_id=workspace_id,
+            platform_user_id=str(sender_id),
+            command_uid=pending.get("command_uid"),
+        )
+        ctx = BotRuntimeContext(
+            bot_name=bot_name,
+            platform=platform,
+            renderer=renderer,
+            capabilities=PlatformCapabilities(),
+            bot_username=(pending.get("options") or [{}])[0].get("bot_username"),
+        )
+        await _press(turn, ctx, pending, target)
+
+
+async def _press(
+    turn: runner.Turn,
+    ctx: BotRuntimeContext,
+    pending: dict,
+    target: session.Candidate,
+) -> None:
     tool = tools.CATALOG.get(pending["tool"])
     if tool is None or tool.name not in TOOLS:
         return
-    logger.info("agent.waiting_run user=%s tool=%s", user_id, tool.name)
+    logger.info("agent.waiting_run user=%s tool=%s", turn.usso_uid, tool.name)
     if target.action == tool.name:
         # The automatic notes or summary are already what was asked for.
         await runner._record(
-            pending.get("command_uid"),
-            status="done",
-            target_message_id=target.message_id,
+            turn.command_uid, status="done", target_message_id=target.message_id
         )
         return
-    turn = runner.Turn(
-        platform=platform,
-        chat_id=chat_id,
-        reply_to=runner.message_id_of(pending["message_id"])
-        if pending.get("message_id")
-        else None,
-        sender=Sender(id=sender_id),
-        metadata={},
-        usso_uid=user_id,
-        bot_user=None,
-        locale=locale,
-        workspace_id=workspace_id,
-        platform_user_id=str(sender_id),
-        command_uid=pending.get("command_uid"),
-    )
-    ctx = BotRuntimeContext(
-        bot_name=bot_name,
-        platform=platform,
-        renderer=renderer,
-        capabilities=PlatformCapabilities(),
-        bot_username=(pending.get("options") or [{}])[0].get("bot_username"),
-    )
     await runner.run_tool(turn, ctx, tool, pending.get("args") or {}, target)
-
-
-def enabled(user_id: str | None, chat_type: str | None) -> bool:
-    """Only in a private chat: in a group the next file may be someone else's."""
-    return config.enabled_for(user_id) and chat_type == "private"

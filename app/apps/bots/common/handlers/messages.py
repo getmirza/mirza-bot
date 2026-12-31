@@ -675,6 +675,17 @@ async def _answer_from_cached_transcript(
                 "transcript_reused": True,
             },
         )
+        from apps.bots.agent import waiting
+
+        await waiting.run_for_event(
+            event,
+            ctx,
+            delivery.message_id,
+            user_id=usso_uid,
+            workspace_id=workspace_id,
+            locale=locale,
+            captioned=bool(prompt),
+        )
     return True
 
 
@@ -971,11 +982,12 @@ _LANGUAGE = (
 _ORDER_LINE_RE = re.compile(
     r"^(?:(?:لطفا|لطفاً|please)\s+)?(?:(?:این|متن|اینو)\s+){0,2}(?:(?:رو|را)\s+)?"
     r"(?:"
-    rf"(?:(?:به|ب)\s+{_LANGUAGE}\s*)?ترجمه(?:\s*اش|ش)?\s*(?:کن\w*|بشه|شود)?"
+    rf"(?:(?:به|ب)\s+{_LANGUAGE}\s*)?ترجمه(?:\s*اش|ش)?\s+(?:کن\w*|بشه|شود)"
     rf"(?:\s+(?:به|ب)\s+{_LANGUAGE})?"
+    rf"|ترجمه\s+(?:(?:به|ب)\s+)?{_LANGUAGE}|(?:به|ب)\s+{_LANGUAGE}\s+ترجمه"
     rf"|(?:به|ب)\s+{_LANGUAGE}(?:\s+(?:کن\w*|بنویس\w*|برگردون))?"
     r"|خلاصه(?:\s*اش|ش)?\s+(?:کن\w*|بنویس\w*|بده)"
-    r"|ترجم\w*\s+(?:لل|ال|إلى|الى).*"
+    r"|(?:ترجم|ترجمه|ترجمة|ترجمي)\s+(?:لل|إلى |الى )\w+(?:\s+\w+)?"
     r"|(?:translate|summari[sz]e)(?:\s+(?:this|it|the text))?(?:\s+(?:in)?to\s+\w+)?"
     r")(?:\s+(?:لطفا|لطفاً|please))?\s*[.!؟?]*$",
     re.IGNORECASE,
@@ -988,7 +1000,8 @@ def _carries_an_order(text_value: str) -> bool:
     lines = [ln.strip() for ln in text_value.splitlines() if ln.strip()]
     if len(lines) < 2:
         return False
-    return any(
+    # A bare «ترجمه» under the text is an order; above it, a title.
+    return lines[-1].rstrip(" .!") == "ترجمه" or any(
         len(line) <= _ORDER_LINE_MAX_CHARS
         and _ORDER_LINE_RE.search(line.replace("\u200c", " "))
         for line in (lines[0], lines[-1])

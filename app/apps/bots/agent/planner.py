@@ -28,6 +28,7 @@ Rules:
 - Pick a tool only when the message clearly asks the bot to do that thing. Questions, discussion, greetings, thanks and anything unclear are "chat", except a question about what is in the files the user sent earlier: that is ask_files.
 - Tools that need a result or file act on the user's own file/result, never on general knowledge or a named book, topic or person: those are "chat".
 - If the message itself also holds the words to work on (a pasted passage, a sentence to translate or explain), answer "chat": the tools cannot see it.
+- «این متن», «این فایل», «این ویدیو» with no text after it points at the user's result or file: pick the tool. Asking what it means («یعنی چی؟») is a question: chat. Wishes about how to do it (complete, only from the file, leave nothing out) are not pasted text: a long message that asks for notes of the file is still structure.
 - ask_files: pick it whenever the message asks what is in the files, notes or voices the user sent earlier («توی فایل‌هایی که فرستادم درباره‌ی … چی گفته شده؟»), even though it is a question and names a topic. A question that does not mention their own files is chat.
 - translate cannot choose the output language: if the user names a language other than Persian, answer "chat".
 - Use only tools from the list, with the arguments it names. Never invent a tool or a value.
