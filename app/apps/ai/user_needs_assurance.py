@@ -18,6 +18,8 @@ from typing import Any
 from urllib.parse import urlparse
 
 from apps.ai import needs_report
+from apps.ai.recovery import NON_FINAL_PREFIXES
+from apps.bots.common import owner_text
 from apps.bots.common.feedback import is_feedback_text
 from apps.bots.common.menu import MENU_ACTIONS
 from apps.bots.common.models import MessageLog
@@ -33,8 +35,11 @@ DEFAULT_DIGEST_SECONDS = 3 * 60 * 60
 REPORT_CHECK_SECONDS = 15 * 60
 # Look back this far when building the digest.
 DEFAULT_LOOKBACK_HOURS = 24
-# Don't re-forward the same unmet inbound more often than this.
-_FORWARD_CLAIM_TTL = 6 * 60 * 60
+# A younger request may still be answered; the watchdog covers it meanwhile.
+_ALERT_MIN_AGE_SECONDS = 10 * 60
+# Only keeps two ticks from sending at once. That the owner was told is
+# recorded after delivery (admin_notify), so a cut or failed send is repeated.
+_FORWARD_CLAIM_TTL = 10 * 60
 
 # Apologies promise a result later, so they never count as meeting the need.
 _PROCESSING_PREFIXES = (
@@ -77,6 +82,18 @@ _ERROR_SNIPPETS = (
     "Not enough credit for this",
     "You're out of coins",
 )
+# The user was told to top up or settle an invoice: an answer, not a failure.
+_CREDIT_REFUSAL = re.compile(
+    r"(?:اعتبار|سکه)[^.\n]{0,40}کافی نیست|صورتحساب عقب‌افتاده|"
+    r"«خرید سکه» حسابت رو شارژ کن|"
+    r"An overdue invoice is blocking|This needs about|out of coins|"
+    r"(?:Not|not|don't have) enough (?:coins|credit)|credit is not enough|"
+    # The free offer, and the reply to declining it or letting it expire.
+    r"^اعتبارت تمام شده|باید حسابت رو شارژ کنی|^حسابت رو که شارژ کنی|"
+    r"^Your credit has run out|need to top up your account|^Once you top up"
+)
+_MAX_REFUSAL_CHARS = 600
+_SMALL_TALK_CHARS = 40
 _NOISE_COMMANDS = {
     "/start",
     "/help",
@@ -108,7 +125,14 @@ _NON_ANSWER_REPLIES = {
     "no",
     "got it",
 }
-_CONTENT_BUCKETS = ("met", "unmet_stuck", "unmet_failed", "unmet_silence")
+_CONTENT_BUCKETS = (
+    "met",
+    "no_credit",
+    "small_talk",
+    "unmet_stuck",
+    "unmet_failed",
+    "unmet_silence",
+)
 # The «taking longer than usual» notice (messages.task_delayed_apology).
 _DELAY_NOTICE_PREFIXES = (
     "هنوز دارم روی درخواستت کار می‌کنم",
@@ -209,18 +233,47 @@ def is_satisfying_reply(
     text = (content or "").strip()
     if not text:
         return False
-    if any(text.startswith(p) for p in _PROCESSING_PREFIXES):
+    if text.startswith((*_PROCESSING_PREFIXES, *NON_FINAL_PREFIXES)):
         return False
-    if any(s in text for s in _ERROR_SNIPPETS):
+    if any(s in text for s in _ERROR_SNIPPETS) or is_credit_refusal(content=text):
         return False
     acknowledgement = re.sub(r"[^\w\s]", "", text.casefold()).strip()
     return acknowledgement not in _NON_ANSWER_REPLIES
 
 
+def is_credit_refusal(*, content: str) -> bool:
+    """Identify the reply that says the user's credit is not enough."""
+    text = content or ""
+    # Our own texts are short; a long answer may only mention the words.
+    return (
+        len(text) < _MAX_REFUSAL_CHARS
+        and not text.startswith(NON_FINAL_PREFIXES)
+        and bool(_CREDIT_REFUSAL.search(text))
+    )
+
+
 def is_failure_reply(*, content: str) -> bool:
     """Identify whether outbound text contains a known failure message."""
     text = (content or "").strip()
-    return any(s in text for s in _ERROR_SNIPPETS)
+    return any(s in text for s in _ERROR_SNIPPETS) and not is_credit_refusal(
+        content=text
+    )
+
+
+def _is_acknowledged_talk(row: MessageLog, latest: MessageLog | None) -> bool:
+    """
+    Tell whether a plain message only got «باشه» back.
+
+    «برو بابا» → «باشه» needs nobody. A promise the bot then breaks is found by
+    the friction judge, which reads the whole conversation.
+    """
+    if row.file_name or (row.content_type or "text") != "text" or latest is None:
+        return False
+    said = row.content or ""
+    if len(said) > _SMALL_TALK_CHARS or "://" in said or "www." in said:
+        return False
+    words = re.sub(r"[^\w\s]", "", (latest.content or "").casefold()).strip()
+    return words in _NON_ANSWER_REPLIES
 
 
 async def _claim(key: str, ttl: int) -> bool:
@@ -249,26 +302,6 @@ def _age_seconds(start: datetime | None, end: datetime) -> int | None:
     if start.tzinfo is None:
         start = start.replace(tzinfo=UTC)
     return max(0, int((end - start).total_seconds()))
-
-
-def _age_label(seconds: int | None) -> str:
-    if seconds is None:
-        return "نامشخص"
-    minutes, remainder = divmod(seconds, 60)
-    hours, minutes = divmod(minutes, 60)
-    if hours:
-        return f"{hours} ساعت و {minutes} دقیقه"
-    if minutes:
-        return f"{minutes} دقیقه"
-    return f"{remainder} ثانیه"
-
-
-def _timestamp_label(value: datetime | None) -> str:
-    if value is None:
-        return "نامشخص"
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=UTC)
-    return value.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
 def _preview(text: str | None, limit: int = 180) -> str | None:
@@ -408,11 +441,16 @@ async def _load_inbound_requests(
 
 async def _pending_tasks_by_reply() -> dict[str, dict]:
     """Index active tasks by the user message they answer."""
-    from apps.ai import pending_tasks
+    from apps.ai import free_choice, pending_tasks
 
     pending_by_reply: dict[str, dict] = {}
     try:
-        for task in await pending_tasks.all_pending():
+        tasks = await pending_tasks.all_pending()
+        # An open question waits on the user, not on us.
+        asked = await free_choice.awaiting_uids() if tasks else set()
+        for task in tasks:
+            if task["task_uid"] in asked:
+                continue
             meta = task.get("meta_data") or {}
             reply_id = meta.get("reply_to_message_id")
             if reply_id is not None:
@@ -426,6 +464,8 @@ def _empty_needs_buckets() -> dict[str, list[dict[str, Any]]]:
     """Create empty buckets for each user-request outcome."""
     return {
         "met": [],
+        "no_credit": [],
+        "small_talk": [],
         "unmet_stuck": [],
         "unmet_failed": [],
         "unmet_silence": [],
@@ -584,6 +624,11 @@ def _append_outcome_bucket(
         state = "met"
     elif failed:
         state = "unmet_failed"
+    elif not pending and latest and is_credit_refusal(content=latest.content or ""):
+        # The last word only: a promise or an apology after it is still open.
+        state = "no_credit"
+    elif not pending and _is_acknowledged_talk(row, latest):
+        state = "small_talk"
     elif pending or outs:
         state = "unmet_stuck"
     else:
@@ -618,64 +663,69 @@ async def _cumulative_stats() -> dict[str, int | None]:
 
 async def _notify_unmet_item(item: dict[str, Any], *, reason: str) -> None:
     from apps.ai.routes import _admin_chat_id_for_platform
-    from apps.bots.common.admin_notify import notify_admin_with_user_message
+    from apps.bots.common.admin_notify import (
+        notify_admin_with_user_message,
+        was_told,
+    )
     from apps.bots.common.renderer_registry import (
         get_renderer,
         get_renderer_for_platform,
     )
 
-    claim_key = f"fwd:{item['platform']}:{item['chat_id']}:{item['message_id']}"
-    if not await _claim(claim_key, _FORWARD_CLAIM_TTL):
+    age = item.get("age_seconds")
+    if age is not None and age < _ALERT_MIN_AGE_SECONDS:
         return
-
     platform = str(item.get("platform") or "telegram")
     admin_id = _admin_chat_id_for_platform(platform)
     if not admin_id:
         return
-
     bot_name = item.get("bot_name")
     renderer = get_renderer(str(bot_name)) if bot_name else None
     if renderer is None:
         renderer = get_renderer_for_platform(platform)
     if renderer is None:
         return
-
-    who = item.get("username") or item.get("first_name") or "?"
-    lines = [
-        "🧡 نیاز کاربر باز است — رسیدگی کن",
-        f"why: {reason}",
-        f"user: @{who}" if item.get("username") else f"user: {who}",
-        f"chat: {item.get('chat_id')}",
-        f"type: {item.get('content_type')}",
-        f"hint: {item.get('preview')}",
-    ]
-    if item.get("pending_task"):
-        lines.append(f"pending: {item['pending_type']} {item['pending_task']}")
-    else:
-        lines.append("task فعالی در فهرست انتظار ثبت نیست")
-    lines.append(f"زمان ثبت درخواست: {_timestamp_label(item.get('created_at'))}")
-    lines.append(f"زمان از ثبت درخواست: {_age_label(item.get('age_seconds'))}")
-    lines.append(f"پاسخ‌های ثبت‌شدهٔ ربات: {item.get('outbound_count', 0)}")
-    if item.get("last_outbound_at"):
-        last_age = _age_seconds(item["last_outbound_at"], datetime.now(UTC))
-        last_type = item.get("last_outbound_type") or "نامشخص"
-        lines.append(
-            f"آخرین پیام ربات: {_timestamp_label(item['last_outbound_at'])} "
-            f"({_age_label(last_age)} قبل، {last_type})"
-        )
-        if item.get("last_outbound_preview"):
-            lines.append(f"متن آخرین پیام: {item['last_outbound_preview']}")
-    if item.get("pending_task"):
-        lines.append(f"مدت task فعال: {_age_label(item.get('pending_age_seconds'))}")
+    # The error and stuck alerts may have told the owner about it already.
+    if await was_told(platform, item["chat_id"], item["message_id"]):
+        return
+    claim_key = f"fwd:{platform}:{item['chat_id']}:{item['message_id']}"
+    if not await _claim(claim_key, _FORWARD_CLAIM_TTL):
+        return
 
     await notify_admin_with_user_message(
         renderer,
         admin_id=admin_id,
         user_chat_id=item.get("chat_id"),
         user_message_id=item.get("message_id"),
-        context_text="\n".join(lines),
+        context_text=await _unmet_text(item, reason),
         platform=platform,
     )
+
+
+async def _unmet_text(item: dict[str, Any], reason: str) -> str:
+    """Say who has the problem, what they sent, and what the bot said last."""
+    lines = [
+        reason,
+        owner_text.user_line(
+            item.get("platform"),
+            username=item.get("username"),
+            name=item.get("first_name"),
+            chat_id=item.get("chat_id"),
+        ),
+    ]
+    sent = f"درخواست: {owner_text.request_kind(item.get('content_type'))}"
+    if item.get("created_at"):
+        sent += f"، ساعت {owner_text.clock(item['created_at'])}"
+    lines.append(f"{sent} ({owner_text.duration(item.get('age_seconds'))} پیش)")
+    if item.get("last_outbound_preview"):
+        lines.append(f"آخرین پیام بات به او: {item['last_outbound_preview']}")
+    lines.append("لازم است: گفت‌وگو را ببین و به کاربر جواب بده.")
+    try:
+        if code := await _trace_code(item):
+            lines.append(f"جزئیات: /trace_{code}")
+    except Exception:
+        logger.debug("needs: trace code failed", exc_info=True)
+    return "\n".join(lines)
 
 
 def _admin_chats() -> set[str]:
@@ -792,7 +842,7 @@ async def _report_facts(
     active_users: int,
 ) -> needs_report.Facts:
     """Gather what the daily report says; a failing source only drops its lines."""
-    requests = [item for name in _CONTENT_BUCKETS for item in buckets[name]]
+    requests = [item for name in _CONTENT_BUCKETS for item in buckets.get(name, ())]
     facts = needs_report.Facts(
         hours=hours,
         requests=requests,
@@ -877,9 +927,9 @@ async def run_needs_digest_once(*, send_report: bool = True) -> dict[str, int]:
             logger.exception("needs digest: summary send failed")
 
     reason_map = {
-        "unmet_stuck": "stuck_or_processing_only",
-        "unmet_failed": "user_saw_error",
-        "unmet_silence": "no_outbound",
+        "unmet_stuck": "🟡 یک کاربر هنوز منتظر جواب است",
+        "unmet_failed": "🔴 یک کاربر فقط پیام خطا گرفت",
+        "unmet_silence": "🔴 بات به یک کاربر هیچ جوابی نداد",
     }
     for bucket_name, reason in reason_map.items():
         for item in buckets[bucket_name]:

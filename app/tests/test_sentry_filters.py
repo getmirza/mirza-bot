@@ -213,3 +213,27 @@ def test_real_fault_raised_while_handling_a_user_outcome_is_kept() -> None:
         }
     }
     assert not event_is_expected_user_outcome(event, None)
+
+
+def _logged(line: str) -> dict:
+    return {"logger": "app", "logentry": {"message": "x %s", "formatted": line}}
+
+
+def test_log_lines_that_differ_only_in_an_id_are_one_issue() -> None:
+    lines = [
+        "Realtime session failed session=9aa1578bd7004a1d reason=error_400",
+        "Realtime session failed session=0bb1578bd7004a1e reason=error_400",
+        "Realtime session failed session=0bb1578bd7004a1e reason=error_503",
+        "Empty result for 01a2cc09-6dc1-7550-b1a4-5109bce68d9a",
+        "Empty result for 01a2cc09-6dc1-7550-b1a4-5109bce68d9b",
+    ]
+    prints = [sentry_filters.before_send(_logged(line), {})["fingerprint"] for line in lines]
+    assert prints[0] == prints[1] != prints[2]
+    assert prints[3] == prints[4]
+
+
+def test_grouping_leaves_other_events_alone() -> None:
+    assert "fingerprint" not in sentry_filters.before_send(_logged("Mongo is down"), {})
+    crash = {**_logged("task 9aa1578bd7004a1d"), "exception": {"values": []}}
+    crash["exception"]["values"].append({"type": "KeyError", "value": "x"})
+    assert "fingerprint" not in sentry_filters.before_send(crash, {})

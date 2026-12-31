@@ -14,6 +14,7 @@ from pymongo import ReturnDocument
 from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.errors import DuplicateKeyError
 
+from apps.bots.common import owner_text
 from apps.bots.common.events import CallbackEvent
 from apps.bots.common.handler_context import BotRuntimeContext, EventRenderer
 from apps.bots.common.models import FeedbackCase
@@ -29,6 +30,18 @@ LABELS = {
     "resolved": "حل‌شده",
     "unreachable": "کاربر در دسترس نیست",
     "failed": "ناموفق (بسته‌شده)",
+}
+
+
+_CASE_FA = {
+    "technical": (
+        "🔴 نتیجه‌ی درخواست یک کاربر به دستش نرسید و بات دیگر تلاش نمی‌کند."
+        "\nلازم است: به کاربر جواب بده یا درخواست را دوباره اجرا کن."
+    ),
+    "delivery_uncertain": (
+        "🟡 معلوم نیست درخواست یک کاربر انجام شده و جوابش رسیده باشد."
+        "\nلازم است: جزئیات را ببین؛ اگر جواب نگرفته، دوباره اجرا کن."
+    ),
 }
 
 
@@ -87,8 +100,15 @@ async def owned(
     })
 
 
-async def for_task(row: dict, *, kind: str = "technical") -> dict:
-    """Turn an operational failure into a traceable, deduplicated case."""
+async def for_task(
+    row: dict, *, kind: str = "technical", unless_told: bool = False
+) -> dict:
+    """
+    Turn an operational failure into a traceable, deduplicated case.
+
+    ``unless_told``: stay quiet when an alert about this request already
+    reached the owner.
+    """
     meta = row.get("meta_data") or {}
     case = await register(
         platform=str(meta.get("platform") or "telegram"),
@@ -105,7 +125,12 @@ async def for_task(row: dict, *, kind: str = "technical") -> dict:
         {"case_id": case["case_id"], "status": "registered"},
         {"$set": {"status": "escalated"}},
     )
-    if not case.get("admin_notified"):
+    from apps.bots.common.admin_notify import was_told
+
+    told = unless_told and await was_told(
+        case["platform"], case["chat_id"], case["message_id"]
+    )
+    if not case.get("admin_notified") and not told:
         from apps.ai.recovery import failure_ref
         from apps.ai.routes import _admin_chat_id_for_platform
         from apps.bots.common.admin_notify import notify_admin_with_user_message
@@ -121,9 +146,14 @@ async def for_task(row: dict, *, kind: str = "technical") -> dict:
                 user_message_id=case["message_id"],
                 platform=case["platform"],
                 context_text=(
-                    f"گزارش نیازمند پیگیری\nreport: {case['case_id']}"
-                    f"\ntask: {row['task_uid']}\nkind: {kind}"
-                    f"\nپرونده: /trace_{failure_ref({**meta, 'task_uid': row['task_uid']})}"
+                    f"{_CASE_FA.get(kind, _CASE_FA['technical'])}\n"
+                    + owner_text.user_line(
+                        case["platform"],
+                        username=meta.get("username"),
+                        chat_id=case["chat_id"],
+                    )
+                    + f"\nکد پیگیری: {case['case_id']}"
+                    + f"\nجزئیات: /trace_{failure_ref({**meta, 'task_uid': row['task_uid']})}"
                 ),
             )
             await collection().update_one(

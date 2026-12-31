@@ -6,11 +6,15 @@ Rates mirror the public /pricing page and ``messages.pricing`` copy.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import math
 import re
 
-from apps.bots.common.events import FileRef
+from apps.bots.common.events import FileRef, MessageEvent
 from utils.i18n import text
+
+logger = logging.getLogger(__name__)
 
 COINS_PER_MINUTE = 1.2
 COINS_PER_PAGE = 1.2
@@ -49,6 +53,49 @@ async def processing_eta_line(file_ref: FileRef | None, locale: str) -> str | No
         "messages.processing_eta",
         locale=locale,
         duration=format_duration(eta, locale),
+    )
+
+
+# The economy speech model costs one tenth of the standard one.
+_ENGINE_PRICE = {"standard": 1.0, "economy": 0.1}
+CREDIT_CHECK_SECONDS = 3
+
+
+async def credit_short_text(
+    event: MessageEvent, *, user_id: str, workspace_id: str | None, locale: str
+) -> str | None:
+    """
+    Tell a user at once that the credit does not cover this audio or video.
+
+    None when it does, or when the length or the balance is not known: AI
+    Toolkit makes the real check, this only keeps the first message honest.
+    """
+    from apps.bots.common.billing import format_quota
+    from apps.bots.common.settings import get_stt_engine
+    from utils.clients.finance import SaasClient
+
+    seconds = _known_audio_seconds(event.file)
+    if seconds is None or event.sender is None:
+        return None
+    try:
+        async with asyncio.timeout(CREDIT_CHECK_SECONDS):
+            engine = await get_stt_engine(str(event.sender.id))
+            quota = await SaasClient.get_quota(
+                "coin", user_id, workspace_id=workspace_id
+            )
+        balance = float(quota.get("available", quota.get("quota")))
+    except Exception:
+        logger.warning("credit check before the first message failed", exc_info=True)
+        return None
+    required = seconds / 60 * COINS_PER_MINUTE * _ENGINE_PRICE[engine]
+    if balance >= required:
+        return None
+    return text(
+        "messages.credit_short_first",
+        locale=locale,
+        coins=_localize_digits(str(math.ceil(required)), locale),
+        balance=_localize_digits(format_quota(max(balance, 0)), locale),
+        unit=text("labels.coin_unit", locale=locale),
     )
 
 
