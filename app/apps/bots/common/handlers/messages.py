@@ -794,8 +794,20 @@ async def _handle_chat_text(
         return
 
     from apps.bots.agent import core as agent_core
+    from apps.bots.agent import waiting
 
-    if await agent_core.try_handle(
+    # Staging only: an order beside a file goes to the same code as production.
+    beside_a_file = (
+        event.chat_type == "private"
+        and event.reply_to is None
+        and (
+            waiting.announces_a_file(cleaned)
+            or await waiting.file_in_progress(
+                usso_uid, event.platform, ctx.bot_name, event.chat_id
+            )
+        )
+    )
+    if not beside_a_file and await agent_core.try_handle(
         event,
         ctx,
         sentence=cleaned,
