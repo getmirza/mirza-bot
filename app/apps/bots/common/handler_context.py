@@ -215,6 +215,7 @@ async def onboard_or_prompt(
     if (
         not allows_contactless_signup(event.platform)
         or sender is None
+        or str(sender.id) in {"", "0"}  # no real id: it would be a shared account
         or sender.is_bot
     ):
         await prompt_contact(ctx, event, locale)
@@ -261,7 +262,7 @@ async def _onboard_locked(
             event.chat_id, text("messages.link_waiting", locale=locale)
         )
         return False
-    existing = await get_bot_user(messenger_id)
+    existing = await get_bot_user(messenger_id, event.platform)
     if existing is not None and existing.usso_user_id:
         # A known account USSO no longer finds by messenger id: recover it by
         # phone as before instead of creating a fresh, empty account.

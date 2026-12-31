@@ -20,7 +20,7 @@ Goal: Identify the user, link their Telegram account to the universal USSO ident
 
 -   If user is new: Proceed to step 3.
 
-Telegram (since 2026-11): no contact request. The account is created from the Telegram user id on the first /start or message, the pending invite/referral/gift is applied, and the welcome menu is shown. The steps below apply to Bale.
+Telegram (since 2026-11) and Bale (since 2026-12): no contact request. The account is created from the messenger user id on the first /start or message, the pending invite/referral/gift is applied, and the welcome menu is shown. The steps below apply only when a known account must be recovered by phone.
 
 1.  Contact Request: Bot sends a localized welcome message (Persian or English) and displays a Reply Keyboard with a single button: [📱 Share Phone Number] / [📱 ارسال شماره تماس].
 

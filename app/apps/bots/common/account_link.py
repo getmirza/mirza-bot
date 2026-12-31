@@ -24,7 +24,7 @@ from apps.accounts.handlers import (
 from apps.bots.common import keyboards as kb
 from apps.bots.common import models
 from apps.bots.common.events import CallbackEvent, MessageEvent
-from apps.bots.common.onboarding import detect_locale
+from apps.bots.common.onboarding import adopt_account_preferences, detect_locale
 from server.config import Settings
 from server.db import get_redis, redis_text
 from utils.i18n import text
@@ -251,6 +251,7 @@ async def _save_linked_bot_user(event: CallbackEvent, uid: str) -> None:
     bot_user.linked_by_code = True
     if not bot_user.user_id or bot_user.user_id == messenger_id:
         bot_user.user_id = uid
+    await adopt_account_preferences(bot_user)
     await bot_user.save()
 
 

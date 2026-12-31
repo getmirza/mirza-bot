@@ -15,7 +15,11 @@ from apps.accounts.handlers import (
 )
 from apps.bots.common import models
 from apps.bots.common.events import CallbackEvent, InlineQueryEvent, MessageEvent
-from apps.bots.common.onboarding import allows_contactless_signup, get_bot_user
+from apps.bots.common.onboarding import (
+    adopt_account_preferences,
+    allows_contactless_signup,
+    get_bot_user,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -202,6 +206,7 @@ async def _repair_local_only_usso_link(
     bot_user.usso_synced = True
     if not bot_user.user_id or bot_user.user_id == messenger_id:
         bot_user.user_id = repaired_uid
+    await adopt_account_preferences(bot_user)
     await bot_user.save()
     logger.info(
         "Repaired local-only bot user %s -> usso %s",
@@ -233,7 +238,7 @@ async def resolve_verified_user(
     if not messenger_id:
         return VerifiedUserStatus.no_platform_user, None
 
-    bot_user = await get_bot_user(messenger_id)
+    bot_user = await get_bot_user(messenger_id, event.platform)
     if not bot_user or not _identity_verified(bot_user, event.platform):
         return VerifiedUserStatus.needs_contact, None
 
