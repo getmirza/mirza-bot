@@ -567,6 +567,9 @@ async def reconcile(task_uid: str) -> bool:
     if result.modified_count:
         await _mark_action_done(row, task_uid)
         logger.info("delivery_reconciled task=%s", task_uid)
+        from apps.bots.agent import waiting
+
+        await waiting.run_for_task(task_uid)
     return bool(result.modified_count)
 
 
