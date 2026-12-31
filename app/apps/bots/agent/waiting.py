@@ -184,6 +184,7 @@ async def keep(
                     **scope,
                     "target_message_id": None,
                     "created_at": {"$lt": upload.created_at},
+                    "expires_at": {"$gt": upload.created_at},
                 },
                 {
                     "$set": {

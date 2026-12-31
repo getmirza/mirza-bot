@@ -320,6 +320,19 @@ class TestReviewFindings:
         await _result(60, 0)
         assert await _deliver("t1", 60) == [("action:summarize", 60)]
 
+    async def test_an_expired_order_is_not_revived_by_a_new_one(self) -> None:
+        await _say("یه فایل می‌فرستم خلاصه کن", "summarize")
+        past = datetime.now(UTC) - timedelta(hours=20)
+        await models.AgentPending.get_pymongo_collection().update_many(
+            {},
+            {"$set": {"created_at": past, "expires_at": past + timedelta(minutes=30)}},
+        )
+        await _upload(55, seconds_ago=0)
+        await _task("t1", 55)
+        await _say("پی‌دی‌افش کن", "convert_pdf", 56)
+        await _result(60, 0)
+        assert await _deliver("t1", 60) == [("convert:pdf", 60)]
+
     async def test_a_settled_free_choice_is_not_in_progress(self) -> None:
         await _task(
             "t1", 40, delivery_state="delivered", processing_state="awaiting_choice"
