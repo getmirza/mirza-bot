@@ -68,6 +68,17 @@ def castbox_episode_id(url: str) -> str | None:
     return match.group(1) if match else None
 
 
+def aparat_video_id(url: str) -> str | None:
+    """Id of a public Aparat video link (page or embed), or None."""
+    parsed = urlparse(url.strip())
+    if parsed.netloc.lower() not in {"aparat.com", "www.aparat.com", "m.aparat.com"}:
+        return None
+    match = re.match(
+        r"^/(?:v|embed|video/video/embed/videohash)/([A-Za-z0-9]+)", parsed.path
+    )
+    return match.group(1) if match else None
+
+
 def unwrap_redirect_url(url: str) -> str:
     """Extract target URL from wrapper/redirect links (e.g. linkedin safety/go, google url)."""
     cleaned = url.strip()

@@ -125,14 +125,21 @@ async def _submit(
     """Submit the same source again and return the new Toolkit task uid."""
     from apps.ai.clients import PrompticClient, WebpageClient, YoutubeClient
     from apps.bots.common import media_flow
+    from apps.bots.common.link_router import aparat_video_id
 
     user_id = str(task.get("user_id") or meta.get("user_id") or "")
     if not user_id:
         raise ReplayError("task has no user_id")
     workspace_id = task.get("workspace_id") or meta.get("workspace_id") or None
     if kind == "transcribe":
+        file_url = task["file_url"]
+        if meta.get("source_type") == "aparat_video":
+            # The stored link is signed and expires after a few hours.
+            video_id = aparat_video_id(str(meta.get("origin_url") or ""))
+            if video_id:
+                file_url = await media_flow.aparat_video_url(video_id) or file_url
         return await media_flow.submit_transcribe_url(
-            task["file_url"], user_id, meta, workspace_id, refresh=fresh
+            file_url, user_id, meta, workspace_id, refresh=fresh
         )
     if kind == "ocr":
         return await media_flow.submit_ocr_url(

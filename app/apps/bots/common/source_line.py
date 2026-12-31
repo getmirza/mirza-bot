@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
-from apps.bots.common.link_router import extract_youtube_video_id
+from apps.bots.common.link_router import aparat_video_id, extract_youtube_video_id
 
 _PERSIAN_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
 
@@ -22,6 +22,7 @@ _KIND_LABELS = {
         "youtube": "یوتیوب",
         "x_video": "ویدئوی X",
         "instagram_video": "ویدئوی اینستاگرام",
+        "aparat_video": "ویدئوی آپارات",
         "voice": "ویس",
         "audio": "فایل صوتی",
         "video": "ویدئو",
@@ -32,6 +33,7 @@ _KIND_LABELS = {
         "youtube": "YouTube",
         "x_video": "X video",
         "instagram_video": "Instagram video",
+        "aparat_video": "Aparat video",
         "voice": "Voice message",
         "audio": "Audio file",
         "video": "Video",
@@ -47,13 +49,15 @@ _TIME = re.compile(
 )
 # Only these sources have a public address worth showing on a forwarded
 # summary; a file or Drive link may be private or carry a token.
-_LINK_KINDS = {"youtube", "x_video", "instagram_video"}
+_LINK_KINDS = {"youtube", "x_video", "instagram_video", "aparat_video"}
 _PUBLIC_HOSTS = {
     "x.com",
     "twitter.com",
     "mobile.twitter.com",
     "instagram.com",
     "castbox.fm",
+    "aparat.com",
+    "m.aparat.com",
 }
 
 
@@ -111,6 +115,8 @@ def source_line(
     shows its kind and length only; no name of a sender is ever written.
     """
     language = "fa" if locale.lower().startswith("fa") else "en"
+    if kind == "video" and aparat_video_id(url or ""):
+        kind = "aparat_video"
     label = _KIND_LABELS[language].get((kind or "").lower())
     if not label:
         return None

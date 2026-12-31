@@ -17,6 +17,7 @@ from apps.bots.common.link_router import (
     LinkKind,
     classify_url,
     classify_urls_in_text,
+    aparat_video_id,
     is_castbox_url,
     social_platform_for_url,
 )
@@ -152,10 +153,13 @@ async def _submit_async_urls(
     for url in async_urls:
         # Completed Toolkit tasks, 2026-12-18: YouTube p90 19.7s (64), X median 57s (49).
         source = "youtube" if classify_url(url) == LinkKind.youtube else social_platform_for_url(url)
+        if aparat_video_id(url):
+            source = "aparat"
         notice, err_key = {
             "youtube": ("messages.wait_youtube", "messages.youtube_link_error"),
             "x": ("messages.wait_x", "messages.x_video_link_error"),
             "instagram": ("messages.wait_instagram", "messages.instagram_link_error"),
+            "aparat": ("messages.wait_aparat", "messages.aparat_link_error"),
         }.get(source, ("messages.processing", "messages.file_processing_error"))
         processing_msg = await ctx.renderer.send_text(
             event.chat_id,
@@ -254,7 +258,7 @@ async def handle_urls_message(
 
     remaining_urls = []
     for url in async_urls:
-        if is_castbox_url(url):
+        if is_castbox_url(url) or aparat_video_id(url):
             # Earlier replies for these links were summaries of the page text.
             remaining_urls.append(url)
             continue
