@@ -261,7 +261,7 @@ async def handle_file_event(  # ruff: ignore[complex-structure]
     if eta_line is None:
         # A PDF's page count is known once it is here: say how long to wait.
         eta_line = document_estimate_line(file_bytes, locale)
-    # Told "not enough credit": the free-model question comes next, no promise before it.
+    # Told "not enough credit": the free-model question comes next, no promise.
     if not event.metadata.get("credit_short"):
         try:
             with progress_text():
