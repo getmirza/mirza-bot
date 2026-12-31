@@ -25,8 +25,9 @@ from apps.bots.common.events import (
 )
 from apps.bots.common.handler_context import BotRuntimeContext
 from server.config import Settings
-from utils.i18n import text
 from server.server import app
+from utils import prom
+from utils.i18n import text
 
 BASE = "/api/bot/v1/agent"
 
@@ -96,7 +97,6 @@ class TestGrant:
             forged,
             "nonsense",
             grant(exp=time.time() - 1),
-            grant(user="u2"),
             core.sign({"t": "file", "user": "u1", "at": "x", "exp": time.time() + 9}),
         ):
             assert (
@@ -106,6 +106,14 @@ class TestGrant:
     async def test_the_public_proxy_never_reaches_them(self) -> None:
         reply = await ask("GET", "/message/1", headers={"x-forwarded-for": "1.2.3.4"})
         assert reply.status_code == 404
+
+    async def test_paid_work_still_arrives_after_the_agent_is_switched_off(
+        self,
+    ) -> None:
+        with patch.object(Settings, "agent_core_users", ""):
+            assert not core.enabled_for("u1")
+            assert core.read_grant(grant()) is not None
+            assert core.renew(grant()) is None  # but no order starts anew
 
     async def test_off_without_a_secret(self) -> None:
         with patch.object(Settings, "agent_grant_secret", None):
@@ -399,6 +407,8 @@ class TestTryHandle:
         assert bool(said) is handled
         row = await models.AgentCommand.find_one({"user_id": "u1"})
         assert row.status == ("failed" if handled else "fallback")
+        line = f'agent_turns_total{{platform="telegram",status="{row.status}"}} '
+        assert line in prom.REGISTRY.render()
 
     async def test_a_tap_goes_to_the_agent_and_replaces_the_question(self) -> None:
         renderer = _renderer()
@@ -565,6 +575,8 @@ async def test_a_full_line_leaves_the_workers_free_for_others() -> None:
         waiting = [asyncio.create_task(say()) for _ in range(core.MAX_IN_LINE)]
         await asyncio.sleep(0.05)
         assert await asyncio.wait_for(say(), 5) is False
+        _, renderer = await asyncio.wait_for(_command(AsyncMock(), "/new"), 5)
+        assert "دوباره" in renderer.send_text.await_args.args[1]
         go.set()
         assert await asyncio.gather(*waiting) == [True] * core.MAX_IN_LINE
         assert await say() is True

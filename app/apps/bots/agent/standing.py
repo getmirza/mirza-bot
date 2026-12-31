@@ -96,7 +96,7 @@ async def _run_in_chat(grant: core.Grant, token: str, due: dict[str, str]) -> No
             reply = text(key, locale=grant.locale, task=due["task"][:200])
         if reply and not await _told(grant, reply):
             # They left: no more work that nobody reads but they pay for.
-            await core.post(
+            off = await core.post(
                 "/order",
                 {
                     "user_id": due["user_id"],
@@ -107,6 +107,7 @@ async def _run_in_chat(grant: core.Grant, token: str, due: dict[str, str]) -> No
                 },
                 30.0,
             )
+            off.raise_for_status()
             logger.warning("agent.order_off_unreachable run=%s", due["run"])
     except Exception as exc:
         logger.error("agent.order_lost run=%s error=%s", due["run"], type(exc).__name__)  # ruff: ignore[error-instead-of-exception]

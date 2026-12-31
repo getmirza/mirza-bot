@@ -20,6 +20,8 @@ import logging
 import time
 import weakref
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 
 import httpx
@@ -37,6 +39,7 @@ from apps.bots.common.handler_context import (
 from apps.bots.common.keyboards import InlineButton, InlineKeyboard
 from apps.bots.common.typing_keepalive import keep_typing
 from server.config import Settings
+from utils import prom
 from utils.i18n import text
 from utils.tracing import get_trace_id
 
@@ -85,11 +88,39 @@ live: dict[str, Live] = {}
 # time the agent has for an answer.
 _queues: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 _in_line: Counter[str] = Counter()
+TURNS = prom.REGISTRY.register(
+    prom.Counter(
+        "mirza_bot_agent_turns_total",
+        "Messages for the agent, by what came of them; fallback is the old path.",
+        {
+            "platform": ("telegram", "bale"),
+            "status": ("ok", "failed", "fallback", "line_full"),
+        },
+    )
+)
 
 
 def chat_queue(platform: str, chat_id: object) -> asyncio.Lock:
     """Return the lock that makes one chat's messages wait for each other."""
     return _queues.setdefault(f"{platform}:{chat_id}", asyncio.Lock())
+
+
+@contextmanager
+def _waiting(event: MessageEvent | CallbackEvent) -> Iterator[bool]:
+    """Take a place in the chat's line for one worker; False when it is full."""
+    line = f"{event.platform}:{event.chat_id}"
+    if _in_line[line] >= MAX_IN_LINE:
+        TURNS.inc(platform=event.platform, status="line_full")
+        logger.warning("agent.core_line_full platform=%s", event.platform)
+        yield False
+        return
+    _in_line[line] += 1
+    try:
+        yield True
+    finally:
+        _in_line[line] -= 1
+        if not _in_line[line]:
+            del _in_line[line]
 
 
 def enabled_for(user_id: str | None) -> bool:
@@ -122,12 +153,16 @@ def _mac(body: str) -> str:
 
 
 def read_grant(token: str) -> Grant | None:
-    """Return a valid grant whose user may still use the agent, else None."""
+    """
+    Return a valid grant, else None.
+
+    Grants are made only for users of the agent and end after a day. They still
+    count after a switch-off: work that is paid for then ends and arrives.
+    """
     value = unsign(token)
     if value is None or value.get("t") != "grant" or value["exp"] < time.time():
         return None
-    grant = Grant(**{k: v for k, v in value.items() if k != "t"})
-    return grant if enabled_for(grant.user) else None
+    return Grant(**{k: v for k, v in value.items() if k != "t"})
 
 
 def issue(
@@ -250,14 +285,32 @@ async def try_handle(
         return False
     if is_command(sentence, "/new") or is_command(sentence, "/chats"):
         action = "new" if is_command(sentence, "/new") else "list"
-        await _show_talks(event, ctx, usso_uid, workspace_id, locale, action)
+        await _talks(event, ctx, usso_uid, workspace_id, locale, action)
         return True
     if sentence.startswith("/"):
         return False
-    line = f"{event.platform}:{event.chat_id}"
-    if _in_line[line] >= MAX_IN_LINE:
-        logger.warning("agent.core_line_full platform=%s", event.platform)
-        return False
+    with _waiting(event) as placed:
+        return placed and await _answer(
+            event,
+            ctx,
+            sentence=sentence,
+            usso_uid=usso_uid,
+            bot_user=bot_user,
+            workspace_id=workspace_id,
+            locale=locale,
+        )
+
+
+async def _answer(
+    event: MessageEvent,
+    ctx: BotRuntimeContext,
+    *,
+    sentence: str,
+    usso_uid: str,
+    bot_user: models.BotUser | None,
+    workspace_id: str | None,
+    locale: str,
+) -> bool:
     started = time.monotonic()
     command = models.AgentCommand(
         user_id=usso_uid,
@@ -284,22 +337,20 @@ async def try_handle(
         sentence=sentence,
     )
     live[command.uid] = Live(turn, ctx)
-    _in_line[line] += 1
     try:
         async with keep_typing(ctx.renderer, event.chat_id, bot_name=ctx.bot_name):
             async with chat_queue(event.platform, event.chat_id):
                 result = await _ask(turn, event, ctx.bot_name, command.uid)
     finally:
         live.pop(command.uid, None)
-        _in_line[line] -= 1
-        if not _in_line[line]:
-            del _in_line[line]
     # Nothing was done for the user yet: the old path can answer, and it knows
     # how to offer coins or the free model.
     fallback = result["status"] != "ok" and not result.get("acted")
+    status = "fallback" if fallback else result["status"]
+    TURNS.inc(platform=event.platform, status=status)
     await runner._record(
         command.uid,
-        status="fallback" if fallback else result["status"],
+        status=status,
         error=result.get("reason"),
         args={"tools": result.get("tools") or []},
         latency_ms=int((time.monotonic() - started) * 1000),
@@ -404,6 +455,22 @@ async def _deliver(
         )
 
 
+async def _talks(
+    event: MessageEvent | CallbackEvent,
+    ctx: BotRuntimeContext,
+    user_id: str,
+    workspace_id: str | None,
+    locale: str,
+    action: str,
+    talk: str = "",
+) -> None:
+    with _waiting(event) as placed:
+        if placed:
+            await _show_talks(event, ctx, user_id, workspace_id, locale, action, talk)
+            return
+    await ctx.renderer.send_text(event.chat_id, text("agent.core_wait", locale=locale))
+
+
 async def _show_talks(
     event: MessageEvent | CallbackEvent,
     ctx: BotRuntimeContext,
@@ -473,7 +540,7 @@ async def handle_callback(
     if verified and data.startswith(TALK_PREFIX) and enabled_for(verified[0]):
         workspace = getattr(verified[1], "telegram_workspace_id", None)
         action = "new" if question == "new" else "open"
-        await _show_talks(event, ctx, verified[0], workspace, locale, action, question)
+        await _talks(event, ctx, verified[0], workspace, locale, action, question)
         return True
     if not verified or choice not in ("yes", "no") or not enabled_for(verified[0]):
         return True
