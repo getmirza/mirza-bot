@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 
@@ -674,6 +675,17 @@ async def _answer_from_cached_transcript(
                 "transcript_reused": True,
             },
         )
+        from apps.bots.agent import waiting
+
+        await waiting.run_for_event(
+            event,
+            ctx,
+            delivery.message_id,
+            user_id=usso_uid,
+            workspace_id=workspace_id,
+            locale=locale,
+            captioned=bool(prompt),
+        )
     return True
 
 
@@ -781,6 +793,23 @@ async def _handle_chat_text(
         await _acknowledge_feedback(event, ctx, cleaned, locale, user_id=usso_uid)
         return
 
+    from apps.bots.agent import core as agent_core
+    from apps.bots.agent import waiting
+
+    beside_a_file = agent_core.enabled_for(usso_uid) and await waiting.concerns(
+        event, ctx.bot_name, usso_uid, cleaned
+    )
+    if not beside_a_file and await agent_core.try_handle(
+        event,
+        ctx,
+        sentence=cleaned,
+        usso_uid=usso_uid,
+        bot_user=bot_user,
+        workspace_id=workspace_id,
+        locale=locale,
+    ):
+        return
+
     if _is_long_paste_for_actions(cleaned):
         delivery = await deliver_md_result(
             ctx.renderer,
@@ -822,6 +851,18 @@ async def _handle_chat_text(
     from apps.bots.agent import runner as agent_runner
 
     if await agent_runner.try_handle(
+        event,
+        ctx,
+        sentence=cleaned,
+        usso_uid=usso_uid,
+        bot_user=bot_user,
+        workspace_id=workspace_id,
+        locale=locale,
+    ):
+        return
+
+    # Not an order for the file after all: a question like any other.
+    if beside_a_file and await agent_core.try_handle(
         event,
         ctx,
         sentence=cleaned,
@@ -963,9 +1004,44 @@ async def _acknowledge_feedback(
     )
 
 
+# An order written on its own line above or below a pasted text.
+_LANGUAGE = (
+    r"(?:زبان\s+)?(?:فارسی|انگلیسی|انگیسی|عربی|ترکی|آلمانی|فرانسوی|فرانسه|روسی|کردی)"
+)
+_ORDER_LINE_RE = re.compile(
+    r"^(?:(?:لطفا|لطفاً|please)\s+)?(?:(?:این|متن|اینو)\s+){0,2}(?:(?:رو|را)\s+)?"
+    r"(?:"
+    rf"(?:(?:به|ب)\s+{_LANGUAGE}\s*)?ترجمه(?:\s*اش|ش)?\s+(?:کن\w*|بشه|شود)"
+    rf"(?:\s+(?:به|ب)\s+{_LANGUAGE})?"
+    rf"|ترجمه\s+(?:(?:به|ب)\s+)?{_LANGUAGE}|(?:به|ب)\s+{_LANGUAGE}\s+ترجمه"
+    rf"|(?:به|ب)\s+{_LANGUAGE}(?:\s+(?:کن\w*|بنویس\w*|برگردون))?"
+    r"|خلاصه(?:\s*اش|ش)?\s+(?:کن\w*|بنویس\w*|بده)"
+    r"|(?:ترجم|ترجمه|ترجمة|ترجمي)\s+(?:لل|إلى |الى )\w+(?:\s+\w+)?"
+    r"|(?:translate|summari[sz]e)(?:\s+(?:this|it|the text))?(?:\s+(?:in)?to\s+\w+)?"
+    r")(?:\s+(?:لطفا|لطفاً|please))?\s*[.!؟?]*$",
+    re.IGNORECASE,
+)
+_ORDER_LINE_MAX_CHARS = 60
+
+
+def _carries_an_order(text_value: str) -> bool:
+    """Return whether the first or last line says what to do with the rest."""
+    lines = [ln.strip() for ln in text_value.splitlines() if ln.strip()]
+    if len(lines) < 2:
+        return False
+    # A bare «ترجمه» under the text is an order; above it, a title.
+    return lines[-1].rstrip(" .!") == "ترجمه" or any(
+        len(line) <= _ORDER_LINE_MAX_CHARS
+        and _ORDER_LINE_RE.search(line.replace("\u200c", " "))
+        for line in (lines[0], lines[-1])
+    )
+
+
 def _is_long_paste_for_actions(cleaned: str) -> bool:
     """Heuristic: long paste / thread dump should get summarize buttons."""
     text_value = (cleaned or "").strip()
+    if _carries_an_order(text_value):
+        return False
     if len(text_value) >= 500:
         return True
     lines = [ln for ln in text_value.splitlines() if ln.strip()]

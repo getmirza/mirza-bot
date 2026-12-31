@@ -230,6 +230,18 @@ async def handle_file_event(  # ruff: ignore[complex-structure]
                             else None
                         ),
                     )
+            if delivered:
+                from apps.bots.agent import waiting
+
+                await waiting.run_for_event(
+                    event,
+                    ctx,
+                    delivered.message_id,
+                    user_id=user_id,
+                    workspace_id=workspace_id,
+                    locale=locale,
+                    captioned=bool(user_prompt),
+                )
         return
 
     downloaded = await _download_attached(

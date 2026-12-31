@@ -61,6 +61,12 @@ def get_bot_by_route(bot_route: str) -> object:
     return registry.get_by_route(bot_route)
 
 
+def _answers(event: MessageEvent | CallbackEvent | InlineQueryEvent) -> bool:
+    """Return whether this bot answers the sender (a test bot serves a fixed list)."""
+    only = {i.strip() for i in Settings.only_messenger_ids.split(",") if i.strip()}
+    return not only or (event.sender is not None and str(event.sender.id) in only)
+
+
 class BotHandler(metaclass=singleton.Singleton):
     """Singleton orchestrator that sets up Telegram + Bale adapters."""
 
@@ -142,14 +148,20 @@ class BotHandler(metaclass=singleton.Singleton):
             )
 
         async def on_message(event: MessageEvent, client: Client) -> None:
+            if not _answers(event):
+                return
             await handle_message_event(event, _make_runtime_context(client))
 
         async def on_callback(event: CallbackEvent, client: Client) -> None:
+            if not _answers(event):
+                return
             await handle_callback_event(event, _make_runtime_context(client))
 
         async def on_inline_query(
             event: InlineQueryEvent, client: Client
         ) -> None:
+            if not _answers(event):
+                return
             await handle_inline_query_event(event, _make_runtime_context(client))
 
         async def on_started(client: Client) -> None:

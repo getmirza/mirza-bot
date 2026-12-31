@@ -135,6 +135,11 @@ async def _handle_callback_event(
         if not ok:
             return
 
+        if data.startswith("agc:"):
+            from apps.bots.agent.core import handle_callback as handle_core_callback
+
+            await handle_core_callback(data, event, ctx, locale)
+            return
         if data.startswith("agt:"):
             from apps.bots.agent.callbacks import handle_agent_callback
 
