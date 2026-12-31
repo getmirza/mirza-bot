@@ -44,6 +44,32 @@ async def _handle_stt_callback(
     )
 
 
+async def _handle_format_callback(
+    data: str,
+    event: CallbackEvent,
+    ctx: BotRuntimeContext,
+    locale: str,
+    user_id: str | None,
+) -> None:
+    """Show the message shape choice, or save the one picked."""
+    value = data.rsplit(":", 1)[-1]
+    if value != "menu" and value not in settings.MESSAGE_FORMATS:
+        return
+    if value != "menu" and user_id:
+        await settings.set_message_format(user_id, value)
+    current = (
+        await settings.get_message_format(user_id)
+        if user_id
+        else settings.DEFAULT_MESSAGE_FORMAT
+    )
+    await ctx.renderer.edit_message(
+        event.chat_id,
+        event.message_id,
+        text("messages.message_format_prompt", locale=locale),
+        inline_keyboard=kb.settings_format_keyboard(current, locale),
+    )
+
+
 async def handle_settings_callback(
     data: str,
     event: CallbackEvent,
@@ -59,7 +85,9 @@ async def handle_settings_callback(
             event.chat_id,
             event.message_id,
             text("messages.settings_prompt", locale=locale),
-            inline_keyboard=kb.settings_language_keyboard(current_lang=locale),
+            inline_keyboard=kb.settings_language_keyboard(
+                current_lang=locale, message_format=event.platform == "telegram"
+            ),
         )
         return True
 
@@ -102,6 +130,10 @@ async def handle_settings_callback(
             else "Ask before processing files, voice messages and links in private chat?",
             inline_keyboard=kb.InlineKeyboard(rows=rows),
         )
+        return True
+
+    if data.startswith("settings:format:"):
+        await _handle_format_callback(data, event, ctx, locale, user_id)
         return True
 
     if data.startswith("settings:stt:"):

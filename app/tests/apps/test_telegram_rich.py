@@ -144,7 +144,7 @@ async def test_rich_failure_falls_back_to_html_path() -> None:
     renderer = RichRenderer(rich_error=RuntimeError("METHOD_NOT_SUPPORTED"))
     with _on(), patch.object(delivery.MediaClient, "upload_with_id", AsyncMock(return_value=("u", "f"))):
         outcome = await delivery.deliver_result(
-            renderer, chat_id=1, message_id=9, result="short answer",
+            renderer, chat_id=1, message_id=9, result="short answer\n\n| a |\n|---|\n| 1 |",
             content_type="text", user_id="u1",
         )
     assert renderer.rich == []
@@ -172,7 +172,7 @@ async def test_viewer_upload_failure_does_not_lose_the_sent_message() -> None:
         delivery.MediaClient, "upload_with_id", AsyncMock(side_effect=RuntimeError("media down"))
     ):
         outcome = await delivery.deliver_result(
-            renderer, chat_id=1, message_id=9, result="answer",
+            renderer, chat_id=1, message_id=9, result="| a |\n|---|\n| 1 |",
             content_type="text", user_id="u1",
         )
     assert outcome.message_id == 777 and outcome.media_url is None

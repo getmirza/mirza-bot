@@ -126,11 +126,13 @@ def contact_request_keyboard() -> ReplyKeyboard:
     )
 
 
-def settings_language_keyboard(current_lang: str = "fa") -> InlineKeyboard:
+def settings_language_keyboard(
+    current_lang: str = "fa", *, message_format: bool = False
+) -> InlineKeyboard:
     """Build settings inline keyboard from LANGUAGES data."""
     from apps.bots.common.settings import LANGUAGES
 
-    return InlineKeyboard(
+    keyboard = InlineKeyboard(
         rows=[
             [
                 InlineButton(
@@ -143,6 +145,34 @@ def settings_language_keyboard(current_lang: str = "fa") -> InlineKeyboard:
             [InlineButton("تأیید پیش از پردازش" if current_lang == "fa" else "Confirm before processing", callback_data="settings:confirm:menu")],
         ]
     )
+    if message_format:
+        keyboard.rows.append(
+            [InlineButton(
+                button("message_format", locale=current_lang),
+                callback_data="settings:format:menu",
+            )]
+        )
+    return keyboard
+
+
+def settings_format_keyboard(current: str, locale: str = "fa") -> InlineKeyboard:
+    """Build the message shape choice (automatic / rich / classic)."""
+    from apps.bots.common.settings import MESSAGE_FORMATS
+
+    rows = [
+        [
+            InlineButton(
+                ("✅ " if value == current else "")
+                + button(f"format_{value}", locale=locale),
+                callback_data=f"settings:format:{value}",
+            )
+        ]
+        for value in MESSAGE_FORMATS
+    ]
+    rows.append(
+        [InlineButton(button("back", locale=locale), callback_data="settings:lang:menu")]
+    )
+    return InlineKeyboard(rows=rows)
 
 
 def settings_stt_keyboard(current_engine: str) -> InlineKeyboard:
