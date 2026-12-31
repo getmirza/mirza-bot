@@ -10,6 +10,30 @@ from apps.bots.common.onboarding import SUPPORTED_LOCALES, get_bot_user
 logger = logging.getLogger(__name__)
 
 
+async def _save_for_account(bot_user: models.BotUser, field: str, value: str) -> None:
+    """Save a choice here and in the account's other messenger, if connected."""
+    setattr(bot_user, field, value)
+    await bot_user.save()
+    if not bot_user.usso_user_id:
+        return
+    try:
+        result = await models.BotUser.get_pymongo_collection().update_many(
+            {
+                "usso_user_id": bot_user.usso_user_id,
+                "platform": {"$ne": bot_user.platform},
+            },
+            {"$set": {field: value}},
+        )
+    except Exception:
+        # The choice is saved where the user made it; the other bot keeps its own.
+        logger.exception("preference sync failed: field=%s", field)
+        return
+    logger.info(
+        "preference saved: field=%s value=%s from=%s other_bots=%s",
+        field, value, bot_user.platform, result.matched_count,
+    )  # fmt: skip
+
+
 async def set_preferred_language(
     platform_user_id: str,
     locale: str,
@@ -22,8 +46,7 @@ async def set_preferred_language(
     if not bot_user:
         return None
 
-    bot_user.preferred_language = locale
-    await bot_user.save()
+    await _save_for_account(bot_user, "preferred_language", locale)
 
     return bot_user
 
@@ -65,8 +88,7 @@ async def set_preferred_stt_engine(
     bot_user = await get_bot_user(platform_user_id)
     if not bot_user:
         return None
-    bot_user.preferred_stt_engine = engine
-    await bot_user.save()
+    await _save_for_account(bot_user, "preferred_stt_engine", engine)
     return bot_user
 
 

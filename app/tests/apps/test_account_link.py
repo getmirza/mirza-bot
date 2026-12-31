@@ -268,7 +268,7 @@ def test_linked_bale_user_counts_as_verified():
         phone_verified=False, linked_by_code=True, usso_user_id="acc-1"
     )
     assert _identity_verified(user, "bale")
-    user.linked_by_code = False
+    user.usso_user_id = ""
     assert not _identity_verified(user, "bale")
 
 

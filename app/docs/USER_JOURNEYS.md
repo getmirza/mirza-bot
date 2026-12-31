@@ -4,7 +4,7 @@ Shared logic lives in `apps/bots/common/`. Transport differs; product behavior s
 
 | Journey | Telegram | Bale | Notes |
 |---------|----------|------|-------|
-| `/start` → main menu (Telegram: no phone; Bale: contact first) | Yes | Yes | USSO sync best-effort |
+| `/start` → main menu (no phone asked) | Yes | Yes | USSO sync best-effort |
 | Text chat + reply-chain | Yes | Yes | `CompletionClient` |
 | Photo/file → OCR | Yes | Yes | Async + webhook/poller |
 | Voice/video → transcribe | Yes | Yes | Async + webhook/poller |

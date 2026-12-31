@@ -1,4 +1,4 @@
-"""Telegram signup without a phone number (contactless onboarding)."""
+"""Telegram and Bale signup without a phone number (contactless onboarding)."""
 
 from __future__ import annotations
 
@@ -34,13 +34,14 @@ def _usso_client(**methods: AsyncMock) -> MagicMock:
 
 
 @pytest.mark.asyncio
-async def test_telegram_user_without_phone_is_verified() -> None:
+@pytest.mark.parametrize("platform", ["telegram", "bale"])
+async def test_user_without_phone_is_verified(platform: str) -> None:
     bot_user = BotUser(
         user_id="usso-1",
-        telegram_user_id="123",
+        platform_user_id="123",
         usso_user_id="usso-1",
         phone_verified=False,
-        platform="telegram",
+        platform=platform,
     )
     with (
         patch(
@@ -53,30 +54,14 @@ async def test_telegram_user_without_phone_is_verified() -> None:
         ),
         patch.object(BotUser, "save", AsyncMock()),
     ):
-        status, verified = await resolve_verified_user(_event())
+        status, verified = await resolve_verified_user(_event(platform))
     assert status == VerifiedUserStatus.ok
     assert verified is not None and verified.usso_uid == "usso-1"
 
 
 @pytest.mark.asyncio
-async def test_bale_user_without_phone_still_needs_contact() -> None:
-    bot_user = BotUser(
-        user_id="usso-1",
-        platform_user_id="123",
-        usso_user_id="usso-1",
-        phone_verified=False,
-        platform="bale",
-    )
-    with patch(
-        "apps.bots.common.auth_gate.get_bot_user",
-        AsyncMock(return_value=bot_user),
-    ):
-        status, _ = await resolve_verified_user(_event("bale"))
-    assert status == VerifiedUserStatus.needs_contact
-
-
-@pytest.mark.asyncio
-async def test_sync_without_phone_creates_by_messenger_id_only() -> None:
+@pytest.mark.parametrize("platform", ["telegram", "bale"])
+async def test_sync_without_phone_creates_by_messenger_id_only(platform: str) -> None:
     get_or_create = AsyncMock(return_value=SimpleNamespace(uid="usso-9"))
     by_identifier = AsyncMock(return_value=None)
     ensure = AsyncMock()
@@ -86,11 +71,11 @@ async def test_sync_without_phone_creates_by_messenger_id_only() -> None:
         ensure_identifier=ensure,
     )
     with patch.object(onboarding, "usso_accounts_client", return_value=client):
-        uid = await onboarding._sync_usso_user("123", None, "telegram")
+        uid = await onboarding._sync_usso_user("123", None, platform)
     assert uid == "usso-9"
     by_identifier.assert_not_called()
-    get_or_create.assert_awaited_once_with("telegram_id", "123")
-    assert [c.args[1] for c in ensure.await_args_list] == ["telegram_id"]
+    get_or_create.assert_awaited_once_with(f"{platform}_id", "123")
+    assert [c.args[1] for c in ensure.await_args_list] == [f"{platform}_id"]
 
 
 @pytest.mark.asyncio
@@ -142,15 +127,80 @@ def _signup_patches(existing: BotUser | None = None, resolved=None):
 
 
 @pytest.mark.asyncio
-async def test_telegram_onboards_without_asking_for_contact() -> None:
-    ctx = _ctx("telegram")
+@pytest.mark.parametrize("platform", ["telegram", "bale"])
+async def test_onboards_without_asking_for_contact(platform: str) -> None:
+    ctx = _ctx(platform)
     p_resolve, p_get, p_create, p_finish, p_ref = _signup_patches()
     with p_resolve, p_get, p_create as create, p_finish as finish, p_ref:
-        done = await handler_context.onboard_or_prompt(ctx, _event(), "fa")
+        done = await handler_context.onboard_or_prompt(ctx, _event(platform), "fa")
     assert done is True
     create.assert_awaited_once()
     finish.assert_awaited_once()
     ctx.renderer.send_contact_request.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_new_bale_user_gets_an_account_from_start(db: None) -> None:
+    """Real storage and handlers; only the account service is faked."""
+    from apps.bots.common.handlers.messages import handle_message_event
+
+    account = SimpleNamespace(uid="usso-bale", workspace_id="w")
+    client = _usso_client(
+        get_or_create_user_by_identifier=AsyncMock(return_value=account),
+        ensure_identifier=AsyncMock(),
+    )
+    ctx = _ctx("bale")
+    ctx.bot_name = ctx.bot_username = "mirza_test"
+    ctx.bot_user_id = 99
+    event = _event("bale")
+    event.text = "/start"
+    event.sender.id = "bale-new-1"
+    with (
+        patch.object(onboarding, "usso_accounts_client", return_value=client),
+        patch(
+            "apps.bots.common.auth_gate.get_existing_usso_user",
+            AsyncMock(return_value=account),
+        ),
+        patch(
+            "apps.bots.common.account_link.has_pending", AsyncMock(return_value=False)
+        ),
+        patch(
+            "apps.bots.common.referrals.pop_pending_referral",
+            AsyncMock(return_value=None),
+        ),
+        patch(
+            "apps.bots.common.handlers.contact.finish_onboarding", AsyncMock()
+        ) as done,
+    ):
+        await handle_message_event(event, ctx)
+        status, _ = await resolve_verified_user(event)
+    saved = await onboarding.get_bot_user("bale-new-1")
+    assert saved is not None
+    assert (saved.platform, saved.usso_user_id) == ("bale", "usso-bale")
+    assert saved.phone_number is None and not saved.phone_verified
+    assert status == VerifiedUserStatus.ok
+    done.assert_awaited_once()
+    ctx.renderer.send_contact_request.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_sender_without_a_real_id_gets_no_account() -> None:
+    """A Bale tap without a sender arrives as id 0; it must not share an account."""
+    from apps.bots.bale.normalizer import normalize_bale_callback
+
+    ctx = _ctx("bale")
+    payload = {
+        "id": "cb",
+        "data": "x",
+        "from": {"id": 0},
+        "message": {"message_id": 1, "chat": {"id": 1}},
+    }
+    event = normalize_bale_callback(payload, "mirza_test")
+    p_resolve, p_get, p_create, p_finish, p_ref = _signup_patches()
+    with p_resolve, p_get, p_create as create, p_finish, p_ref:
+        done = await handler_context.onboard_or_prompt(ctx, event, "fa")
+    assert done is False
+    create.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -223,17 +273,15 @@ async def test_no_welcome_menu_for_callback_in_group() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("platform", "is_bot"), [("bale", False), ("telegram", True)])
-async def test_contact_still_requested_where_contactless_is_not_allowed(
-    platform: str, is_bot: bool
-) -> None:
+@pytest.mark.parametrize("platform", ["telegram", "bale"])
+async def test_bot_sender_is_still_asked_for_contact(platform: str) -> None:
     ctx = _ctx(platform)
     with patch(
         "apps.bots.common.onboarding.get_or_create_bot_user_from_messenger",
         AsyncMock(),
     ) as create:
         done = await handler_context.onboard_or_prompt(
-            ctx, _event(platform, is_bot=is_bot), "fa"
+            ctx, _event(platform, is_bot=True), "fa"
         )
     assert done is False
     create.assert_not_called()

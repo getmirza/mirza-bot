@@ -296,9 +296,15 @@ class TestMessagesCoverage95:
 
         renderer = AsyncMock()
         ctx = _ctx(renderer)
-        with patch(
-            "apps.bots.common.handlers.messages.is_typed_phone_rejection",
-            return_value=True,
+        with (
+            patch(
+                "apps.bots.common.handlers.messages.is_typed_phone_rejection",
+                return_value=True,
+            ),
+            patch(
+                "apps.bots.common.onboarding.CONTACTLESS_SIGNUP_PLATFORMS",
+                frozenset(),
+            ),
         ):
             await handle_message_event(_msg(platform="bale", text="0912"), ctx)
         renderer.send_contact_request.assert_awaited_once()
