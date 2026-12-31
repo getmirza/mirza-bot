@@ -87,7 +87,10 @@ _CREDIT_REFUSAL = re.compile(
     r"(?:اعتبار|سکه)[^.\n]{0,40}کافی نیست|صورتحساب عقب‌افتاده|"
     r"«خرید سکه» حسابت رو شارژ کن|"
     r"An overdue invoice is blocking|This needs about|out of coins|"
-    r"(?:Not|not|don't have) enough (?:coins|credit)|credit is not enough"
+    r"(?:Not|not|don't have) enough (?:coins|credit)|credit is not enough|"
+    # The free offer, and the reply to declining it or letting it expire.
+    r"^اعتبارت تمام شده|باید حسابت رو شارژ کنی|^حسابت رو که شارژ کنی|"
+    r"^Your credit has run out|need to top up your account|^Once you top up"
 )
 _MAX_REFUSAL_CHARS = 600
 _SMALL_TALK_CHARS = 40
@@ -438,11 +441,16 @@ async def _load_inbound_requests(
 
 async def _pending_tasks_by_reply() -> dict[str, dict]:
     """Index active tasks by the user message they answer."""
-    from apps.ai import pending_tasks
+    from apps.ai import free_choice, pending_tasks
 
     pending_by_reply: dict[str, dict] = {}
     try:
-        for task in await pending_tasks.all_pending():
+        tasks = await pending_tasks.all_pending()
+        # An open question waits on the user, not on us.
+        asked = await free_choice.awaiting_uids() if tasks else set()
+        for task in tasks:
+            if task["task_uid"] in asked:
+                continue
             meta = task.get("meta_data") or {}
             reply_id = meta.get("reply_to_message_id")
             if reply_id is not None:

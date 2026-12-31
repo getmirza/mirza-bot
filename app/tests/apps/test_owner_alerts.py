@@ -58,6 +58,9 @@ VOICE = {"content_type": "voice"}
         "insufficient_quota_postpaid",
         "insufficient_quota_postpaid_detailed",
         "free_choice_question",
+        "free_choice_declined",
+        "free_offer_question",
+        "free_offer_waiting",
     ],
 )
 def test_a_credit_refusal_is_an_answer(key: str, locale: str) -> None:
@@ -90,8 +93,33 @@ def test_a_promise_after_the_refusal_is_still_open(locale: str) -> None:
     )
     accepted = text("messages.free_choice_accepted", locale=locale)
     late = text("messages.task_delayed_apology", locale=locale)
-    for replies in ((first,), (refusal, accepted), (refusal, late)):
+    wait = text("messages.credit_short_wait", locale=locale)
+    offer = text("messages.free_offer_question", locale=locale)
+    free = text("messages.free_offer_accepted", locale=locale)
+    for replies in (
+        (first,),
+        (first, wait),
+        (refusal, accepted),
+        (refusal, late),
+        (offer, free),
+    ):
         assert _state(_row(**VOICE), *replies) == "unmet_stuck"
+
+
+async def test_a_question_to_the_user_is_not_pending_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tasks = [
+        {"task_uid": uid, "meta_data": {"reply_to_message_id": mid}}
+        for uid, mid in (("asked", 7), ("working", 8))
+    ]
+    monkeypatch.setattr(
+        "apps.ai.pending_tasks.all_pending", AsyncMock(return_value=tasks)
+    )
+    monkeypatch.setattr(
+        "apps.ai.free_choice.awaiting_uids", AsyncMock(return_value={"asked"})
+    )
+    assert set(await una._pending_tasks_by_reply()) == {"8"}
 
 
 def test_a_long_message_with_a_bare_yes_is_not_small_talk() -> None:
