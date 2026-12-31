@@ -577,6 +577,12 @@ action_progress:
 
 agent:
   core_failed: "I could not finish this time. Please say it again."
+  talk_new: "A new chat has started. Your files and notes are still here. Use /chats to go back to an earlier one."
+  talk_open: "Back to “{title}”. Go on from there."
+  talk_gone: "I could not find that chat. Use /chats and pick again."
+  talk_new_button: "➕ New chat"
+  talks: "Which chat should we go back to?"
+  talks_none: "You have no other chat yet."
   order_failed: "One of your standing orders did not finish this time:\n“{task}”\nIt is still on. If you want this result, tell me."
   order_no_credit: "Your coins ran out, so I switched this standing order off:\n“{task}”\nAfter buying coins, say “switch it on”."
   searching_files: "Looking through the files you sent…"

@@ -460,3 +460,82 @@ class TestTryHandle:
 
     async def test_an_answer_that_is_not_a_turn_is_told_not_repeated(self) -> None:
         assert (await _say(_event(), {"x": 1}))[0] is True
+
+
+TALKS = [
+    {"id": "a1", "title": "بودجه <۱>", "at": "2026-12-30", "open": True},
+    {"id": "b2", "title": "سفر", "at": "2026-12-29", "open": False},
+]
+
+
+def _talks(ok: bool = True) -> AsyncMock:
+    return AsyncMock(
+        return_value=httpx.Response(
+            200,
+            json={"ok": ok, "talks": TALKS},
+            request=httpx.Request("POST", "http://agent"),
+        )
+    )
+
+
+async def _command(post: AsyncMock, sentence: str, user: str = "u1") -> tuple:
+    renderer = _renderer()
+    with patch.object(core, "post", post):
+        done = await core.try_handle(
+            _event(), _ctx(renderer), sentence=sentence, usso_uid=user,
+            bot_user=None, workspace_id="w1", locale="fa",
+        )  # fmt: skip
+    return done, renderer
+
+
+@pytest.mark.asyncio
+async def test_new_talk_is_started_without_the_model() -> None:
+    post = _talks()
+    done, renderer = await _command(post, "/new")
+    assert done
+    path, body, _ = post.await_args.args
+    assert (path, body["action"]) == ("/talks", "new")
+    assert core.read_grant(body["grant"]).workspace == "w1"
+    assert renderer.send_text.await_args.args[1] == text("agent.talk_new", locale="fa")
+
+
+@pytest.mark.asyncio
+async def test_earlier_talks_are_buttons_and_the_open_one_is_not() -> None:
+    done, renderer = await _command(_talks(), "/chats")
+    assert done
+    rows = renderer.send_inline_text.await_args.args[2].rows
+    assert [row[0].callback_data for row in rows] == ["agc:talk:b2", "agc:talk:new"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tap", "ok", "action", "says"),
+    [("b2", True, "open", "سفر"), ("new", True, "new", "تازه"), ("zz", False, "open", "پیدا نکردم")],
+)  # fmt: skip
+async def test_a_tap_opens_the_talk(tap: str, ok: bool, action: str, says: str) -> None:
+    renderer, post = _renderer(), _talks(ok)
+    event = CallbackEvent(chat_id=5, message_id=70, data=f"agc:talk:{tap}")
+    with (
+        patch.object(core, "post", post),
+        patch.object(
+            core, "require_verified_callback", AsyncMock(return_value=("u1", None))
+        ),
+    ):
+        assert await core.handle_callback(event.data, event, _ctx(renderer), "fa")
+    assert post.await_args.args[1]["action"] == action
+    assert says in renderer.send_text.await_args.args[1]
+
+
+@pytest.mark.asyncio
+async def test_talks_are_only_for_users_of_the_agent_and_a_failure_is_told() -> None:
+    post = _talks()
+    done, _ = await _command(post, "/new", user="stranger")
+    assert not done
+    post.assert_not_awaited()
+    done, renderer = await _command(
+        AsyncMock(side_effect=httpx.ConnectError("x")), "/chats"
+    )
+    assert done
+    assert renderer.send_text.await_args.args[1] == text(
+        "agent.core_failed", locale="fa"
+    )

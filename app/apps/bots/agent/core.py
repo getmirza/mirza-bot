@@ -30,8 +30,10 @@ from apps.bots.common.events import CallbackEvent, MessageEvent
 from apps.bots.common.handler_context import (
     BotRuntimeContext,
     event_user_id,
+    is_command,
     require_verified_callback,
 )
+from apps.bots.common.keyboards import InlineButton, InlineKeyboard
 from apps.bots.common.typing_keepalive import keep_typing
 from server.config import Settings
 from utils.i18n import text
@@ -47,6 +49,8 @@ TURN_TIMEOUT_SECONDS = 150.0
 EXCERPT_CHARS = 1500
 RECENT_LIMIT = 5
 CALLBACK_PREFIX = "agc:"
+TALK_PREFIX = f"{CALLBACK_PREFIX}talk:"
+TALKS_SHOWN = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,8 +241,13 @@ async def try_handle(
         not enabled_for(usso_uid)
         or event.chat_type != "private"
         or not sentence.strip()
-        or sentence.startswith("/")
     ):
+        return False
+    if is_command(sentence, "/new") or is_command(sentence, "/chats"):
+        action = "new" if is_command(sentence, "/new") else "list"
+        await _show_talks(event, ctx, usso_uid, workspace_id, locale, action)
+        return True
+    if sentence.startswith("/"):
         return False
     started = time.monotonic()
     command = models.AgentCommand(
@@ -380,14 +389,78 @@ async def _deliver(
         )
 
 
+async def _show_talks(
+    event: MessageEvent | CallbackEvent,
+    ctx: BotRuntimeContext,
+    user_id: str,
+    workspace_id: str | None,
+    locale: str,
+    action: str,
+    talk: str = "",
+) -> None:
+    """Start a talk, open an earlier one or list them, without the model."""
+    body = {
+        "grant": issue(
+            user=user_id,
+            workspace=workspace_id,
+            platform=event.platform,
+            chat=event.chat_id,
+            bot=ctx.bot_name,
+            locale=locale,
+        ),
+        "user_id": user_id,
+        "platform": event.platform,
+        "chat_id": str(event.chat_id),
+        "action": action,
+        "id": talk,
+    }
+    try:
+        # It waits for the message being answered now.
+        response = await post("/talks", body, TURN_TIMEOUT_SECONDS)
+        response.raise_for_status()
+        result = response.json()
+        talks, done = result["talks"], result["ok"]
+    except (httpx.HTTPError, ValueError, KeyError) as exc:
+        logger.warning("agent.talks_failed reason=%s", type(exc).__name__)
+        await ctx.renderer.send_text(
+            event.chat_id, text("agent.core_failed", locale=locale)
+        )
+        return
+    if action != "list":
+        title = next((t["title"] for t in talks if t["id"] == talk), "")
+        key = f"agent.talk_{action}" if done else "agent.talk_gone"
+        await ctx.renderer.send_text(
+            event.chat_id, text(key, locale=locale, title=html.escape(title))
+        )
+        return
+    earlier = [t for t in talks if not t["open"] and t["id"]][:TALKS_SHOWN]
+    rows = [
+        [InlineButton(t["title"], callback_data=f"{TALK_PREFIX}{t['id']}")]
+        for t in earlier
+    ]
+    new = text("agent.talk_new_button", locale=locale)
+    rows.append([InlineButton(new, callback_data=f"{TALK_PREFIX}new")])
+    key = "agent.talks" if earlier else "agent.talks_none"
+    await ctx.renderer.send_inline_text(
+        event.chat_id, text(key, locale=locale), InlineKeyboard(rows=rows)
+    )
+
+
 async def handle_callback(
     data: str, event: CallbackEvent, ctx: BotRuntimeContext, locale: str
 ) -> bool:
-    """Handle a tap on the agent's yes/no question: ``agc:yes|no:<id>``."""
+    """Handle a tap: ``agc:yes|no:<id>`` for a question, ``agc:talk:<id>|new``."""
     if not data.startswith(CALLBACK_PREFIX):
         return False
     verified = await require_verified_callback(event, ctx, locale)
     choice, _, question = data.removeprefix(CALLBACK_PREFIX).partition(":")
+    if verified and data.startswith(TALK_PREFIX) and enabled_for(verified[0]):
+        workspace = getattr(verified[1], "telegram_workspace_id", None)
+        action = "new" if question == "new" else "open"
+        await _show_talks(
+            event, ctx, verified[0], workspace, locale, action, question
+        )
+        return True
     if not verified or choice not in ("yes", "no") or not enabled_for(verified[0]):
         return True
     body = {
