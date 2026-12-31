@@ -504,3 +504,24 @@ async def test_a_question_beside_a_file_still_reaches_the_core(taken: bool) -> N
         )  # fmt: skip
     assert order.await_count == 1
     assert asked.await_count == (0 if taken else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("said", "answered"),
+    [("——————-", False), ("---", False), ("ـــــ", False), ("؟", True), ("...", True)],
+)
+async def test_a_drawn_line_is_not_a_request(said: str, *, answered: bool) -> None:
+    from apps.bots.agent import core
+    from apps.bots.common.handlers import messages
+
+    asked = AsyncMock(return_value=True)
+    with (
+        patch.object(messages.context, "store_message", AsyncMock()),
+        patch.object(core, "try_handle", asked),
+        patch.object(waiting, "concerns", AsyncMock(return_value=False)),
+    ):
+        await messages._handle_chat_text(
+            _event(said), _ctx(_renderer()), text_value=said, usso_uid="u1", locale="fa"
+        )
+    assert asked.await_count == int(answered)
