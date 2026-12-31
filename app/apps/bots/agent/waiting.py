@@ -127,17 +127,36 @@ async def file_in_progress(
             return upload.message_id
     if row is None:
         return None
+    file_id = str(row["meta_data"].get("reply_to_message_id"))
     # A file sent later that already has its result is what the user looks at.
-    newer = await tasks.find_one({
-        **chat,
+    if await _later_file_answered(user_id, platform, bot_name, chat_id, file_id):
+        return None
+    return file_id
+
+
+async def _later_file_answered(
+    user_id: str, platform: str, bot_name: str, chat_id: int | str, file_id: str
+) -> bool:
+    running = await _upload(platform, bot_name, chat_id, file_id)
+    if running is None:
+        return False
+    later = await models.MessageLog.find({
+        "direction": "inbound",
+        "platform": platform,
+        "bot_name": bot_name,
+        "chat_id": str(chat_id),
+        "content_type": {"$in": MEDIA_TYPES},
+        "created_at": {"$gt": running.created_at},
+    }).to_list()
+    answered = await models.Message.find_one({
         "user_id": user_id,
-        "meta_data.bot_name": bot_name,
-        "task_type": {"$ne": "promptic"},
-        "submitted_at": {"$gt": row["submitted_at"]},
-        "delivery_state": "delivered",
-        "outcome": {"$ne": "failed"},
+        "platform": platform,
+        "platform_chat_id": str(chat_id),
+        "role": "assistant",
+        "artifact_id": {"$ne": None},
+        "reply_to_platform_message_id": {"$in": [row.message_id for row in later]},
     })
-    return None if newer else str(row["meta_data"].get("reply_to_message_id"))
+    return answered is not None
 
 
 def _unreadable(file_name: str | None) -> bool:
@@ -166,7 +185,13 @@ async def keep(
                     "target_message_id": None,
                     "created_at": {"$lt": upload.created_at},
                 },
-                {"$set": {"target_message_id": file_message_id}},
+                {
+                    "$set": {
+                        "target_message_id": file_message_id,
+                        "expires_at": datetime.now(UTC)
+                        + timedelta(seconds=RUNNING_WINDOW_SECONDS),
+                    }
+                },
             )
     # «خلاصه کن» then «پی‌دی‌افش هم بده» are both wanted; the same order twice, or
     # one that starts with «نه», replaces what waited for this file.
@@ -327,10 +352,13 @@ async def _take(
         "kind": KIND,
         "state": "open",
         "options.bot_name": bot_name,
-        "expires_at": {"$gt": datetime.now(UTC)},
     }
     taken = await pendings.find_one_and_update(
-        {**scope, "target_message_id": file_message_id},
+        {
+            **scope,
+            "target_message_id": file_message_id,
+            "expires_at": {"$gt": datetime.now(UTC)},
+        },
         {"$set": {"state": "closed"}},
         sort=[("created_at", -1)],
     )
@@ -341,7 +369,13 @@ async def _take(
     if upload is None:
         return None
     return await pendings.find_one_and_update(
-        {**scope, "target_message_id": None, "created_at": {"$lt": upload.created_at}},
+        {
+            **scope,
+            "target_message_id": None,
+            "created_at": {"$lt": upload.created_at},
+            # The file had to come in time; its result may take longer.
+            "expires_at": {"$gt": upload.created_at},
+        },
         {"$set": {"state": "closed"}},
         sort=[("created_at", -1)],
     )
