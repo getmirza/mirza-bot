@@ -169,6 +169,8 @@ messages:
   wait_x: "Transcribing this X video typically takes about a minute, but it can take over 20 minutes. No need to resend."
   wait_instagram: "Checking access to the Instagram video. For private posts, send the file instead."
   instagram_link_error: "I couldn’t start processing this Instagram link. Send a public post link or the video file."
+  wait_aparat: "I'm transcribing this Aparat video. No need to resend. I'll send the result here."
+  aparat_link_error: "I could not open this Aparat video. It may be deleted or private. Check the link or send the video file."
   processing: "Processing..."
   audio_preparing: "🎧 Preparing the audio, one moment..."
   audio_caption: "🎧 Audio of the video (free)"

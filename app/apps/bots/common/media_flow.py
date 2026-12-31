@@ -21,6 +21,7 @@ from apps.bots.common.library_ref import (
 )
 from apps.bots.common.link_router import (
     LinkKind,
+    aparat_video_id,
     castbox_episode_id,
     classify_url,
     gdrive_direct_download_url,
@@ -620,6 +621,34 @@ async def castbox_audio_url(episode_id: str) -> str | None:
     return str(audio_url)
 
 
+async def aparat_video_url(video_id: str) -> str | None:
+    """Smallest file of an Aparat video (same speech, less to download)."""
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            for _ in range(2):  # a moved video names its new id once
+                response = await client.get(
+                    f"https://www.aparat.com/api/fa/v1/video/video/show/videohash/{video_id}",
+                    headers={"User-Agent": "Mozilla/5.0"},
+                )
+                body = response.json()
+                moved = (body.get("meta") or {}).get("redirectUid")
+                if response.status_code != 410 or not moved:
+                    break
+                video_id = moved
+            response.raise_for_status()
+            files = [
+                (int(re.sub(r"\D", "", str(item.get("profile") or "")) or 9999), url)
+                for item in body["data"]["attributes"]["file_link_all"]
+                for url in item["urls"][:1]
+            ]
+            video_url = min(files)[1]
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        logger.warning("aparat.resolve failed video=%s: %r", video_id, exc)
+        return None
+    logger.info("aparat.resolve ok video=%s", video_id)
+    return str(video_url)
+
+
 async def submit_url(
     *,
     event: MessageEvent,
@@ -663,6 +692,14 @@ async def submit_url(
             return None
         url, kind = audio_url, LinkKind.file
 
+    aparat_id = aparat_video_id(url)
+    if aparat_id:
+        video_url = await aparat_video_url(aparat_id)
+        if not video_url:
+            return None
+        url, kind = video_url, LinkKind.file
+        meta["source_type"] = "aparat_video"
+
     if kind == LinkKind.youtube:
         meta["source_type"] = "youtube"
         return await submit_youtube(url, user_id, meta, workspace_id)
@@ -700,7 +737,7 @@ async def submit_url(
             # re-resolves) the share URL itself, same as any other file URL.
             wants_transcribe = await probe_gdrive_content_kind(url) == "transcribe"
         else:
-            wants_transcribe = castbox or is_audio_video_url(url)
+            wants_transcribe = castbox or bool(aparat_id) or is_audio_video_url(url)
 
         if wants_transcribe:
             task_uid = await submit_transcribe_url(url, user_id, meta, workspace_id)
@@ -708,10 +745,11 @@ async def submit_url(
         else:
             task_uid = await submit_ocr_url(url, user_id, meta, workspace_id)
             task_type = "ocr"
-        meta["source_type"] = detailed_source_type(
-            "audio" if wants_transcribe else "document",
-            file_name=url.rsplit("/", 1)[-1].split("?", 1)[0],
-        )
+        if not aparat_id:
+            meta["source_type"] = detailed_source_type(
+                "audio" if wants_transcribe else "document",
+                file_name=url.rsplit("/", 1)[-1].split("?", 1)[0],
+            )
         if task_uid:
             from apps.ai.pending_tasks import add as add_pending_task
 
