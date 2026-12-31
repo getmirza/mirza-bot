@@ -26,6 +26,9 @@ _TAG_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Dashes, tatweel, underscores, equals, stars and box lines; at least three.
+_SEPARATOR = re.compile("[-\\s\u2010-\u2015\u2212\u0640_=*~\u2500\u2501\u2550]{3,}")
+
 
 class MessageTooLongError(ValueError):
     """A text could not be sent because it is longer than the platform limit."""
@@ -39,6 +42,11 @@ class MessageTooLongError(ValueError):
         super().__init__(
             f"{platform} {kind} text is {length} UTF-16 units; limit is {limit}"
         )
+
+
+def is_drawn_line(value: str) -> bool:
+    """Tell a line drawn between messages, which asks for nothing."""
+    return _SEPARATOR.fullmatch(value) is not None
 
 
 def utf16_len(value: str) -> int:

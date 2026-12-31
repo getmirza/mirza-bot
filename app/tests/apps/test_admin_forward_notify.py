@@ -23,6 +23,12 @@ def test_watchdog_exempts_persian_typed_phone_numbers() -> None:
     assert unanswered_watchdog._is_exempt_silence_row(row) is True
 
 
+def test_watchdog_exempts_a_drawn_line() -> None:
+    row = SimpleNamespace(sender_is_bot=False, content_type="text", content="——————-")
+
+    assert unanswered_watchdog._is_exempt_silence_row(row) is True
+
+
 @pytest.mark.asyncio
 async def test_notify_admin_forwards_then_sends_context() -> None:
     renderer = MagicMock()

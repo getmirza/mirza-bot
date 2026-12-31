@@ -54,6 +54,7 @@ from apps.bots.common.pricing import (
     processing_estimate_line,
     processing_eta_line,
 )
+from apps.bots.common.text_limits import is_drawn_line
 from apps.bots.common.typing_keepalive import keep_typing
 from apps.bots.common.urls import handle_urls_message
 from server.config import Settings
@@ -785,10 +786,6 @@ async def _transcribe_chain_media(
     )
 
 
-# Dashes, tatweel, underscores, equals, stars and box lines; at least three.
-_SEPARATOR = re.compile("[-\\s\u2010-\u2015\u2212\u0640_=*~\u2500\u2501\u2550]{3,}")
-
-
 async def _handle_chat_text(
     event: MessageEvent,
     ctx: BotRuntimeContext,
@@ -807,7 +804,7 @@ async def _handle_chat_text(
     on free-form chat.
     """
     cleaned = strip_bot_mention(text_value, ctx.bot_username)
-    if _SEPARATOR.fullmatch(cleaned):
+    if is_drawn_line(cleaned):
         # A line drawn between two groups of forwarded messages asks nothing;
         # answering it was a paid guess about some older file.
         logger.info("bot.separator_ignored platform=%s", event.platform)
