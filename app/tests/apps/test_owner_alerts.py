@@ -58,7 +58,6 @@ VOICE = {"content_type": "voice"}
         "insufficient_quota_postpaid",
         "insufficient_quota_postpaid_detailed",
         "free_choice_question",
-        "credit_short_first",
     ],
 )
 def test_a_credit_refusal_is_an_answer(key: str, locale: str) -> None:
@@ -68,8 +67,6 @@ def test_a_credit_refusal_is_an_answer(key: str, locale: str) -> None:
         **dict.fromkeys(
             ("required", "quota", "unit", "shortfall", "headroom", "debt"), "9"
         ),
-        coins="9",
-        balance="0",
     )
     assert _state(_row(**VOICE), said) == "no_credit"
 
@@ -85,12 +82,94 @@ def test_small_talk_does_not_alert_but_a_link_does() -> None:
     assert _state(_row(**VOICE), "باشه.") == "unmet_stuck"
 
 
+@pytest.mark.parametrize("locale", ["fa", "en"])
+def test_a_promise_after_the_refusal_is_still_open(locale: str) -> None:
+    refusal = text("messages.insufficient_credits", locale=locale)
+    first = text(
+        "messages.credit_short_first", locale=locale, coins="9", balance="0", unit="x"
+    )
+    accepted = text("messages.free_choice_accepted", locale=locale)
+    late = text("messages.task_delayed_apology", locale=locale)
+    for replies in ((first,), (refusal, accepted), (refusal, late)):
+        assert _state(_row(**VOICE), *replies) == "unmet_stuck"
+
+
+def test_a_long_message_with_a_bare_yes_is_not_small_talk() -> None:
+    request = "این متن را به انگلیسی ترجمه کن: " + "سلام دوست من " * 5
+    assert _state(_row(request), "حتما") == "unmet_stuck"
+
+
+def test_the_daily_report_does_not_hide_refused_users() -> None:
+    from apps.ai import needs_report as nr
+
+    facts = nr.Facts(
+        hours=24,
+        requests=[{"state": "no_credit", "chat_id": "1", "platform": "bale"}],
+        feedback=[],
+        active_users=1,
+    )
+    assert "🟢" not in nr.compose(facts)
+    assert "کمبود اعتبار: 1" in nr.compose(facts)
+
+
+def test_our_own_provider_quota_is_not_the_users_credit() -> None:
+    from apps.bots.common.delivery import (
+        is_insufficient_credit_error,
+        is_upstream_credit_error,
+    )
+
+    for raw in (
+        "You exceeded your current quota, please check your plan",
+        "Your credit balance is too low to access the API",
+    ):
+        assert is_upstream_credit_error(raw)
+        assert not is_insufficient_credit_error(raw)
+
+
+@pytest.mark.parametrize("retrying", [True, False])
+async def test_a_failed_task_is_one_alert_and_a_retry_is_none(
+    wired: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, retrying: bool
+) -> None:
+    from apps.ai import routes
+    from apps.bots.common import feedback_cases
+
+    order: list[str] = []
+    monkeypatch.setattr(routes, "get_renderer", lambda _n: wired)
+    monkeypatch.setattr(
+        "apps.ai.recovery.recover_failed_task",
+        AsyncMock(return_value=None if retrying else "ببخشید"),
+    )
+    monkeypatch.setattr(
+        "apps.ai.pending_tasks.get",
+        AsyncMock(return_value={"meta_data": {"bot_name": "mirza", "chat_id": 42}}),
+    )
+    monkeypatch.setattr("apps.ai.pending_tasks.remove", AsyncMock())
+    monkeypatch.setattr(
+        "apps.ai.delivery_ledger.get", AsyncMock(return_value={"task_uid": "t"})
+    )
+
+    async def shown(*_a: object, **_k: object) -> None:
+        order.append("alert")
+
+    async def case(*_a: object, unless_told: bool = False, **_k: object) -> None:
+        order.append(f"case unless_told={unless_told}")
+
+    monkeypatch.setattr(routes, "_show_task_error", shown)
+    monkeypatch.setattr(feedback_cases, "for_task", case)
+    await routes._notify_task_error(
+        routes.TaskWebhookPayload(
+            uid="t", task_status="error", meta_data={}, task_report="boom"
+        )
+    )
+    assert order == ([] if retrying else ["alert", "case unless_told=True"])
+
+
 class _Redis:
     def __init__(self) -> None:
         self.data: dict[str, str] = {}
 
     async def set(self, key, value, nx=False, ex=None):
-        if nx and key in self.data:
+        if nx and key in self.data and ex:
             return None
         self.data[key] = value
         return True
@@ -144,9 +223,11 @@ async def test_one_request_is_one_alert(wired: SimpleNamespace) -> None:
 
 async def test_an_alert_that_was_not_delivered_is_tried_again(
     wired: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     wired.send_text.side_effect = [RuntimeError("down"), None]
     await una._notify_unmet_item(_item(), reason="x")
+    monkeypatch.setattr(una, "_FORWARD_CLAIM_TTL", 0)
     await una._notify_unmet_item(_item(), reason="x")
     assert wired.send_text.await_count == 2
 
@@ -178,7 +259,8 @@ def _latin_labels(body: str) -> list[str]:
 @pytest.mark.parametrize(
     "ctx",
     [
-        {"task_uid": "01abc", "reason": "toolkit_status=processing"},
+        {"task_uid": "01abc", "toolkit_status": "processing"},
+        {"task_uid": "01abc", "toolkit_status": "error"},
         {"reason": "processing_without_pending_task"},
         {"reason": "no_outbound_no_pending"},
     ],
@@ -219,6 +301,7 @@ def test_an_unknown_failure_keeps_its_text() -> None:
     assert "KeyError: x" in owner_text.failure("KeyError: x")
     # A status code alone does not say what broke: show it, do not guess.
     assert "HTTP 403" in owner_text.failure("Upstream HTTP 403: bad credentials")
+    assert "250000" in owner_text.failure("prompt is too long: 250000 tokens")
     assert owner_text.failure(None) == "علت ثبت نشده است."
 
 

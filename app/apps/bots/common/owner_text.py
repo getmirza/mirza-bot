@@ -23,7 +23,7 @@ _KIND_FA = {
 # First match wins; the raw text of an unknown failure is shown as it is.
 _FAILURES_FA = (
     (("completed_without_result",), "پردازش تمام شد ولی نتیجه خالی بود."),
-    (("timeout", "timed out", "too long"), "پردازش بیش از حد طول کشید."),
+    (("timeout", "timed out", "took too long"), "پردازش بیش از حد طول کشید."),
     (("rate limit", "http 429"), "سرویس مدل شلوغ بود و درخواست را نپذیرفت."),
     (("connection", "http 502", "http 503"), "ارتباط با سرویس قطع بود."),
 )

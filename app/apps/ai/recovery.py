@@ -57,6 +57,13 @@ NON_FINAL_PREFIXES = (
     "درخواستت توی صف",
     "در حال",
     "Processing",
+    # A promise that the choices or the result follow (credit_short_first,
+    # free_offer_accepted, free_choice_accepted).
+    "اعتبارت برای این فایل کافی نیست: حدود",
+    "Your credit is not enough for this file: it needs",
+    "باشه، با مدل رایگان",
+    "OK, using the free model",
+    "OK, I will run it on the free model",
     *APOLOGY_PREFIXES,
 )
 

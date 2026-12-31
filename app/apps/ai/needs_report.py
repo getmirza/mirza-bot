@@ -110,6 +110,10 @@ def problem_of(item: dict[str, Any]) -> tuple[int, str] | None:
     return None
 
 
+def _count(facts: Facts, state: str) -> int:
+    return sum(1 for item in facts.requests if item.get("state") == state)
+
+
 def verdict(facts: Facts) -> str:
     """Return one line that says whether today was fine."""
     problems = [p for p in (problem_of(i) for i in facts.requests) if p]
@@ -122,7 +126,11 @@ def verdict(facts: Facts) -> str:
         or facts.purchase_errors
         or facts.outcomes["not_served"]
     ):
+        if _count(facts, "no_credit"):
+            return "🟡 بعضی‌ها اذیت شدند یا به‌خاطر کمبود اعتبار جواب نگرفتند"
         return "🟡 همه جواب گرفتند، ولی بعضی‌ها اذیت شدند"
+    if _count(facts, "no_credit"):
+        return "🟡 بعضی درخواست‌ها به‌خاطر کمبود اعتبار انجام نشد"
     if not facts.requests:
         return "⚪️ درخواستی نبود"
     return "🟢 همه به‌موقع جواب گرفتند"
@@ -153,6 +161,10 @@ def _activity_lines(facts: Facts) -> list[str]:
             f" · کندترین {duration(max(timed))}"
         )
         lines.append(f"✅ به‌موقع: {on_time} از {len(facts.requests)}")
+    if refused := _count(facts, "no_credit"):
+        lines.append(f"🪙 انجام‌نشده به‌خاطر کمبود اعتبار: {refused} (به کاربر گفته شد)")
+    if short := _count(facts, "small_talk"):
+        lines.append(f"💬 پیام کوتاهی که فقط «باشه» یا مثل آن جواب گرفت: {short}")
     return lines
 
 

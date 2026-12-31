@@ -58,6 +58,18 @@ def _threshold_seconds() -> int:
     return int(raw)
 
 
+def _task_state(status: object) -> str:
+    """Say what the processing service answered about the task."""
+    value = str(status or "").lower()
+    if value in {"completed", "done"}:
+        return "وضعیت: نتیجه آماده است ولی هنوز به کاربر نرسیده."
+    if value in {"error", "failed"}:
+        return "وضعیت: پردازش شکست خورده است."
+    if not value or value == "?":
+        return "وضعیت: معلوم نیست پردازش در چه مرحله‌ای است."
+    return "وضعیت: پردازش هنوز تمام نشده است."
+
+
 def format_stuck_admin_alert(ctx: dict[str, Any]) -> str:
     """Say who is waiting, for how long and what the owner can do."""
     waited = owner_text.duration(max(60.0, float(ctx.get("age_seconds") or 0)))
@@ -74,13 +86,16 @@ def format_stuck_admin_alert(ctx: dict[str, Any]) -> str:
         lines.append(f"درخواست: {preview[:200]}")
     if ctx.get("task_uid"):
         lines += [
-            "وضعیت: پردازش هنوز تمام نشده و بات به کاربر گفته که طول کشیده است.",
+            _task_state(ctx.get("toolkit_status"))
+            + (" به کاربر گفته شد که طول کشیده است." if ctx.get("user_told") else ""),
             "اگر باز هم جواب نیامد، این دستور کار را از نو اجرا می‌کند:",
             f"/replay {ctx['task_uid']} force",
         ]
     elif ctx.get("reason") == "processing_without_pending_task":
         lines.append(
-            "وضعیت: پردازش قطع شده و از کاربر عذرخواهی شد. لازم است: علت پیدا شود."
+            "وضعیت: پردازش قطع شده و ادامه پیدا نمی‌کند"
+            + (" و از کاربر عذرخواهی شد." if ctx.get("user_told") else ".")
+            + " لازم است: علت پیدا شود."
         )
     else:
         lines.append("وضعیت: بات هیچ جوابی نداده است. لازم است: به کاربر جواب بده.")
@@ -201,15 +216,13 @@ async def _scan_pending(now: float, threshold: float) -> None:
             continue
 
         meta = task.get("meta_data") or {}
-        await recovery.apologize_for_delay(meta)
+        user_told = await recovery.apologize_for_delay(meta)
         toolkit_status = await _fetch_toolkit_status(task["task_type"], task_uid)
         preview_bits = [
             meta.get("file_name_hint"),
             meta.get("url"),
-            meta.get("action_name"),
-            meta.get("prompt_name"),
         ]
-        request_preview = next((str(b) for b in preview_bits if b), "(pending AI task)")
+        request_preview = next((str(b) for b in preview_bits if b), "")
 
         reason = "pending_over_threshold"
         if toolkit_status:
@@ -229,6 +242,7 @@ async def _scan_pending(now: float, threshold: float) -> None:
             "task_type": task.get("task_type"),
             "action_name": meta.get("action_name") or meta.get("prompt_name"),
             "toolkit_status": toolkit_status,
+            "user_told": user_told,
             "reason": reason,
             "reply_to_message_id": meta.get("reply_to_message_id"),
         }
@@ -253,6 +267,7 @@ async def _notify_orphaned_processing(
     )
     if renderer is None:
         renderer = get_renderer_for_platform(row.platform)
+    user_told = False
     if renderer is not None:
         locale = (
             "en"
@@ -272,6 +287,7 @@ async def _notify_orphaned_processing(
                 ),
                 reply_to=str(row.message_id),
             )
+            user_told = True
         except Exception as exc:
             await note_send_failure(
                 logger,
@@ -291,9 +307,10 @@ async def _notify_orphaned_processing(
             "chat_id": row.chat_id,
             "user_id": row.platform_user_id,
             "username": row.username,
-            "request_preview": preview or "(empty)",
+            "request_preview": preview,
             "content_type": row.content_type,
             "reason": "processing_without_pending_task",
+            "user_told": user_told,
             "reply_to_message_id": row.message_id,
         }
     )
@@ -416,7 +433,7 @@ async def _handle_unanswered_row(
         "chat_id": row.chat_id,
         "user_id": row.platform_user_id,
         "username": row.username,
-        "request_preview": preview or "(empty)",
+        "request_preview": preview,
         "content_type": row.content_type,
         "task_uid": None,
         "task_type": None,

@@ -1797,9 +1797,6 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
     from apps.ai import delivery_ledger
     from apps.bots.common import feedback_cases
 
-    durable = await delivery_ledger.get(payload.uid)
-    if durable:
-        await feedback_cases.for_task(durable)
     if recovery_text is not None:
         await _show_task_error(
             renderer,
@@ -1811,6 +1808,10 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
             insufficient=insufficient,
             notify_admin=should_notify_admin,
         )
+        # After the alert above, so the case only alerts when that one failed.
+        # A running retry has no case: nothing is wrong for the user yet.
+        if durable := await delivery_ledger.get(payload.uid):
+            await feedback_cases.for_task(durable, unless_told=True)
     await pending_tasks.remove(payload.uid)
 
 

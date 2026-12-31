@@ -1554,6 +1554,9 @@ def is_upstream_credit_error(error_text: str) -> bool:
         "openrouter credits exhausted",
         "upstream http 402",
         "requires more credits",
+        # OpenAI and Anthropic, about our own account with them.
+        "exceeded your current quota",
+        "credit balance is too low",
     )
     return any(marker in lowered for marker in markers)
 

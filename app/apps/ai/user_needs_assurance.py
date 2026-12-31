@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from apps.ai import needs_report
+from apps.ai.recovery import NON_FINAL_PREFIXES
 from apps.bots.common import owner_text
 from apps.bots.common.feedback import is_feedback_text
 from apps.bots.common.menu import MENU_ACTIONS
@@ -36,8 +37,9 @@ REPORT_CHECK_SECONDS = 15 * 60
 DEFAULT_LOOKBACK_HOURS = 24
 # A younger request may still be answered; the watchdog covers it meanwhile.
 _ALERT_MIN_AGE_SECONDS = 10 * 60
-# One alert per request: longer than the lookback, so it never comes again.
-_FORWARD_CLAIM_TTL = 48 * 60 * 60
+# Only keeps two ticks from sending at once. That the owner was told is
+# recorded after delivery (admin_notify), so a cut or failed send is repeated.
+_FORWARD_CLAIM_TTL = 10 * 60
 
 # Apologies promise a result later, so they never count as meeting the need.
 _PROCESSING_PREFIXES = (
@@ -88,6 +90,7 @@ _CREDIT_REFUSAL = re.compile(
     r"(?:Not|not|don't have) enough (?:coins|credit)|credit is not enough"
 )
 _MAX_REFUSAL_CHARS = 600
+_SMALL_TALK_CHARS = 40
 _NOISE_COMMANDS = {
     "/start",
     "/help",
@@ -227,7 +230,7 @@ def is_satisfying_reply(
     text = (content or "").strip()
     if not text:
         return False
-    if any(text.startswith(p) for p in _PROCESSING_PREFIXES):
+    if text.startswith((*_PROCESSING_PREFIXES, *NON_FINAL_PREFIXES)):
         return False
     if any(s in text for s in _ERROR_SNIPPETS) or is_credit_refusal(content=text):
         return False
@@ -239,7 +242,11 @@ def is_credit_refusal(*, content: str) -> bool:
     """Identify the reply that says the user's credit is not enough."""
     text = content or ""
     # Our own texts are short; a long answer may only mention the words.
-    return len(text) < _MAX_REFUSAL_CHARS and bool(_CREDIT_REFUSAL.search(text))
+    return (
+        len(text) < _MAX_REFUSAL_CHARS
+        and not text.startswith(NON_FINAL_PREFIXES)
+        and bool(_CREDIT_REFUSAL.search(text))
+    )
 
 
 def is_failure_reply(*, content: str) -> bool:
@@ -259,7 +266,8 @@ def _is_acknowledged_talk(row: MessageLog, latest: MessageLog | None) -> bool:
     """
     if row.file_name or (row.content_type or "text") != "text" or latest is None:
         return False
-    if "://" in (row.content or "") or "www." in (row.content or ""):
+    said = row.content or ""
+    if len(said) > _SMALL_TALK_CHARS or "://" in said or "www." in said:
         return False
     words = re.sub(r"[^\w\s]", "", (latest.content or "").casefold()).strip()
     return words in _NON_ANSWER_REPLIES
@@ -272,14 +280,6 @@ async def _claim(key: str, ttl: int) -> bool:
     if redis is None:
         return True
     return bool(await redis.set(f"needs_assurance:{key}", "1", nx=True, ex=ttl))
-
-
-async def _release_claim(key: str) -> None:
-    """Let the next tick try again after an alert that was not delivered."""
-    from server.db import get_redis
-
-    if (redis := get_redis()) is not None:
-        await redis.delete(f"needs_assurance:{key}")
 
 
 def _host_hint(text: str) -> str:
@@ -616,7 +616,8 @@ def _append_outcome_bucket(
         state = "met"
     elif failed:
         state = "unmet_failed"
-    elif any(is_credit_refusal(content=out.content or "") for out in outs):
+    elif not pending and latest and is_credit_refusal(content=latest.content or ""):
+        # The last word only: a promise or an apology after it is still open.
         state = "no_credit"
     elif not pending and _is_acknowledged_talk(row, latest):
         state = "small_talk"
@@ -683,7 +684,7 @@ async def _notify_unmet_item(item: dict[str, Any], *, reason: str) -> None:
     if not await _claim(claim_key, _FORWARD_CLAIM_TTL):
         return
 
-    delivered = await notify_admin_with_user_message(
+    await notify_admin_with_user_message(
         renderer,
         admin_id=admin_id,
         user_chat_id=item.get("chat_id"),
@@ -691,8 +692,6 @@ async def _notify_unmet_item(item: dict[str, Any], *, reason: str) -> None:
         context_text=await _unmet_text(item, reason),
         platform=platform,
     )
-    if not delivered:
-        await _release_claim(claim_key)
 
 
 async def _unmet_text(item: dict[str, Any], reason: str) -> str:

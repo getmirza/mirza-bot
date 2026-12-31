@@ -100,8 +100,15 @@ async def owned(
     })
 
 
-async def for_task(row: dict, *, kind: str = "technical") -> dict:
-    """Turn an operational failure into a traceable, deduplicated case."""
+async def for_task(
+    row: dict, *, kind: str = "technical", unless_told: bool = False
+) -> dict:
+    """
+    Turn an operational failure into a traceable, deduplicated case.
+
+    ``unless_told``: stay quiet when an alert about this request already
+    reached the owner.
+    """
     meta = row.get("meta_data") or {}
     case = await register(
         platform=str(meta.get("platform") or "telegram"),
@@ -118,7 +125,12 @@ async def for_task(row: dict, *, kind: str = "technical") -> dict:
         {"case_id": case["case_id"], "status": "registered"},
         {"$set": {"status": "escalated"}},
     )
-    if not case.get("admin_notified"):
+    from apps.bots.common.admin_notify import was_told
+
+    told = unless_told and await was_told(
+        case["platform"], case["chat_id"], case["message_id"]
+    )
+    if not case.get("admin_notified") and not told:
         from apps.ai.recovery import failure_ref
         from apps.ai.routes import _admin_chat_id_for_platform
         from apps.bots.common.admin_notify import notify_admin_with_user_message

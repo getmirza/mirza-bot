@@ -140,6 +140,8 @@ async def on_unreachable(row: dict) -> None:
         )
         refunded = await request_refund(row["task_uid"])
     if first_time:
+        from apps.ai.recovery import failure_ref
+
         if is_result(row):
             outcome = "نتیجهٔ آماده‌اش به او نرسید و " + (
                 "هزینه‌اش برگشت داده شد." if refunded else "برگشت هزینه‌اش در صف است."
@@ -152,7 +154,7 @@ async def on_unreachable(row: dict) -> None:
             f"کاربر {chat} ربات را بلاک کرده است. {outcome}\n"
             "پرونده‌هایش با وضعیت «کاربر در دسترس نیست» بسته شد. "
             "اگر دوباره پیام بدهد، نتیجهٔ آماده خودکار برایش فرستاده می‌شود."
-            f"\ntask: {row['task_uid']}",
+            f"\nجزئیات: /trace_{failure_ref({**meta, 'task_uid': row['task_uid']})}",
         )
 
 
