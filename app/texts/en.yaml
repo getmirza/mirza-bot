@@ -305,6 +305,7 @@ messages:
   free_choice_question: "Your credit is not enough for this. So your task does not get stuck, you can use our free model instead. Its quality is lower, and your task waits in a queue, so it takes longer. Should I run it on the free model?"
   free_choice_accepted: "OK, I will run it on the free model. Your task is in the queue; I will send the result here, or tell you if it does not know the language."
   credit_short_first: "Your credit is not enough for this file: it needs about {coins} {unit} and you have {balance}. One moment, I will show you your options."
+  credit_short_wait: "Your file has not fully arrived yet; when it does, I will show you your options."
   free_choice_declined: "You need to top up your account first. After topping up, send the file again so it is processed at the main quality."
   free_choice_settled: "This question was already answered; the buttons are closed."
   free_choice_failed: "I could not record your answer just now. Please tap the button again."

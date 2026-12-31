@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from apps.bots.common import files
 from apps.bots.common.events import FileRef, MessageEvent, Sender
 from apps.bots.common.handlers import messages
 from apps.bots.common.media_flow import toolkit_task_meta
@@ -52,6 +54,31 @@ async def test_short_credit_is_the_first_message_without_a_promise() -> None:
         event=event, bot_name="b", response_message_id=8, content_type="video", user_id="u1"
     )
     assert "estimate_line" not in meta  # the free model has no price
+
+
+@pytest.mark.asyncio
+async def test_a_slow_download_does_not_turn_it_into_a_promise() -> None:
+    event = _video()
+    first = await _first_message(event, {"available": 0.5})
+
+    async def slow(_: MessageEvent) -> tuple[bytes, str]:
+        await asyncio.sleep(0.05)
+        return b"x", "a.mp4"
+
+    edit = AsyncMock()
+    ctx = SimpleNamespace(
+        renderer=SimpleNamespace(download_attached_file=slow, edit_message=edit)
+    )
+    with patch(
+        "apps.bots.common.progress_heartbeat.Settings.status_heartbeat_seconds", 0.01
+    ):
+        await files._download_attached(
+            event=event, ctx=ctx, locale="fa", status_message_id=8
+        )
+    assert edit.await_count
+    for call in edit.await_args_list:
+        assert first in call.args[2]
+        assert "دارم" not in call.args[2] and "هزینه" not in call.args[2]
 
 
 @pytest.mark.asyncio

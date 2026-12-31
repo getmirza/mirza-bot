@@ -440,7 +440,7 @@ async def _acknowledge_file(
         event, user_id=user_id, workspace_id=workspace_id, locale=locale
     )
     if short:
-        event.metadata["credit_short"] = True
+        event.metadata["credit_short"] = short
         body, eta_line = short, None
     else:
         body, eta_line = await _processing_text(event, locale)

@@ -77,15 +77,18 @@ async def _download_attached(
     eta_line: str | None = None,
 ) -> tuple[bytes, str] | None:
     """Download the attachment while keeping the status message alive."""
+    # Told "not enough credit": a slow download must not turn it into a promise.
+    short = event.metadata.get("credit_short")
     return await await_with_status_heartbeat(
         lambda: ctx.renderer.download_attached_file(event),
         renderer=ctx.renderer,
         chat_id=event.chat_id,
         message_id=status_message_id,
         locale=locale,
-        status_key="messages.receiving_file",
+        status_key="messages.credit_short_wait" if short else "messages.receiving_file",
         timeout_key="messages.receiving_file_timeout",
-        keep_line=with_estimate(
+        keep_line=short
+        or with_estimate(
             "", processing_estimate_line(event.file, locale), eta_line
         ).strip(),
     )

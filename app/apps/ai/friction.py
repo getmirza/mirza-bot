@@ -90,7 +90,7 @@ What the bot must do:
 - a question or an order in text: answer it or do it. After a result, follow-ups refer to that result.
 - the bot can put subtitles on a video, translate, summarize, make documents and read answers aloud. Denying one of these is false_inability.
 
-Credit: telling the user that the credit is not enough and offering the free model or a top-up is correct behavior. If the user then does nothing, declines or leaves, the only signal is blocked_by_credit; it is never error_shown or broken_promise. It is broken_promise only when the user accepted the free model and got no result.
+Credit: telling the user that the credit is not enough and offering the free model or a top-up is correct behavior. If the user then does nothing, declines or leaves, the only signal is blocked_by_credit; it is never error_shown or broken_promise. It is broken_promise when the user accepted the free model and then got an error or no result.
 
 How to read the log: "+mm:ss" is time since the start. "progress" lines are status messages, not answers. A «...» name in a progress line is a button the user tapped. Long texts are cut in the middle by this log ("[cut]"); that is not a fault of the bot. A file sent by BOT (docx, md, txt, pdf, srt) IS the full result; its caption never repeats the text, and a caption about the free model or credit does not mean the file is empty. You cannot hear audio or open files, so never guess that a transcript is wrong unless the text itself is clearly broken. A user who leaves after a proper result was served. A short or missing thank-you means nothing.
 
