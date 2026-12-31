@@ -1048,8 +1048,10 @@ async def recent_activity_note(event: MessageEvent, user_id: str) -> str | None:
         "the user to send them again. A sent file with no result may still be "
         "processing; do not guess why. A stopped one needs that cause fixed "
         "first, not another upload. "
-        "This reply cannot run actions: to act on a result, tell the user to "
-        "reply to it or tap its button."
+        "This reply cannot run actions, but the bot can: PDF and Word files, "
+        "reading a text aloud as voice, translation, summary, notes and joining "
+        "files. Never say the bot cannot do these: tell the user to reply to the "
+        "result with a short order («پی‌دی‌اف کن», «بخونش») or tap its button."
     )
 
 

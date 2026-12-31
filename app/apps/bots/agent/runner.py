@@ -134,7 +134,19 @@ async def try_handle(
         await session.recent_results(usso_uid, event.platform, event.chat_id),
         replied=event.reply_to is not None,
     )
-    if resolution.rule == "none" and not planner.may_apply_without_target(sentence):
+    file_id, coming = None, False
+    if private and event.reply_to is None:
+        from apps.bots.agent import waiting
+
+        coming = waiting.announces_a_file(sentence)
+        file_id = await waiting.file_in_progress(
+            usso_uid, event.platform, ctx.bot_name, event.chat_id
+        )
+    if (
+        resolution.rule in ("none", "stale")
+        and not (file_id or coming)
+        and not planner.may_apply_without_target(sentence)
+    ):
         await _record(command.uid, status="skipped")
         return False
     # A user's notes belong to them alone: never read or shown in a group.
@@ -142,7 +154,7 @@ async def try_handle(
     plan = await planner.plan(
         sentence,
         notes,
-        resolution.rule != "none",
+        resolution.rule != "none" or bool(file_id) or coming,
         user_id=usso_uid,
         workspace_id=workspace_id,
     )
@@ -159,6 +171,23 @@ async def try_handle(
         await _record(command.uid, status="chat", latency_ms=elapsed)
         return False
     args = plan.args or {}
+    if private and event.reply_to is None and tool.name in waiting.TOOLS:
+        # The order is about the file on its way, not about an older result.
+        if file_id or coming or resolution.rule == "none":
+            if not (file_id or coming):
+                from apps.ai import delivery_ledger
+
+                if await delivery_ledger.recent_failures(event.platform, event.chat_id):
+                    # Their file did arrive and was stopped (no coins, …): the
+                    # chat knows why; «send the file» would be wrong.
+                    await _record(command.uid, status="chat", latency_ms=elapsed)
+                    return False
+            await _record(
+                command.uid, tool=tool.name, args=args, target_rule="waiting",
+                latency_ms=elapsed,
+            )  # fmt: skip
+            await waiting.keep(turn, ctx, tool, args, None if coming else file_id)
+            return True
     await _record(
         command.uid, tool=tool.name, args=args, target_rule=resolution.rule,
         latency_ms=elapsed,
@@ -199,7 +228,7 @@ async def _dispatch(
                 reply_to=turn.reply_to,
             )
             return
-        if resolution.rule == "ambiguous":
+        if resolution.rule in ("ambiguous", "stale"):
             await _ask(turn, ctx, "target", tool, args, options=resolution.options)
             return
         target = resolution.target

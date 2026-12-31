@@ -230,6 +230,22 @@ async def handle_file_event(  # ruff: ignore[complex-structure]
                             else None
                         ),
                     )
+                    from apps.bots.agent import waiting
+
+                    try:
+                        await waiting.run_for_file(
+                            user_id=user_id,
+                            platform=event.platform,
+                            bot_name=ctx.bot_name,
+                            chat_id=event.chat_id,
+                            file_message_id=str(event.message_id),
+                            result_message_ids=[str(delivered.message_id)],
+                            sender_id=event.sender.id if event.sender else None,
+                            workspace_id=workspace_id,
+                            locale=locale,
+                        )
+                    except Exception:
+                        logger.exception("agent.waiting_failed file")
         return
 
     downloaded = await _download_attached(
