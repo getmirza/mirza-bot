@@ -798,7 +798,7 @@ async def _handle_chat_text(
 
     # Staging only: an order beside a file goes to the same code as production.
     beside_a_file = (
-        event.chat_type == "private"
+        getattr(event, "chat_type", None) == "private"
         and event.reply_to is None
         and (
             waiting.announces_a_file(cleaned)
