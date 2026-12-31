@@ -35,6 +35,9 @@ class BotUser(UserOwnedEntity):
     # as usual) or "summarize" (a summary first, in the input language, with a button for the
     # full original text). Set per user by the owner; see auto_structure.py.
     default_action: str | None = None
+    # Shape of a result in Telegram: "auto" (rich only when the classic message
+    # cannot show it), "rich" or "classic".
+    message_format: str = "auto"
     confirm_media: bool = False
     phone_verified: bool = False
     # Joined this messenger to an existing account with a one-time code

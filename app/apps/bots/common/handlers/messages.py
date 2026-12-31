@@ -367,7 +367,9 @@ async def _send_settings(
     await ctx.renderer.send_inline_text(
         event.chat_id,
         text("messages.settings_prompt", locale=locale),
-        kb.settings_language_keyboard(current_lang=locale),
+        kb.settings_language_keyboard(
+            current_lang=locale, message_format=event.platform == "telegram"
+        ),
         reply_to=event.message_id,
     )
 

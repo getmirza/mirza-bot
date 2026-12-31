@@ -60,6 +60,7 @@ async def adopt_account_preferences(bot_user: models.BotUser) -> None:
     if other is not None:
         bot_user.preferred_language = other.preferred_language
         bot_user.preferred_stt_engine = other.preferred_stt_engine
+        bot_user.message_format = other.message_format
 
 
 # Platforms whose messenger id alone is enough to create an account. The
