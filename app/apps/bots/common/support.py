@@ -802,6 +802,10 @@ async def handle_message(
 ) -> bool:
     """Route support-channel messages; True when consumed. Never raises."""
     try:
+        if _command(text_value) == "/reminders" and await outreach.preview(
+            event, ctx, locale
+        ):
+            return True
         if is_admin_chat(event.platform, event.chat_id):
             text_value = _unglue(text_value)
         if is_admin_chat(event.platform, event.chat_id) and await _handle_admin(
@@ -855,6 +859,8 @@ async def handle_callback(
     from apps.bots.common import support_panel
 
     if await support_panel.handle_callback(event, ctx):
+        return True
+    if await outreach.handle_callback(event, ctx, locale):
         return True
     if (event.data or "") == outreach.CALLBACK:
         outreach.note_button(event)

@@ -340,6 +340,15 @@ class BotOutreach(BaseEntity):
     message_ids: list[str] = Field(default_factory=list)
     # A request for work ends the wait for a typed answer.
     typed_closed: bool | None = None
+    # "winback": a user from before the founder messages, who gets no hello.
+    source: str | None = None
+    # Where the user had stopped when the reminder went out.
+    stage: str | None = None
+    # The one-tap answers under the reminder, and when the last one came.
+    reasons: dict[str, float] = Field(default_factory=dict)
+    reason_at: float | None = None
+    # When the user asked for work again after the reminder.
+    returned_at: float | None = None
 
     class Settings:
         """One row per chat."""
