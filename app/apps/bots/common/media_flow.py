@@ -180,7 +180,12 @@ def toolkit_task_meta(
     from apps.bots.common.pricing import processing_estimate_line
 
     # Carried with the task so progress edits keep the first message's estimate.
-    estimate_line = processing_estimate_line(event.file, locale)
+    # Without credit the free model may do it: a price would be wrong there.
+    estimate_line = (
+        None
+        if event.metadata.get("credit_short")
+        else processing_estimate_line(event.file, locale)
+    )
     meta = stamp_meta({
         **({"estimate_line": estimate_line} if estimate_line else {}),
         **({"eta_line": eta_line} if eta_line else {}),

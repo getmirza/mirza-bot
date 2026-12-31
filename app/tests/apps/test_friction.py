@@ -239,6 +239,9 @@ def test_reason_with_private_details_is_dropped() -> None:
         ("not_served", "high", ["false_inability"], True),
         ("not_served", "low", ["false_inability"], False),
         ("not_served", "high", ["blocked_by_credit"], False),
+        ("not_served", "high", ["blocked_by_credit", "error_shown"], False),
+        # The user took the free model and got nothing: that one is ours.
+        ("not_served", "high", ["blocked_by_credit", "broken_promise"], True),
         ("partly", "high", ["bad_quality"], False),
         ("partly", "high", ["user_upset"], True),
         ("served", "high", [], False),

@@ -49,7 +49,11 @@ from apps.bots.common.onboarding import (
     is_typed_phone_rejection,
     typed_phone_rejection_message,
 )
-from apps.bots.common.pricing import processing_estimate_line, processing_eta_line
+from apps.bots.common.pricing import (
+    credit_short_text,
+    processing_estimate_line,
+    processing_eta_line,
+)
 from apps.bots.common.typing_keepalive import keep_typing
 from apps.bots.common.urls import handle_urls_message
 from server.config import Settings
@@ -412,16 +416,34 @@ async def _processing_text(event: MessageEvent, locale: str) -> tuple[str, str |
 
 
 async def _acknowledge_file(
-    event: MessageEvent, ctx: BotRuntimeContext, locale: str, extension: str
+    event: MessageEvent,
+    ctx: BotRuntimeContext,
+    locale: str,
+    extension: str,
+    *,
+    user_id: str,
+    workspace_id: str | None,
 ) -> tuple[int | str, str | None]:
-    """Send the initial async-media message and return its fixed ETA line."""
+    """
+    Send the initial async-media message and return its fixed ETA line.
+
+    A user without enough credit reads that first, not "I am working on it";
+    the free-model question then replaces the message.
+    """
     from apps.bots.runtime.inbox import progress_text
 
     if extension in SUPPORTED_EXTENSIONS:
         return event.message_id, None
     if hasattr(ctx.renderer, "send_upload_action"):
         await ctx.renderer.send_upload_action(event.chat_id)
-    body, eta_line = await _processing_text(event, locale)
+    short = await credit_short_text(
+        event, user_id=user_id, workspace_id=workspace_id, locale=locale
+    )
+    if short:
+        event.metadata["credit_short"] = True
+        body, eta_line = short, None
+    else:
+        body, eta_line = await _processing_text(event, locale)
     with progress_text():
         sent = await ctx.renderer.send_text(
             event.chat_id, body, reply_to=event.message_id
@@ -452,7 +474,9 @@ async def _handle_inbound_file(
 
     # Acknowledge immediately for async media so a stuck Telegram download
     # never looks like a silent hang (poller progress only starts after submit).
-    response_id, eta_line = await _acknowledge_file(event, ctx, locale, ext)
+    response_id, eta_line = await _acknowledge_file(
+        event, ctx, locale, ext, user_id=usso_uid, workspace_id=workspace_id
+    )
 
     try:
         classification = await _classify_caption(

@@ -258,19 +258,21 @@ async def handle_file_event(  # ruff: ignore[complex-structure]
     if eta_line is None:
         # A PDF's page count is known once it is here: say how long to wait.
         eta_line = document_estimate_line(file_bytes, locale)
-    try:
-        with progress_text():
-            await ctx.renderer.edit_message(
-                event.chat_id,
-                response_message_id,
-                with_estimate(
-                    text("messages.processing", locale=locale),
-                    processing_estimate_line(event.file, locale),
-                    eta_line,
-                ),
-            )
-    except Exception:
-        logger.debug("Could not reset status to processing after download")
+    # Told "not enough credit": the free-model question comes next, no promise before it.
+    if not event.metadata.get("credit_short"):
+        try:
+            with progress_text():
+                await ctx.renderer.edit_message(
+                    event.chat_id,
+                    response_message_id,
+                    with_estimate(
+                        text("messages.processing", locale=locale),
+                        processing_estimate_line(event.file, locale),
+                        eta_line,
+                    ),
+                )
+        except Exception:
+            logger.debug("Could not reset status to processing after download")
 
     task_uid = await media_flow.submit_file_bytes(
         event=event,
