@@ -20,6 +20,7 @@ from apps.bots.common.keyboard_guard import (
 from apps.bots.common.listen import wants_listen_button
 from apps.bots.common.meaningful_name import is_meaningful_name
 from apps.bots.common.renderer_registry import BotRenderer
+from apps.bots.common.settings import DEFAULT_MESSAGE_FORMAT, get_message_format
 from apps.bots.common.text_limits import (
     SAFE_SPLIT_LIMIT,
     html_visible_text,
@@ -30,12 +31,27 @@ from server.config import Settings
 from utils.clients.media import MediaClient
 from utils.i18n import text
 from utils.markdown_html import markdown_to_telegram_html
+from utils.prom import REGISTRY, Counter
 
 from apps.bots.common.unreachable import note_send_failure  # noqa: E402
 logger = logging.getLogger(__name__)
 
 TEXT_CHUNK_LIMIT = 4096
 FILE_THRESHOLD = 4096
+RESULT_FORMAT = REGISTRY.register(
+    Counter(
+        "mirza_bot_result_format_total",
+        "Telegram results by the user's message shape and what was sent.",
+        {
+            "mode": ("auto", "rich", "classic"),
+            "sent": ("rich", "classic"),
+            "reason": (
+                "not_needed", "too_long", "table", "formula", "task_list",
+                "details", "user_choice",
+            ),
+        },
+    )
+)
 _UNSAFE_DISPLAY_NAME_RE = re.compile(r"[\\/\x00-\x1f\x7f]+")
 
 
@@ -379,6 +395,59 @@ def rich_eligible(
     )
 
 
+# Markdown the classic HTML message cannot show: a table, a formula block, a
+# task list or a collapsible block.
+_RICH_ONLY = {
+    "table": re.compile(
+        r"^[ \t>]*(\|([ \t]*:?-+:?[ \t]*\|)+|:?-+:?([ \t]*\|[ \t]*:?-+:?)+[ \t]*\|?)"
+        r"[ \t]*$",
+        re.M,
+    ),
+    # Inline math counts only with a TeX mark between the dollars, so that
+    # two prices on one line are not read as a formula.
+    "formula": re.compile(
+        r"\$\$.+?\$\$|\$(?![\s$])[^$\n]*[\\^_=][^$\n]*(?<![\s$])\$", re.S
+    ),
+    "task_list": re.compile(r"^[ \t]*[-*] \[[ xX]\] ", re.M),
+    "details": re.compile(r"<details[\s>]"),
+}
+_CODE_FENCE = re.compile(r"```.*?(```|\Z)|`[^`\n]*`", re.S)
+_MATH_FENCE = re.compile(r"^[ \t]*```math\b", re.M)
+
+
+def rich_reason(result: str) -> str | None:
+    """Name what makes ``result`` need a rich message, or None."""
+    # The same test the classic path uses before it turns a result into a file.
+    if (
+        utf16_len(result) > FILE_THRESHOLD
+        or utf16_len(markdown_to_telegram_html(result)) > TEXT_CHUNK_LIMIT
+    ):
+        return "too_long"
+    if _MATH_FENCE.search(result):
+        return "formula"
+    prose = _CODE_FENCE.sub("", result)
+    return next((name for name, rx in _RICH_ONLY.items() if rx.search(prose)), None)
+
+
+async def _wants_rich(chat_id: int | str, result: str) -> bool:
+    """Apply the user's message shape to a result that may go out as rich."""
+    try:
+        mode = await get_message_format(str(chat_id))
+    except Exception:
+        # A preference that cannot be read must not stop a delivery.
+        logger.warning("message format preference unavailable", exc_info=True)
+        mode = DEFAULT_MESSAGE_FORMAT
+    reason = rich_reason(result) if mode == "auto" else "user_choice"
+    rich = mode == "rich" or (mode == "auto" and reason is not None)
+    sent = "rich" if rich else "classic"
+    RESULT_FORMAT.inc(mode=mode, sent=sent, reason=reason or "not_needed")
+    logger.info(
+        "bot.result_format mode=%s sent=%s reason=%s length=%s",
+        mode, sent, reason or "not_needed", utf16_len(result),
+    )  # fmt: skip
+    return rich
+
+
 def is_mostly_rtl(value: str) -> bool:
     """Check whether most letters are Arabic-script text."""
     letters = [c for c in value if c.isalpha()]
@@ -499,6 +568,8 @@ async def _deliver_rich_if_eligible(
 ) -> DeliveryOutcome | None:
     """Try rich delivery only when this renderer and result support it."""
     if not rich_eligible(renderer, result, free_fallback=free_fallback):
+        return None
+    if not await _wants_rich(chat_id, result):
         return None
     return await _deliver_rich(
         renderer,

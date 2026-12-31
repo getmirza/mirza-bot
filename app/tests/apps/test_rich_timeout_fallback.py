@@ -87,12 +87,12 @@ async def deliver(renderer: Renderer, body: str):
         )
 
 
-async def test_short_text_still_goes_rich():
+async def test_short_plain_text_goes_as_a_classic_message():
     renderer = Renderer()
     outcome = await deliver(renderer, "پاسخ کوتاه")
-    assert renderer.rich == ["پاسخ کوتاه"]
-    assert renderer.texts == [] and renderer.documents == []
-    assert outcome.message_id == 777
+    assert renderer.rich == [] and renderer.documents == []
+    assert len(renderer.texts) == 1
+    assert outcome.message_id == 555
 
 
 async def test_text_over_the_rich_limit_goes_as_a_file_without_trying_rich():
@@ -118,7 +118,9 @@ async def test_rich_timeout_falls_back_to_the_file(exc):
 
 async def test_short_text_whose_rich_send_timed_out_goes_as_one_html_message():
     renderer = Renderer(rich_error=PYROGRAM_TIMEOUT)
-    outcome = await deliver(renderer, "پاسخ کوتاه")
+    with patch.object(delivery, "get_message_format", AsyncMock(return_value="rich")):
+        outcome = await deliver(renderer, "پاسخ کوتاه")
+    assert len(renderer.rich) == 1
     assert renderer.documents == []
     assert len(renderer.texts) == 1 and "پاسخ کوتاه" in renderer.texts[0]
     assert outcome.message_id == 555

@@ -60,6 +60,10 @@ buttons:
   settings: "⚙️ Settings"
   info: "ℹ️ Info"
   stt_engine: "🎙 Speech-to-text model"
+  message_format: "🖼 Message style"
+  format_auto: "Automatic (recommended)"
+  format_rich: "Always rich"
+  format_classic: "Always classic"
   stt_standard: "Standard"
   stt_economy: "Economy (1/10 price)"
   convert: "🔄 Convert"
@@ -382,6 +386,12 @@ messages:
     /help
   settings_prompt: "Settings:"
   language_changed: "Your language was updated."
+  message_format_prompt: |
+    How should results look?
+
+    Automatic: a classic message; rich only for long text, tables, formulas and task lists.
+    Always rich: wider, like an article.
+    Always classic: long text arrives as a file.
   stt_engine_prompt: |
     Which model should turn your audio and video into text?
 

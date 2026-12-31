@@ -97,3 +97,30 @@ async def get_stt_engine(platform_user_id: str) -> str:
     bot_user = await get_bot_user(platform_user_id)
     engine = getattr(bot_user, "preferred_stt_engine", None) if bot_user else None
     return engine if engine in STT_ENGINES else DEFAULT_STT_ENGINE
+
+
+# How a result looks in Telegram (owner, 2026-12-31: rich messages are wider
+# than the others, so they go out only when needed unless the user says else).
+MESSAGE_FORMATS = ("auto", "rich", "classic")
+DEFAULT_MESSAGE_FORMAT = "auto"
+
+
+async def set_message_format(
+    platform_user_id: str,
+    message_format: str,
+) -> models.BotUser | None:
+    """Persist the message shape choice; unknown values are ignored."""
+    if message_format not in MESSAGE_FORMATS:
+        return None
+    bot_user = await get_bot_user(platform_user_id, "telegram")
+    if not bot_user:
+        return None
+    await _save_for_account(bot_user, "message_format", message_format)
+    return bot_user
+
+
+async def get_message_format(platform_user_id: str) -> str:
+    """Return the user's message shape, else automatic."""
+    bot_user = await get_bot_user(platform_user_id, "telegram")
+    value = getattr(bot_user, "message_format", None) if bot_user else None
+    return value if value in MESSAGE_FORMATS else DEFAULT_MESSAGE_FORMAT
