@@ -54,6 +54,7 @@ from apps.bots.common.pricing import (
     processing_estimate_line,
     processing_eta_line,
 )
+from apps.bots.common.text_limits import is_drawn_line
 from apps.bots.common.typing_keepalive import keep_typing
 from apps.bots.common.urls import handle_urls_message
 from server.config import Settings
@@ -803,6 +804,11 @@ async def _handle_chat_text(
     on free-form chat.
     """
     cleaned = strip_bot_mention(text_value, ctx.bot_username)
+    if is_drawn_line(cleaned):
+        # A line drawn between two groups of forwarded messages asks nothing;
+        # answering it was a paid guess about some older file.
+        logger.info("bot.separator_ignored platform=%s", event.platform)
+        return
     await context.store_message(
         platform=event.platform,
         platform_chat_id=str(event.chat_id),

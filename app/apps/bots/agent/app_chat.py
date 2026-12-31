@@ -26,6 +26,7 @@ from urllib.parse import quote
 import httpx
 from bson import ObjectId
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Response
+from fastapi.responses import StreamingResponse
 from gridfs import AsyncGridFSBucket
 from pydantic import BaseModel, Field
 from pymongo.errors import DuplicateKeyError
@@ -41,6 +42,8 @@ from utils.i18n import text
 from utils.tracing import get_trace_id
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
     from apps.bots.agent.core_routes import Outgoing, OutgoingFile
 
 logger = logging.getLogger(__name__)
@@ -176,8 +179,15 @@ async def _store(name: str, data: bytes) -> str:
     return str(await _files().upload_from_stream(name, data))
 
 
-async def _load(file_id: str) -> bytes:
-    return await (await _files().open_download_stream(ObjectId(file_id))).read()
+async def _load(file_id: str) -> tuple[AsyncIterator[bytes], int]:
+    """Return a kept file piece by piece, and its size: it may be a video."""
+    stored = await _files().open_download_stream(ObjectId(file_id))
+
+    async def pieces() -> AsyncIterator[bytes]:
+        while piece := await stored.readchunk():
+            yield piece
+
+    return pieces(), stored.length
 
 
 async def keep_file(grant: core.Grant, meta: OutgoingFile, data: bytes) -> str:
@@ -487,8 +497,12 @@ async def read_file(ref: Ref, person: SignedIn) -> Response:
     if row is None or not row.file:
         raise HTTPException(status_code=404)
     name = quote(row.title or "file")
-    return Response(
-        await _load(row.file["id"]),
+    pieces, size = await _load(row.file["id"])
+    return StreamingResponse(
+        pieces,
         media_type="application/octet-stream",
-        headers={"content-disposition": f"attachment; filename*=UTF-8''{name}"},
+        headers={
+            "content-disposition": f"attachment; filename*=UTF-8''{name}",
+            "content-length": str(size),
+        },
     )

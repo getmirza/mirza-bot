@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from apps.ai import pending_tasks, recovery
 from apps.bots.common import owner_text
+from apps.bots.common.text_limits import is_drawn_line
 from server.config import Settings
 from utils import background
 from utils.i18n import text
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
     from apps.bots.common.models import MessageLog
 
 from apps.bots.common.unreachable import note_send_failure  # noqa: E402
+
 logger = logging.getLogger(__name__)
 _watchdog_task: asyncio.Task[None] | None = None
 
@@ -451,6 +453,9 @@ def _is_exempt_silence_row(row: MessageLog) -> bool:
     if (row.content_type or "").lower() == "contact":
         return True
     content = (row.content or "").strip()
+    # A file captioned with a line is still a request.
+    if (row.content_type or "text").lower() == "text" and is_drawn_line(content):
+        return True
     ascii_digits = "".join(
         str(unicodedata.digit(char)) if char.isdigit() else char
         for char in content

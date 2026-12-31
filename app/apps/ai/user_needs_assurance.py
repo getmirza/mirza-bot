@@ -23,6 +23,7 @@ from apps.bots.common import owner_text
 from apps.bots.common.feedback import is_feedback_text
 from apps.bots.common.menu import MENU_ACTIONS
 from apps.bots.common.models import MessageLog
+from apps.bots.common.text_limits import is_drawn_line
 from server.config import Settings
 from utils import background
 from utils.work_scope import work_scope
@@ -191,7 +192,7 @@ def is_content_request(
     text = (content or "").strip()
     if not text:
         return False
-    if _is_immediate_menu_request(text):
+    if is_drawn_line(text) or _is_immediate_menu_request(text):
         return False
     return _is_eligible_content_text(text)
 

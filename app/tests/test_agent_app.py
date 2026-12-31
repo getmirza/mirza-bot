@@ -206,9 +206,16 @@ async def test_what_was_asked_in_the_app_is_delivered_there_only() -> None:
     items = (await feed())["items"]
     assert [i["kind"] for i in items] == ["text", "result", "confirm", "file"]
     assert items[3]["file"] == {"kind": "document", "bytes": 4}
-    with patch.object(app_chat, "_load", AsyncMock(return_value=b"%PDF")):
+    stored = SimpleNamespace(
+        readchunk=AsyncMock(side_effect=[b"%P", b"DF", b""]), length=4
+    )
+    files = SimpleNamespace(open_download_stream=AsyncMock(return_value=stored))
+    with (
+        patch.object(app_chat, "_files", return_value=files),
+        patch.object(app_chat, "ObjectId"),
+    ):
         got = await call("GET", f"/app/files/{sent.json()['message_id']}")
-    assert got.content == b"%PDF"
+    assert (got.content, got.headers["content-length"]) == (b"%PDF", "4")
     # A message from the messenger still goes to the messenger.
     bot = await call(
         "POST", "/send", headers=grant(), json={"text": "x", "reply_to": "7"}

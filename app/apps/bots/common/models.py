@@ -65,6 +65,8 @@ class BotUser(UserOwnedEntity):
             # Only blocked users have the field: a returning-user check per
             # inbound message reads this small index, not the collection.
             IndexModel([("blocked_at", ASCENDING)], sparse=True),
+            # Every look of the app or the website at its chat finds its user here.
+            IndexModel([("usso_user_id", ASCENDING), ("platform", ASCENDING)]),
         ]
 
 

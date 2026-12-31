@@ -215,6 +215,9 @@ def test_content_request_detects_url_and_media() -> None:
     assert not is_content_request(
         content="09121234567", content_type="text", sender_is_bot=False
     )
+    assert not is_content_request(
+        content="——————————-", content_type="text", sender_is_bot=False
+    )
 
 
 def test_satisfying_reply_rejects_processing_and_errors() -> None:
