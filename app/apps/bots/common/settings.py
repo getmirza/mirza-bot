@@ -112,7 +112,7 @@ async def set_message_format(
     """Persist the message shape choice; unknown values are ignored."""
     if message_format not in MESSAGE_FORMATS:
         return None
-    bot_user = await get_bot_user(platform_user_id)
+    bot_user = await get_bot_user(platform_user_id, "telegram")
     if not bot_user:
         return None
     await _save_for_account(bot_user, "message_format", message_format)
@@ -121,6 +121,6 @@ async def set_message_format(
 
 async def get_message_format(platform_user_id: str) -> str:
     """Return the user's message shape, else automatic."""
-    bot_user = await get_bot_user(platform_user_id)
+    bot_user = await get_bot_user(platform_user_id, "telegram")
     value = getattr(bot_user, "message_format", None) if bot_user else None
     return value if value in MESSAGE_FORMATS else DEFAULT_MESSAGE_FORMAT

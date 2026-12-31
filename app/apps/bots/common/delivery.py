@@ -399,15 +399,20 @@ def rich_eligible(
 # task list or a collapsible block.
 _RICH_ONLY = {
     "table": re.compile(
-        r"^[ \t]*(\|([ \t]*:?-+:?[ \t]*\|)+|:?-+:?([ \t]*\|[ \t]*:?-+:?)+[ \t]*\|?)"
+        r"^[ \t>]*(\|([ \t]*:?-+:?[ \t]*\|)+|:?-+:?([ \t]*\|[ \t]*:?-+:?)+[ \t]*\|?)"
         r"[ \t]*$",
         re.M,
     ),
-    "formula": re.compile(r"\$\$.+?\$\$", re.S),
+    # Inline math counts only with a TeX mark between the dollars, so that
+    # two prices on one line are not read as a formula.
+    "formula": re.compile(
+        r"\$\$.+?\$\$|\$(?![\s$])[^$\n]*[\\^_=][^$\n]*(?<![\s$])\$", re.S
+    ),
     "task_list": re.compile(r"^[ \t]*[-*] \[[ xX]\] ", re.M),
     "details": re.compile(r"<details[\s>]"),
 }
-_CODE_FENCE = re.compile(r"```.*?(```|\Z)", re.S)
+_CODE_FENCE = re.compile(r"```.*?(```|\Z)|`[^`\n]*`", re.S)
+_MATH_FENCE = re.compile(r"^[ \t]*```math\b", re.M)
 
 
 def rich_reason(result: str) -> str | None:
@@ -418,6 +423,8 @@ def rich_reason(result: str) -> str | None:
         or utf16_len(markdown_to_telegram_html(result)) > TEXT_CHUNK_LIMIT
     ):
         return "too_long"
+    if _MATH_FENCE.search(result):
+        return "formula"
     prose = _CODE_FENCE.sub("", result)
     return next((name for name, rx in _RICH_ONLY.items() if rx.search(prose)), None)
 
