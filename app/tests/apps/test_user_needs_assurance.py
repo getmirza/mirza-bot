@@ -121,6 +121,7 @@ async def test_unverified_account_counts_as_not_onboarded(
     chat = "unverified-chat"
     user = await _onboarded_user(chat)
     user.phone_verified = False
+    user.usso_user_id = ""  # No account yet: the bot does not serve it.
     await user.save()
     await _link_request(chat, "u1", when)
 

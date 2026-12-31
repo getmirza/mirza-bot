@@ -27,20 +27,45 @@ def detect_locale(language_code: str | None) -> str:
     return code if code in SUPPORTED_LOCALES else "fa"
 
 
-async def get_bot_user(messenger_user_id: str) -> models.BotUser | None:
-    """Return the local bot user record for a messenger-scoped user id."""
+async def get_bot_user(
+    messenger_user_id: str, platform: str | None = None
+) -> models.BotUser | None:
+    """
+    Return the local bot user record for a messenger-scoped user id.
+
+    Pass *platform* wherever the record decides whose account is used: the same
+    number can belong to two different people on Telegram and Bale.
+    """
+    scope = {"platform": platform} if platform else {}
     by_platform = await models.BotUser.find_one({
+        **scope,
         "platform_user_id": messenger_user_id,
     })
     if by_platform:
         return by_platform
-    return await models.BotUser.find_one({"telegram_user_id": messenger_user_id})
+    return await models.BotUser.find_one({
+        **scope,
+        "telegram_user_id": messenger_user_id,
+    })
+
+
+async def adopt_account_preferences(bot_user: models.BotUser) -> None:
+    """Start a newly connected messenger with the account's language and engine."""
+    if not bot_user.usso_user_id:
+        return
+    other = await models.BotUser.find_one({
+        "usso_user_id": bot_user.usso_user_id,
+        "platform": {"$ne": bot_user.platform},
+    })
+    if other is not None:
+        bot_user.preferred_language = other.preferred_language
+        bot_user.preferred_stt_engine = other.preferred_stt_engine
 
 
 # Platforms whose messenger id alone is enough to create an account. The
-# messenger vouches for the id, and Telegram's shared contact proves nothing
-# beyond the account's own number, so asking for it only costs privacy.
-CONTACTLESS_SIGNUP_PLATFORMS = frozenset({"telegram"})
+# messenger vouches for the id, and a shared contact proves nothing beyond the
+# account's own number, so asking for it only costs privacy.
+CONTACTLESS_SIGNUP_PLATFORMS = frozenset({"telegram", "bale"})
 
 
 def allows_contactless_signup(platform: str | None) -> bool:
@@ -136,10 +161,11 @@ async def get_or_create_bot_user_from_messenger(
     messenger_id = str(event.sender.id) if event.sender else ""
     if not messenger_id:
         raise ValueError("contactless signup needs a sender id")
-    existing = await get_bot_user(messenger_id)
+    existing = await get_bot_user(messenger_id, event.platform)
     usso_uid = await _sync_usso_user(
         messenger_id,
-        None,
+        # Shared earlier, during an outage: it leads to the account they have.
+        existing.phone_number if existing and existing.phone_verified else None,
         event.platform,
         referrer_code=referrer_code if existing is None else None,
         username=event.sender.username if event.sender else None,
@@ -153,6 +179,7 @@ async def get_or_create_bot_user_from_messenger(
         existing.platform_user_id = messenger_id
         if not existing.user_id or existing.user_id == messenger_id:
             existing.user_id = usso_uid
+        await adopt_account_preferences(existing)
         await existing.save()
         bot_user, is_new = existing, False
     else:
@@ -168,6 +195,7 @@ async def get_or_create_bot_user_from_messenger(
             ),
             platform=event.platform,
         )
+        await adopt_account_preferences(bot_user)
         await bot_user.save()
         is_new = True
     await invalidate_usso_user_cache({
@@ -192,7 +220,7 @@ async def get_or_create_bot_user_from_contact(
     messenger_id = str(event.sender.id) if event.sender else ""
     language_code = event.metadata.get("language_code")
     locale = detect_locale(language_code if isinstance(language_code, str) else None)
-    existing = await get_bot_user(messenger_id)
+    existing = await get_bot_user(messenger_id, event.platform)
     is_new = existing is None
 
     usso_uid = await _sync_usso_user(
@@ -215,6 +243,7 @@ async def get_or_create_bot_user_from_contact(
         else:
             existing.usso_synced = existing.usso_synced and bool(existing.usso_user_id)
         existing.preferred_language = locale
+        await adopt_account_preferences(existing)
         await existing.save()
         await invalidate_usso_user_cache({
             "identifier_type": id_type,
@@ -233,6 +262,7 @@ async def get_or_create_bot_user_from_contact(
         phone_number=phone_number,
         platform=event.platform,
     )
+    await adopt_account_preferences(bot_user)
     await bot_user.save()
     await invalidate_usso_user_cache({
         "identifier_type": id_type,

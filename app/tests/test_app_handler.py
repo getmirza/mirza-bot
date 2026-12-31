@@ -180,7 +180,7 @@ async def test_sticker_message_is_not_processed() -> None:
 
 @pytest.mark.asyncio
 async def test_handle_message_start_without_user_requests_contact() -> None:
-    """Bale still signs up with a shared contact."""
+    """A messenger off the contactless list signs up with a shared contact."""
     renderer = FakeRenderer()
     event = MessageEvent(
         platform="bale",
@@ -190,9 +190,14 @@ async def test_handle_message_start_without_user_requests_contact() -> None:
         sender=Sender(id=123),
     )
 
-    with patch(
-        "apps.bots.common.handlers.messages.resolve_verified_user",
-        AsyncMock(return_value=(VerifiedUserStatus.needs_contact, None)),
+    with (
+        patch(
+            "apps.bots.common.handlers.messages.resolve_verified_user",
+            AsyncMock(return_value=(VerifiedUserStatus.needs_contact, None)),
+        ),
+        patch(
+            "apps.bots.common.onboarding.CONTACTLESS_SIGNUP_PLATFORMS", frozenset()
+        ),
     ):
         await handle_message_event(event, _context(renderer))
 
@@ -505,7 +510,10 @@ async def test_typed_phone_rejection_shows_contact_keyboard() -> None:
         sender=Sender(id=30),
     )
 
-    await handle_message_event(event, _context(renderer))
+    with patch(
+        "apps.bots.common.onboarding.CONTACTLESS_SIGNUP_PLATFORMS", frozenset()
+    ):
+        await handle_message_event(event, _context(renderer))
 
     assert typed_phone_rejection_message("fa")
     assert renderer.contact_requests == [(10, typed_phone_rejection_message("fa"))]
