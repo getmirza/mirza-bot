@@ -293,6 +293,39 @@ class TestReviewFindings:
         await _result(60, 0)
         assert await _deliver("t1", 60) == [("listen:get", 60)]
 
+    async def test_a_later_file_already_answered_is_the_one_meant(self) -> None:
+        await _task("long", 40, submitted_at=time.time() - 60)
+        await _task("short", 41, delivery_state="delivered")
+        await _result(61, 0)
+        press = AsyncMock()
+        with patch(PRESS, press):
+            await _say("خلاصه کن", "summarize")
+        assert press.await_args.args[0].message_id == 61
+
+    async def test_a_settled_free_choice_is_not_in_progress(self) -> None:
+        await _task(
+            "t1", 40, delivery_state="delivered", processing_state="awaiting_choice"
+        )
+        assert await waiting.file_in_progress("u1", "telegram", "t", 1) is None
+
+    async def test_a_second_order_keeps_the_one_given_before_the_file(self) -> None:
+        await _say("یه فایل می‌فرستم خلاصه کن", "summarize")
+        await _upload(55, seconds_ago=0)
+        await _task("t1", 55)
+        await _say("پی‌دی‌افش هم بده", "convert_pdf", 56)
+        await _say("ورد هم بده", "convert_docx", 57)
+        await _result(60, 0)
+        assert sorted(data for data, _ in await _deliver("t1", 60)) == [
+            "action:summarize", "convert:docx", "convert:pdf",
+        ]  # fmt: skip
+
+    async def test_yesterday_describes_the_file_not_an_older_one(self) -> None:
+        await _result(30, 5)
+        await _task("t1", 40)
+        await _say("جلسه‌ی دیروز بود، خلاصه کن", "summarize")
+        await _result(60, 0)
+        assert await _deliver("t1", 60) == [("action:summarize", 60)]
+
     async def test_an_order_about_the_earlier_one_does_not_wait(self) -> None:
         await _result(30, 5)
         await _task("t1", 40)

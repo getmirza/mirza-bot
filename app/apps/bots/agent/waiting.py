@@ -43,8 +43,9 @@ _COMING = re.compile(
     r"will send|sending|coming)(?!\w)",
     re.IGNORECASE,
 )
-_EARLIER = re.compile(r"(?<!\w)(?:قبلی|قبل|دیروز|دیشب|previous|earlier)(?!\w)", re.I)
+_EARLIER = re.compile(r"(?<!\w)(?:قبلی|previous|earlier)(?!\w)", re.I)
 _NEW = re.compile(r"(?<!\w)(?:الان|جدید|new)(?!\w)", re.IGNORECASE)
+_NO = re.compile(r"^(?:نه|no)(?!\w)", re.IGNORECASE)
 _CANCEL = re.compile(
     r"^(?:نه\s+)?(?:ولش(?: کن)?|بی ?خیال(?:ش)?|نمی ?خوا[دم]|نمی ?خواهم|لازم نیست|"
     r"لغو(?: کن)?|انصراف|cancel|never ?mind)\s*[.!]*$",
@@ -78,30 +79,22 @@ async def file_in_progress(
 ) -> str | None:
     """Return the message id of the user's newest file that has no result yet."""
     tasks = models.TaskDelivery.get_pymongo_collection()
-    chat = {"meta_data.platform": platform, "meta_data.chat_id": {"$in": _chat_ids(chat_id)}}
+    chat = {
+        "meta_data.platform": platform,
+        "meta_data.chat_id": {"$in": _chat_ids(chat_id)},
+    }
     row = await tasks.find_one(
         {
             **chat,
             "user_id": user_id,
             "meta_data.bot_name": bot_name,
             "submitted_at": {"$gte": time.time() - RUNNING_WINDOW_SECONDS},
-            "$and": [
-                {
-                    "$or": [
-                        {"delivery_state": {
-                            "$in": ["pending", "sending", "retry", "uncertain"]
-                        }},
-                        # Out of coins: it runs once the user picks the free model.
-                        {"processing_state": "awaiting_choice"},
-                    ]
-                },
-                {
-                    # A button's own work is not a file; automatic notes are.
-                    "$or": [
-                        {"task_type": {"$ne": "promptic"}},
-                        {"meta_data.auto_structure_source_uid": {"$exists": True}},
-                    ]
-                },
+            # A task that waits for the user's free-model choice is pending too.
+            "delivery_state": {"$in": ["pending", "sending", "retry", "uncertain"]},
+            # A button's own work is not a file; automatic notes are.
+            "$or": [
+                {"task_type": {"$ne": "promptic"}},
+                {"meta_data.auto_structure_source_uid": {"$exists": True}},
             ],
         },
         sort=[("submitted_at", -1)],
@@ -132,7 +125,19 @@ async def file_in_progress(
         })
         if not answered:
             return upload.message_id
-    return str(row["meta_data"].get("reply_to_message_id")) if row else None
+    if row is None:
+        return None
+    # A file sent later that already has its result is what the user looks at.
+    newer = await tasks.find_one({
+        **chat,
+        "user_id": user_id,
+        "meta_data.bot_name": bot_name,
+        "task_type": {"$ne": "promptic"},
+        "submitted_at": {"$gt": row["submitted_at"]},
+        "delivery_state": "delivered",
+        "outcome": {"$ne": "failed"},
+    })
+    return None if newer else str(row["meta_data"].get("reply_to_message_id"))
 
 
 def _unreadable(file_name: str | None) -> bool:
@@ -148,18 +153,26 @@ async def keep(
 ) -> None:
     """Remember the command for that file (or the next one) and say so."""
     scope = _open_scope(turn)
-    # The newest order of a kind wins for a file («خلاصه کن… نه، جزوه کن»), but a
-    # PDF is wanted besides the summary. An order for «the next file» is over
-    # once the user speaks of a file again.
-    same_kind = [n for n in TOOLS if tools.CATALOG[n].group == tool.group]
-    await models.AgentPending.get_pymongo_collection().update_many(
-        {
-            **scope,
-            "$or": [
-                {"target_message_id": file_message_id, "tool": {"$in": same_kind}},
-                {"target_message_id": None},
-            ],
-        },
+    pendings = models.AgentPending.get_pymongo_collection()
+    if file_message_id is not None:
+        upload = await _upload(
+            turn.platform, ctx.bot_name, turn.chat_id, file_message_id
+        )
+        if upload:
+            # What was asked of «the next file» was about this one.
+            await pendings.update_many(
+                {
+                    **scope,
+                    "target_message_id": None,
+                    "created_at": {"$lt": upload.created_at},
+                },
+                {"$set": {"target_message_id": file_message_id}},
+            )
+    # «خلاصه کن» then «پی‌دی‌افش هم بده» are both wanted; the same order twice, or
+    # one that starts with «نه», replaces what waited for this file.
+    same = {} if _NO.search(_fold(turn.sentence)) else {"tool": tool.name}
+    await pendings.update_many(
+        {**scope, "target_message_id": file_message_id, **same},
         {"$set": {"state": "closed"}},
     )
     command = await models.AgentCommand.find_one({"uid": turn.command_uid})
@@ -208,7 +221,9 @@ async def cancel(turn: runner.Turn, ctx: BotRuntimeContext) -> bool:
         return False
     await runner._record(turn.command_uid, status="cancelled")
     await ctx.renderer.send_text(
-        turn.chat_id, text("agent.cancelled", locale=turn.locale), reply_to=turn.reply_to
+        turn.chat_id,
+        text("agent.cancelled", locale=turn.locale),
+        reply_to=turn.reply_to,
     )
     return True
 
@@ -288,6 +303,18 @@ async def _run_if_already_here(
         logger.exception("agent.waiting_failed command=%s", turn.command_uid)
 
 
+async def _upload(
+    platform: str, bot_name: str, chat_id: int | str, message_id: str
+) -> models.MessageLog | None:
+    return await models.MessageLog.find_one({
+        "direction": "inbound",
+        "platform": platform,
+        "bot_name": bot_name,
+        "chat_id": str(chat_id),
+        "message_id": message_id,
+    })
+
+
 async def _take(
     user_id: str, platform: str, bot_name: str, chat_id: str, file_message_id: str
 ) -> dict | None:
@@ -310,13 +337,7 @@ async def _take(
     if taken:
         return taken
     # An order for «the next file» belongs to a file sent after the order.
-    upload = await models.MessageLog.find_one({
-        "direction": "inbound",
-        "platform": platform,
-        "bot_name": bot_name,
-        "chat_id": chat_id,
-        "message_id": file_message_id,
-    })
+    upload = await _upload(platform, bot_name, chat_id, file_message_id)
     if upload is None:
         return None
     return await pendings.find_one_and_update(
