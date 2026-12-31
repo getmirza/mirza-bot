@@ -106,7 +106,7 @@ def resolve_delivered_origin(
         if meta_ct == "url":
             if source_lower in SOCIAL_VIDEO_SOURCES:
                 return "url", source_lower
-            if source_lower in VIDEO_SOURCE_EXTENSIONS:
+            if source_lower in VIDEO_SOURCE_EXTENSIONS or source_lower == "aparat_video":
                 return "video", source_lower
             if source_lower:
                 return "audio", source_lower
