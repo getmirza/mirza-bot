@@ -86,7 +86,7 @@ def test_file_receipt_is_not_the_answer():
     for receipt in ("درخواست دریافت شد؛ در حال دریافت فایل هستم.",
                     "دارم فایلت رو دریافت می‌کنم.", "Request received; receiving the file."):  # fmt: skip
         assert not is_satisfying_reply(content=receipt, content_type="text")
-    assert nr._duration(0) == "کمتر از ۱ ثانیه"
+    assert nr.duration(0) == "کمتر از ۱ ثانیه"
 
 
 def test_quiet_day():

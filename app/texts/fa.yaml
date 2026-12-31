@@ -366,7 +366,7 @@ messages:
     زبان: {language}
   inline_placeholder: "سوالت رو بنویس"
   bot_started: "ربات فعال شد."
-  startup_admin: "{bot_name} بالا آمد. نسخه: {version}. runtime: {runtime}."
+  startup_admin: "✅ نسخه‌ی تازه‌ی بات در {platform} بالا آمد: {version}"
   onboarding_success: |
     سلام، من میرزام. 👋
     هرچی وقت نداری گوش بدی یا بخونی، بده به من.

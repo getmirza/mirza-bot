@@ -6,6 +6,7 @@ import asyncio
 import logging
 from typing import Any
 
+from apps.bots.common import owner_text
 from apps.bots.common.events import MessageEvent
 from apps.bots.common.keyboards import InlineKeyboard
 from apps.bots.common.models import BotUser
@@ -44,6 +45,39 @@ async def load_inbound_preview(
     except Exception:
         logger.debug("admin_notify: MessageLog preview failed", exc_info=True)
         return None
+
+
+# Longer than the needs digest looks back, so one request is one message.
+_TOLD_TTL = 48 * 60 * 60
+
+
+def _told_key(platform: object, chat_id: object, message_id: object) -> str:
+    return f"admin_told:{platform or 'telegram'}:{chat_id}:{message_id}"
+
+
+async def _remember_told(
+    platform: object, chat_id: object, message_id: object
+) -> None:
+    """Record that the owner has seen an alert about this request."""
+    from server.db import get_redis
+
+    redis = get_redis()
+    if redis is None or chat_id is None or message_id is None:
+        return
+    try:
+        await redis.set(_told_key(platform, chat_id, message_id), "1", ex=_TOLD_TTL)
+    except Exception:
+        logger.warning("admin_notify: could not record the alert", exc_info=True)
+
+
+async def was_told(platform: object, chat_id: object, message_id: object) -> bool:
+    """Tell whether any alert about this request already reached the owner."""
+    from server.db import get_redis
+
+    redis = get_redis()
+    if redis is None:
+        return False
+    return bool(await redis.get(_told_key(platform, chat_id, message_id)))
 
 
 async def notify_admin_with_user_message(
@@ -117,10 +151,11 @@ async def notify_admin_with_user_message(
             else renderer.send_text(admin_id, body, reply_to=reply_to)
         )
         await asyncio.wait_for(send, timeout=10)
-        return True
     except Exception:
         logger.exception("admin_notify: failed to send context to admin %s", admin_id)
         return False
+    await _remember_told(platform, user_chat_id, user_message_id)
+    return True
 
 
 async def notify_admin_new_signup(
@@ -146,12 +181,6 @@ async def notify_admin_new_signup(
         or getattr(bot_user, "telegram_user_id", None)
         or "—"
     )
-    usso = (
-        getattr(bot_user, "usso_user_id", None)
-        or getattr(bot_user, "user_id", None)
-        or "—"
-    )
-    handle = f"@{username}" if username else "—"
     if username:
         link = f"https://t.me/{username}"
     elif str(platform_uid).isdigit():
@@ -161,15 +190,11 @@ async def notify_admin_new_signup(
 
     context = "\n".join(
         [
-            "🆕 یوزر جدید ثبت‌نام کرد — صحبت کن",
-            f"name: {first_name or '—'}",
-            f"username: {handle}",
-            f"phone: {phone}",
-            f"platform: {platform or '?'}",
-            f"chat: {getattr(event, 'chat_id', '—')}",
-            f"platform_uid: {platform_uid}",
-            f"usso: {usso}",
-            f"link: {link}",
+            "🆕 کاربر تازه ثبت‌نام کرد",
+            owner_text.user_line(platform, username=username, name=first_name),
+            f"نام: {first_name or 'نامشخص'}",
+            f"تلفن: {phone}",
+            f"گفت‌وگو با او: {link}",
         ]
     )
     await notify_admin_with_user_message(

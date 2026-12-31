@@ -13,18 +13,18 @@ import logging
 import statistics
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime
 from typing import Any
+
+from apps.bots.common.owner_text import PLATFORM_FA, TEHRAN, duration
 
 logger = logging.getLogger(__name__)
 
-TEHRAN = timezone(timedelta(hours=3, minutes=30))
 # A first real answer slower than this is "slow" (files take real work).
 SLOW_FILE_SECONDS = 10 * 60
 SLOW_TEXT_SECONDS = 2 * 60
 MAX_PROBLEMS = 8
 _FILE_TYPES = {"voice", "audio", "video", "document", "photo", "image"}
-_PLATFORM_FA = {"telegram": "تلگرام", "bale": "بله"}
 _REASON_FA = {
     "processing_error": "خطای پردازش",
     "processing_error:completed_without_result": "نتیجه‌ی خالی",
@@ -58,20 +58,6 @@ class Facts:
     outcomes: Counter = field(default_factory=Counter)
     friction: list[tuple[str, str]] = field(default_factory=list)  # user, reason
     now: datetime = field(default_factory=lambda: datetime.now(UTC))
-
-
-def _duration(seconds: float | None) -> str:
-    if seconds is None:
-        return "-"
-    seconds = int(seconds)
-    if seconds < 1:
-        return "کمتر از ۱ ثانیه"
-    if seconds < 60:
-        return f"{seconds} ثانیه"
-    minutes = seconds // 60
-    if minutes < 60:
-        return f"{minutes} دقیقه"
-    return f"{minutes // 60} ساعت و {minutes % 60} دقیقه"
 
 
 def _is_file(item: dict[str, Any]) -> bool:
@@ -163,8 +149,8 @@ def _activity_lines(facts: Facts) -> list[str]:
             if i.get("answer_seconds") is not None and not is_slow(i)
         )
         lines.append(
-            f"⏱ زمان رسیدن جواب: معمولاً {_duration(statistics.median(timed))}"
-            f" · کندترین {_duration(max(timed))}"
+            f"⏱ زمان رسیدن جواب: معمولاً {duration(statistics.median(timed))}"
+            f" · کندترین {duration(max(timed))}"
         )
         lines.append(f"✅ به‌موقع: {on_time} از {len(facts.requests)}")
     return lines
@@ -175,7 +161,7 @@ def _problem_line(why: str, item: dict[str, Any], facts: Facts) -> str:
     code = facts.trace_codes.get(request_key(item))
     platform = str(item.get("platform"))
     return (
-        f"• {why} — {_duration(took)} — {_PLATFORM_FA.get(platform, platform)}"
+        f"• {why} — {duration(took)} — {PLATFORM_FA.get(platform, platform)}"
         f" {_who(item, facts)} — {_what(item)}" + (f" — /trace_{code}" if code else "")
     )
 
@@ -247,7 +233,7 @@ def _money_and_people_lines(facts: Facts) -> list[str]:
         oldest = max(c.get("waiting_seconds") or 0 for c in facts.support_waiting)
         lines.append(
             f"💬 پشتیبانی: {len(facts.support_waiting)} پرونده منتظر جواب تو"
-            f" (قدیمی‌ترین {_duration(oldest)}) — /cases"
+            f" (قدیمی‌ترین {duration(oldest)}) — /cases"
         )
     said = [f for f in facts.feedback if str(f.get("chat_id")) not in facts.admin_chats]
     if said:

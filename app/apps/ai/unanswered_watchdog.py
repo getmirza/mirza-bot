@@ -17,6 +17,7 @@ from datetime import UTC
 from typing import TYPE_CHECKING, Any
 
 from apps.ai import pending_tasks, recovery
+from apps.bots.common import owner_text
 from server.config import Settings
 from utils import background
 from utils.i18n import text
@@ -58,32 +59,31 @@ def _threshold_seconds() -> int:
 
 
 def format_stuck_admin_alert(ctx: dict[str, Any]) -> str:
-    """Short Persian context for a stuck request (forward carries the payload)."""
-    mins = max(1, round(float(ctx.get("age_seconds") or 0) / 60))
+    """Say who is waiting, for how long and what the owner can do."""
+    waited = owner_text.duration(max(60.0, float(ctx.get("age_seconds") or 0)))
     lines = [
-        "🧡 نیاز کاربر باز است",
-        f"age: ~{mins} دقیقه",
-        f"bot: {ctx.get('bot_name') or '?'}",
-        f"chat: {ctx.get('chat_id') or '?'}",
-        f"user: {ctx.get('user_id') or '?'}",
+        f"🟡 یک کاربر {waited} است که منتظر جواب است",
+        owner_text.user_line(
+            ctx.get("platform"),
+            username=ctx.get("username"),
+            chat_id=ctx.get("chat_id"),
+        ),
     ]
-    if ctx.get("username"):
-        lines.append(f"username: {ctx['username']}")
-    if ctx.get("task_type"):
-        lines.append(f"task: {ctx['task_type']}")
-    if ctx.get("task_uid"):
-        lines.append(f"uid: {ctx['task_uid']}")
-    if ctx.get("action_name"):
-        lines.append(f"action: {ctx['action_name']}")
-    if ctx.get("toolkit_status"):
-        lines.append(f"toolkit: {ctx['toolkit_status']}")
-    reason = ctx.get("reason") or ctx.get("source") or "?"
-    lines.append(f"why: {reason}")
-    if ctx.get("task_uid"):
-        lines.append(f"fix: /replay {ctx['task_uid']} force")
     preview = (ctx.get("request_preview") or "").strip()
     if preview:
-        lines.append(f"hint: {preview[:200]}")
+        lines.append(f"درخواست: {preview[:200]}")
+    if ctx.get("task_uid"):
+        lines += [
+            "وضعیت: پردازش هنوز تمام نشده و بات به کاربر گفته که طول کشیده است.",
+            "اگر باز هم جواب نیامد، این دستور کار را از نو اجرا می‌کند:",
+            f"/replay {ctx['task_uid']} force",
+        ]
+    elif ctx.get("reason") == "processing_without_pending_task":
+        lines.append(
+            "وضعیت: پردازش قطع شده و از کاربر عذرخواهی شد. لازم است: علت پیدا شود."
+        )
+    else:
+        lines.append("وضعیت: بات هیچ جوابی نداده است. لازم است: به کاربر جواب بده.")
     return "\n".join(lines)
 
 

@@ -346,7 +346,7 @@ messages:
     language: {language}
   inline_placeholder: "Type your text"
   bot_started: "Started"
-  startup_admin: "{bot_name} started. Version: {version}. Runtime: {runtime}."
+  startup_admin: "✅ New bot version is up on {platform}: {version}"
   link_summarize_prompt: |
     [{label}]:
     {content}
