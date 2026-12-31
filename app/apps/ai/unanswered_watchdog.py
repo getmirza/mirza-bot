@@ -453,7 +453,8 @@ def _is_exempt_silence_row(row: MessageLog) -> bool:
     if (row.content_type or "").lower() == "contact":
         return True
     content = (row.content or "").strip()
-    if is_drawn_line(content):
+    # A file captioned with a line is still a request.
+    if (row.content_type or "text").lower() == "text" and is_drawn_line(content):
         return True
     ascii_digits = "".join(
         str(unicodedata.digit(char)) if char.isdigit() else char

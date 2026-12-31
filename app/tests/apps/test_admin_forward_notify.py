@@ -28,6 +28,9 @@ def test_watchdog_exempts_a_drawn_line() -> None:
 
     assert unanswered_watchdog._is_exempt_silence_row(row) is True
 
+    row.content_type = "voice"
+    assert unanswered_watchdog._is_exempt_silence_row(row) is False
+
 
 @pytest.mark.asyncio
 async def test_notify_admin_forwards_then_sends_context() -> None:
