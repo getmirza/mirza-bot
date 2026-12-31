@@ -294,13 +294,31 @@ class TestReviewFindings:
         assert await _deliver("t1", 60) == [("listen:get", 60)]
 
     async def test_a_later_file_already_answered_is_the_one_meant(self) -> None:
-        await _task("long", 40, submitted_at=time.time() - 60)
-        await _task("short", 41, delivery_state="delivered")
+        # A Word file has no task row, and a long upload is registered last.
+        await _upload(40, seconds_ago=300)
+        await _upload(41, seconds_ago=60, name="b.docx")
+        await _task("long", 40)
         await _result(61, 0)
+        await models.Message.get_pymongo_collection().update_one(
+            {"platform_message_id": "61"},
+            {"$set": {"reply_to_platform_message_id": "41"}},
+        )
         press = AsyncMock()
         with patch(PRESS, press):
             await _say("خلاصه کن", "summarize")
         assert press.await_args.args[0].message_id == 61
+
+    async def test_a_slow_file_that_came_in_time_keeps_its_order(self) -> None:
+        await _say("یه فایل می‌فرستم خلاصه کن", "summarize")
+        past = datetime.now(UTC) - timedelta(minutes=45)
+        await models.AgentPending.get_pymongo_collection().update_many(
+            {},
+            {"$set": {"created_at": past, "expires_at": past + timedelta(minutes=30)}},
+        )
+        await _upload(55, seconds_ago=44 * 60)
+        await _task("t1", 55)
+        await _result(60, 0)
+        assert await _deliver("t1", 60) == [("action:summarize", 60)]
 
     async def test_a_settled_free_choice_is_not_in_progress(self) -> None:
         await _task(
