@@ -577,6 +577,7 @@ action_progress:
 
 agent:
   core_failed: "I could not finish this time. Please say it again."
+  core_no_credit: "Your coins ran out in the middle of this. Ask again after you buy more."
   talk_new: "A new chat has started. Your files and notes are still here. Use /chats to go back to an earlier one."
   talk_open: "Back to “{title}”. Go on from there."
   talk_gone: "I could not find that chat. Use /chats and pick again."

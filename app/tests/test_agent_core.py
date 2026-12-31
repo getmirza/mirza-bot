@@ -539,3 +539,39 @@ async def test_talks_are_only_for_users_of_the_agent_and_a_failure_is_told() -> 
     assert renderer.send_text.await_args.args[1] == text(
         "agent.core_failed", locale="fa"
     )
+
+
+@pytest.mark.asyncio
+async def test_a_full_line_leaves_the_workers_free_for_others() -> None:
+    go = asyncio.Event()
+
+    async def slow(*_: object) -> httpx.Response:
+        await go.wait()
+        return httpx.Response(
+            200, json=OK, request=httpx.Request("POST", "http://agent")
+        )
+
+    async def say() -> bool:
+        return await core.try_handle(
+            _event(), _ctx(_renderer()), sentence="س", usso_uid="u1",
+            bot_user=None, workspace_id="w1", locale="fa",
+        )  # fmt: skip
+
+    deliver = AsyncMock(return_value=SimpleNamespace(message_id=61))
+    with (
+        patch.object(core, "post", slow),
+        patch.object(core, "deliver_md_result", deliver),
+    ):
+        waiting = [asyncio.create_task(say()) for _ in range(core.MAX_IN_LINE)]
+        await asyncio.sleep(0.05)
+        assert await asyncio.wait_for(say(), 5) is False
+        go.set()
+        assert await asyncio.gather(*waiting) == [True] * core.MAX_IN_LINE
+        assert await say() is True
+    assert not core._in_line
+
+
+@pytest.mark.asyncio
+async def test_coins_that_ran_out_in_the_middle_are_named() -> None:
+    answer = {"status": "failed", "text": "", "acted": True, "reason": "provider_402"}
+    assert "سکه" in (await _say(_event(), answer))[2]

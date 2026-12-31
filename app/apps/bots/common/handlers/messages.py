@@ -796,16 +796,8 @@ async def _handle_chat_text(
     from apps.bots.agent import core as agent_core
     from apps.bots.agent import waiting
 
-    # Staging only: an order beside a file goes to the same code as production.
-    beside_a_file = (
-        getattr(event, "chat_type", None) == "private"
-        and event.reply_to is None
-        and (
-            waiting.announces_a_file(cleaned)
-            or await waiting.file_in_progress(
-                usso_uid, event.platform, ctx.bot_name, event.chat_id
-            )
-        )
+    beside_a_file = agent_core.enabled_for(usso_uid) and await waiting.concerns(
+        event, ctx.bot_name, usso_uid, cleaned
     )
     if not beside_a_file and await agent_core.try_handle(
         event,
@@ -859,6 +851,18 @@ async def _handle_chat_text(
     from apps.bots.agent import runner as agent_runner
 
     if await agent_runner.try_handle(
+        event,
+        ctx,
+        sentence=cleaned,
+        usso_uid=usso_uid,
+        bot_user=bot_user,
+        workspace_id=workspace_id,
+        locale=locale,
+    ):
+        return
+
+    # Not an order for the file after all: a question like any other.
+    if beside_a_file and await agent_core.try_handle(
         event,
         ctx,
         sentence=cleaned,

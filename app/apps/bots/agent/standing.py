@@ -16,6 +16,7 @@ import time
 from apps.bots.agent import app_chat, core, memory, runner
 from apps.bots.common.delivery import deliver_md_result
 from apps.bots.common.renderer_registry import find_renderer
+from apps.bots.common.unreachable import is_user_unreachable
 from server.config import Settings
 from utils import background
 from utils.i18n import text
@@ -23,6 +24,7 @@ from utils.i18n import text
 logger = logging.getLogger(__name__)
 
 LOOK_SECONDS = 60.0
+TELL_AGAIN_SECONDS = (5.0, 30.0)
 
 
 async def start_standing_orders() -> None:
@@ -92,8 +94,20 @@ async def _run_in_chat(grant: core.Grant, token: str, due: dict[str, str]) -> No
             no_credit = (result.get("reason") or "").endswith("_402")
             key = "agent.order_no_credit" if no_credit else "agent.order_failed"
             reply = text(key, locale=grant.locale, task=due["task"][:200])
-        if reply:
-            await _tell(grant, reply)
+        if reply and not await _told(grant, reply):
+            # They left: no more work that nobody reads but they pay for.
+            await core.post(
+                "/order",
+                {
+                    "user_id": due["user_id"],
+                    "platform": due["platform"],
+                    "chat_id": due["chat_id"],
+                    "id": due["order"],
+                    "on": False,
+                },
+                30.0,
+            )
+            logger.warning("agent.order_off_unreachable run=%s", due["run"])
     except Exception as exc:
         logger.error("agent.order_lost run=%s error=%s", due["run"], type(exc).__name__)  # ruff: ignore[error-instead-of-exception]
         return
@@ -106,6 +120,22 @@ async def _run_in_chat(grant: core.Grant, token: str, due: dict[str, str]) -> No
         (time.monotonic() - started) * 1000,
         ",".join(result.get("tools") or []),
     )
+
+
+async def _told(grant: core.Grant, reply: str) -> bool:
+    """Send the answer, which is paid for; False when the user blocked the bot."""
+    for wait in (*TELL_AGAIN_SECONDS, None):
+        try:
+            await _tell(grant, reply)
+        except Exception as exc:
+            if is_user_unreachable(exc):
+                return False
+            if wait is None:
+                raise
+            await asyncio.sleep(wait)
+        else:
+            break
+    return True
 
 
 async def _tell(grant: core.Grant, reply: str) -> None:

@@ -19,6 +19,7 @@ import json
 import logging
 import time
 import weakref
+from collections import Counter
 from dataclasses import asdict, dataclass
 
 import httpx
@@ -51,6 +52,9 @@ RECENT_LIMIT = 5
 CALLBACK_PREFIX = "agc:"
 TALK_PREFIX = f"{CALLBACK_PREFIX}talk:"
 TALKS_SHOWN = 8
+# A waiting message holds one of the few workers of the messenger, which serve
+# everyone. More at once than this go to the old path, which does not wait.
+MAX_IN_LINE = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +84,7 @@ live: dict[str, Live] = {}
 # Messages of one chat wait here for their turn, so waiting does not use up the
 # time the agent has for an answer.
 _queues: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+_in_line: Counter[str] = Counter()
 
 
 def chat_queue(platform: str, chat_id: object) -> asyncio.Lock:
@@ -249,6 +254,10 @@ async def try_handle(
         return True
     if sentence.startswith("/"):
         return False
+    line = f"{event.platform}:{event.chat_id}"
+    if _in_line[line] >= MAX_IN_LINE:
+        logger.warning("agent.core_line_full platform=%s", event.platform)
+        return False
     started = time.monotonic()
     command = models.AgentCommand(
         user_id=usso_uid,
@@ -275,12 +284,16 @@ async def try_handle(
         sentence=sentence,
     )
     live[command.uid] = Live(turn, ctx)
+    _in_line[line] += 1
     try:
         async with keep_typing(ctx.renderer, event.chat_id, bot_name=ctx.bot_name):
             async with chat_queue(event.platform, event.chat_id):
                 result = await _ask(turn, event, ctx.bot_name, command.uid)
     finally:
         live.pop(command.uid, None)
+        _in_line[line] -= 1
+        if not _in_line[line]:
+            del _in_line[line]
     # Nothing was done for the user yet: the old path can answer, and it knows
     # how to offer coins or the free model.
     fallback = result["status"] != "ok" and not result.get("acted")
@@ -295,7 +308,9 @@ async def try_handle(
         return False
     reply = result.get("text") or ""
     if result["status"] != "ok":
-        reply = text("agent.core_failed", locale=locale)
+        no_credit = (result.get("reason") or "").endswith("_402")
+        key = "agent.core_no_credit" if no_credit else "agent.core_failed"
+        reply = text(key, locale=locale)
     if reply:
         await _deliver(event, ctx, turn, reply)
     return True
@@ -415,8 +430,9 @@ async def _show_talks(
         "id": talk,
     }
     try:
-        # It waits for the message being answered now.
-        response = await post("/talks", body, TURN_TIMEOUT_SECONDS)
+        # After the messages that were sent before it.
+        async with chat_queue(event.platform, event.chat_id):
+            response = await post("/talks", body, TURN_TIMEOUT_SECONDS)
         response.raise_for_status()
         result = response.json()
         talks, done = result["talks"], result["ok"]
@@ -457,9 +473,7 @@ async def handle_callback(
     if verified and data.startswith(TALK_PREFIX) and enabled_for(verified[0]):
         workspace = getattr(verified[1], "telegram_workspace_id", None)
         action = "new" if question == "new" else "open"
-        await _show_talks(
-            event, ctx, verified[0], workspace, locale, action, question
-        )
+        await _show_talks(event, ctx, verified[0], workspace, locale, action, question)
         return True
     if not verified or choice not in ("yes", "no") or not enabled_for(verified[0]):
         return True

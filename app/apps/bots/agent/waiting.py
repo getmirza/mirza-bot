@@ -74,6 +74,35 @@ def _chat_ids(chat_id: int | str) -> list[int | str]:
     return [value, int(value)] if value.lstrip("-").isdigit() else [value]
 
 
+async def concerns(event: MessageEvent, bot_name: str, user_id: str, said: str) -> bool:
+    """
+    Return whether the sentence may be an order beside a file, or its cancelling.
+
+    These orders are kept here, not by the agent core, so this path sees them first.
+    """
+    if (
+        event.chat_type != "private"
+        or event.reply_to is not None
+        or said.startswith("/")
+    ):
+        return False
+    if announces_a_file(said):
+        return True
+    if _CANCEL.search(_fold(said)) and await models.AgentPending.find_one({
+        "user_id": user_id,
+        "platform": event.platform,
+        "chat_id": str(event.chat_id),
+        "kind": KIND,
+        "state": "open",
+        "expires_at": {"$gt": datetime.now(UTC)},
+    }):
+        return True
+    return (
+        await file_in_progress(user_id, event.platform, bot_name, event.chat_id)
+        is not None
+    )
+
+
 async def file_in_progress(
     user_id: str, platform: str, bot_name: str, chat_id: int | str
 ) -> str | None:

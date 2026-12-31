@@ -389,7 +389,9 @@ class TestReviewFindings:
 async def test_a_result_of_this_morning_is_offered_not_denied() -> None:
     # «این متن رو پی‌دی‌اف کن» 40 minutes later used to get «I cannot make PDFs».
     await _result(30, 40)
-    handled, renderer, _ = await _say("این متن رو داخل فایل پی دی اف بذار", "convert_pdf")
+    handled, renderer, _ = await _say(
+        "این متن رو داخل فایل پی دی اف بذار", "convert_pdf"
+    )
     assert handled is True
     keyboard = renderer.send_inline_text.await_args.args[2]
     assert len(keyboard.rows) == 1
@@ -403,14 +405,29 @@ def test_a_coming_file_is_recognized(sentence: str) -> None:
     assert waiting.announces_a_file(sentence)
 
 
-@pytest.mark.parametrize("sentence", ["فایل قبلی رو خلاصه کن", "فایلی که فرستادم", "فایل نمیاد", "به نظر میاد فایل خرابه"])
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "فایل قبلی رو خلاصه کن",
+        "فایلی که فرستادم",
+        "فایل نمیاد",
+        "به نظر میاد فایل خرابه",
+    ],
+)
 def test_a_sent_file_is_not_a_coming_one(sentence: str) -> None:
     assert not waiting.announces_a_file(sentence)
 
 
 @pytest.mark.parametrize(
     "order",
-    ["ترجم للغة العربية", "به ترکی", "به فارسی ترجمه کن", "خلاصه‌اش کن", "translate to Arabic", "ترجمه به عربی"],
+    [
+        "ترجم للغة العربية",
+        "به ترکی",
+        "به فارسی ترجمه کن",
+        "خلاصه‌اش کن",
+        "translate to Arabic",
+        "ترجمه به عربی",
+    ],
 )
 def test_a_long_text_with_an_order_is_answered(order: str) -> None:
     body = "متن بلند اطلاعیه " * 60
@@ -419,7 +436,16 @@ def test_a_long_text_with_an_order_is_answered(order: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "title", ["خلاصه‌ی درس اول", "خلاصه:", "به فارسی سخن گفتن آسان است", "ترجمه‌ی کتاب ایلیاد", "ترجمه المیزان جلد اول", "ترجمه الکترونیکی متون", "ترجمه"]
+    "title",
+    [
+        "خلاصه‌ی درس اول",
+        "خلاصه:",
+        "به فارسی سخن گفتن آسان است",
+        "ترجمه‌ی کتاب ایلیاد",
+        "ترجمه المیزان جلد اول",
+        "ترجمه الکترونیکی متون",
+        "ترجمه",
+    ],
 )
 def test_a_title_is_not_an_order(title: str) -> None:
     assert _is_long_paste_for_actions(f"{title}\n" + "متن بلند اطلاعیه " * 60)
@@ -430,3 +456,51 @@ async def test_the_chat_knows_what_the_bot_can_do() -> None:
     await _result(30, 5)
     note = await context.recent_activity_note(_event("بخونش"), "u1")
     assert "PDF" in note and "voice" in note
+
+
+async def _concerns(sentence: str, **changes: object) -> bool:
+    event = replace(_event(sentence), message_id=50, **changes)
+    return await waiting.concerns(event, "t", "u1", sentence)
+
+
+@pytest.mark.asyncio
+async def test_only_words_that_may_be_for_a_file_are_kept_from_the_core() -> None:
+    assert not await _concerns("سلام، حالت چطوره؟")
+    assert not await _concerns("ولش کن")  # nothing waits: ordinary talk
+    await _upload(40)
+    assert await _concerns("خلاصه کن")
+    assert not await _concerns("/new")
+    assert not await _concerns("خلاصه کن", chat_type="group")
+
+
+@pytest.mark.asyncio
+async def test_cancelling_a_waiting_order_is_for_the_order() -> None:
+    await models.AgentPending(
+        user_id="u1", platform="telegram", chat_id="1", kind=waiting.KIND,
+        state="open", tool="summarize",
+        expires_at=datetime.now(UTC) + timedelta(minutes=5),
+    ).insert()  # fmt: skip
+    assert await _concerns("ولش کن")
+    assert not await _concerns("پایتخت ژاپن کجاست؟")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("taken", [True, False])
+async def test_a_question_beside_a_file_still_reaches_the_core(taken: bool) -> None:
+    from apps.bots.agent import core
+    from apps.bots.common.handlers import messages
+
+    order = AsyncMock(return_value=taken)
+    asked = AsyncMock(return_value=True)
+    with (
+        patch.object(core, "enabled_for", lambda _: True),
+        patch.object(waiting, "concerns", AsyncMock(return_value=True)),
+        patch.object(runner, "try_handle", order),
+        patch.object(core, "try_handle", asked),
+    ):
+        await messages._handle_chat_text(
+            _event("پایتخت ژاپن کجاست؟"), _ctx(_renderer()),
+            text_value="پایتخت ژاپن کجاست؟", usso_uid="u1", locale="fa",
+        )  # fmt: skip
+    assert order.await_count == 1
+    assert asked.await_count == (0 if taken else 1)

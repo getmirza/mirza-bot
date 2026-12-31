@@ -71,6 +71,7 @@ def told() -> Iterator[AsyncMock]:
     with (
         patch.object(standing, "deliver_md_result", AsyncMock()) as deliver,
         patch.object(standing, "find_renderer", lambda _: SimpleNamespace()),
+        patch.object(standing, "TELL_AGAIN_SECONDS", (0.0, 0.0)),
     ):
         yield deliver
 
@@ -230,3 +231,22 @@ async def test_the_look_goes_on_after_a_failure() -> None:
         await standing.start_standing_orders()
     assert app_chat.is_app(REF)
     assert models.AppMessage
+
+
+async def test_an_answer_that_was_paid_for_is_sent_again(told: AsyncMock) -> None:
+    told.side_effect = [RuntimeError("flood"), None]
+    agent = Core(due(place="chat"), answer={"status": "ok", "text": "ساختم"})
+    await run(agent)
+    assert told.await_count == 2
+    assert [path for path, _ in agent.asked] == ["/turn"]
+
+
+async def test_the_order_of_a_user_who_left_is_switched_off(told: AsyncMock) -> None:
+    told.side_effect = RuntimeError("Forbidden: bot was blocked by the user")
+    agent = Core(due(place="chat"), answer={"status": "ok", "text": "ساختم"})
+    await run(agent)
+    assert told.await_count == 1
+    path, body = agent.asked[-1]
+    assert (path, body["user_id"], body["id"], body["on"]) == (
+        "/order", "u1", "s1", False,
+    )  # fmt: skip
