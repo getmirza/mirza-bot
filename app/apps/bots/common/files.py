@@ -77,15 +77,18 @@ async def _download_attached(
     eta_line: str | None = None,
 ) -> tuple[bytes, str] | None:
     """Download the attachment while keeping the status message alive."""
+    # Told "not enough credit": a slow download must not turn it into a promise.
+    short = event.metadata.get("credit_short")
     return await await_with_status_heartbeat(
         lambda: ctx.renderer.download_attached_file(event),
         renderer=ctx.renderer,
         chat_id=event.chat_id,
         message_id=status_message_id,
         locale=locale,
-        status_key="messages.receiving_file",
+        status_key="messages.credit_short_wait" if short else "messages.receiving_file",
         timeout_key="messages.receiving_file_timeout",
-        keep_line=with_estimate(
+        keep_line=short
+        or with_estimate(
             "", processing_estimate_line(event.file, locale), eta_line
         ).strip(),
     )
@@ -258,19 +261,21 @@ async def handle_file_event(  # ruff: ignore[complex-structure]
     if eta_line is None:
         # A PDF's page count is known once it is here: say how long to wait.
         eta_line = document_estimate_line(file_bytes, locale)
-    try:
-        with progress_text():
-            await ctx.renderer.edit_message(
-                event.chat_id,
-                response_message_id,
-                with_estimate(
-                    text("messages.processing", locale=locale),
-                    processing_estimate_line(event.file, locale),
-                    eta_line,
-                ),
-            )
-    except Exception:
-        logger.debug("Could not reset status to processing after download")
+    # Told "not enough credit": the free-model question comes next, no promise.
+    if not event.metadata.get("credit_short"):
+        try:
+            with progress_text():
+                await ctx.renderer.edit_message(
+                    event.chat_id,
+                    response_message_id,
+                    with_estimate(
+                        text("messages.processing", locale=locale),
+                        processing_estimate_line(event.file, locale),
+                        eta_line,
+                    ),
+                )
+        except Exception:
+            logger.debug("Could not reset status to processing after download")
 
     task_uid = await media_flow.submit_file_bytes(
         event=event,

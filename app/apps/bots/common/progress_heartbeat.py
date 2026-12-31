@@ -52,7 +52,8 @@ async def await_with_status_heartbeat[T](
     """
     Await ``factory()`` while editing ``message_id`` every heartbeat interval.
 
-    ``keep_line`` (the upfront duration/cost estimate) stays under every status.
+    ``keep_line`` (the upfront duration/cost estimate) stays under every status
+    but the last one: after a timeout nothing more is coming.
 
     Used for phases that happen *before* a Toolkit pending task exists
     (Telegram download, Media upload), when the task poller cannot yet send
@@ -78,7 +79,7 @@ async def await_with_status_heartbeat[T](
                     renderer,
                     chat_id,
                     message_id,
-                    with_estimate(text(timeout_key, locale=locale), keep_line),
+                    text(timeout_key, locale=locale),
                 )
                 break
 

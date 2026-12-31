@@ -1297,9 +1297,8 @@ async def test_notify_task_error_non_credit_error_is_sanitized() -> None:
     assert renderer.send_inline_text.await_args.args[0] == 99
     replay_button = renderer.send_inline_text.await_args.args[2].rows[0][0]
     assert replay_button.callback_data == "replay:err-3"
-    assert "err-3" in admin_text
+    assert "/trace_err3" in admin_text
     assert "No active credentials" in admin_text
-    assert "structure" in admin_text
 
 
 @pytest.mark.asyncio
@@ -1335,7 +1334,7 @@ async def test_empty_task_result_is_reported_to_admin() -> None:
     assert shown.startswith("هنوز نتونستم این درخواستت")
     assert "کد پیگیری: " in shown and "{ref}" not in shown
     assert renderer.send_inline_text.await_args.args[0] == 99
-    assert "completed_without_result" in renderer.send_inline_text.await_args.args[1]
+    assert "نتیجه خالی بود" in renderer.send_inline_text.await_args.args[1]
 
 
 @pytest.mark.asyncio

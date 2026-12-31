@@ -72,7 +72,7 @@ async def test_admin_alert_forwards_with_tag() -> None:
     assert kw["admin_id"] == 1
     assert kw["user_chat_id"] == 42 and kw["user_message_id"] == 7
     assert kw["context_text"].startswith(FEEDBACK_ADMIN_TAG)
-    assert "@ali" in kw["context_text"] and "chat: 42" in kw["context_text"]
+    assert "@ali" in kw["context_text"]
 
 
 async def test_admin_alert_never_raises() -> None:

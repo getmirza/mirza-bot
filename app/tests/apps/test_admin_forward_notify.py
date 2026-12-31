@@ -84,7 +84,7 @@ def test_format_stuck_admin_alert_nonempty() -> None:
             "request_preview": "https://x.com/foo",
         }
     )
-    assert "نیاز کاربر باز است" in text
+    assert "منتظر جواب است" in text
     assert "01abc" in text
 
 
@@ -241,6 +241,6 @@ async def test_notify_admin_new_signup_forwards_contact() -> None:
 
     renderer.forward_message.assert_awaited_once_with(42, 7, 99)
     body = renderer.send_text.await_args.args[1]
-    assert "یوزر جدید" in body
+    assert "کاربر تازه" in body
     assert "09120000000" in body
     assert "@newuser" in body

@@ -303,13 +303,15 @@ messages:
   free_offer_accepted: "OK, using the free model."
   free_offer_waiting: "Once you top up, this runs by itself; you do not need to send it again."
   free_choice_question: "Your credit is not enough for this. So your task does not get stuck, you can use our free model instead. Its quality is lower, and your task waits in a queue, so it takes longer. Should I run it on the free model?"
-  free_choice_accepted: "OK, I will run it on the free model. Your task is in the queue; I will send the result here."
+  free_choice_accepted: "OK, I will run it on the free model. Your task is in the queue; I will send the result here, or tell you if it does not know the language."
+  credit_short_first: "Your credit is not enough for this file: it needs about {coins} {unit} and you have {balance}. One moment, I will show you your options."
+  credit_short_wait: "Your file has not fully arrived yet; when it does, I will show you your options."
   free_choice_declined: "You need to top up your account first. After topping up, send the file again so it is processed at the main quality."
   free_choice_settled: "This question was already answered; the buttons are closed."
   free_choice_failed: "I could not record your answer just now. Please tap the button again."
   hedge_notice: "⚡ The main speech-to-text service was slow, so to save you the wait this text was made with our second engine. It may be slightly less accurate, and it was billed at the lower rate."
   economy_other_language_notice: "🌐 This audio was in {language}, and the economy model only knows Persian and English, so this time it was written by the standard model and billed at the standard price."
-  stt_language_unsupported: "🌐 This audio is not in Persian or English, the only languages the economy model knows. Your credit is not enough for the standard model; top up from \"Buy coins\" or choose the standard model in Settings. No coins were used."
+  stt_language_unsupported: "🌐 The free and economy models do not know the language of this audio yet, so I could not write it. No coins were used. The standard model knows more languages; top up from \"Buy coins\" and send the file again."
   youtube_transcript_language_mismatch: "🎬 This video has no real captions in its spoken language, only a machine translation. Writing notes from that would give wrong text, so I did not. No coins were used. If you have the video's audio file, send it and I will transcribe the actual speech."
   youtube_no_transcript: "🎬 I found no captions for this video, so I could not write its text. No coins were used. If it has no captions, send the audio or video file directly."
   stt_no_clear_speech: "🔇 I found no clear speech to write in this file (maybe only music or background sound, or a language the economy model did not recognise). No coins were used. If it does have speech, choose the standard model in Settings and send it again."
@@ -344,7 +346,7 @@ messages:
     language: {language}
   inline_placeholder: "Type your text"
   bot_started: "Started"
-  startup_admin: "{bot_name} started. Version: {version}. Runtime: {runtime}."
+  startup_admin: "✅ New bot version is up on {platform}: {version}"
   link_summarize_prompt: |
     [{label}]:
     {content}

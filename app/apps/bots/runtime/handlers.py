@@ -25,6 +25,7 @@ from apps.bots.common.handler import (
     handle_message_event,
 )
 from apps.bots.common.handler_context import EventRenderer
+from apps.bots.common.owner_text import PLATFORM_FA
 from apps.bots.runtime import registry
 from apps.bots.telegram.bot import TelegramBot
 from apps.bots.telegram.gateway import (
@@ -32,6 +33,7 @@ from apps.bots.telegram.gateway import (
     KurigramGateway,
 )
 from server.config import Settings
+from server.db import get_redis
 from utils import background
 from utils.i18n import text
 
@@ -49,6 +51,24 @@ def app_version() -> str:
         except OSError:
             return "unknown"
         return str(data.get("project", {}).get("version", "unknown"))
+
+
+async def _announced_version(bot_name: str) -> str | None:
+    """Return the version the owner was last told about (None when unknown)."""
+    redis = get_redis()
+    if redis is None:
+        return None
+    try:
+        value = await redis.get(f"startup_announced:{bot_name}")
+    except Exception:
+        logger.warning("startup notice: last version unknown", exc_info=True)
+        return None
+    return value.decode() if isinstance(value, bytes) else value
+
+
+async def _remember_version(bot_name: str) -> None:
+    if (redis := get_redis()) is not None:
+        await redis.set(f"startup_announced:{bot_name}", app_version())
 
 
 def get_bot(bot_name: str) -> object:
@@ -382,11 +402,11 @@ class BotHandler(metaclass=singleton.Singleton):
         if not Settings.admin_chat_id:
             return
 
+        platform = "bale" if getattr(bot, "bot_type", None) == "bale" else "telegram"
         message_text = text(
             "messages.startup_admin",
-            bot_name=bot_name,
+            platform=PLATFORM_FA[platform],
             version=app_version(),
-            runtime=runtime,
         )
         chat_id: int | str | None
         if bot is not None and getattr(bot, "bot_type", None) == "bale":
@@ -395,6 +415,9 @@ class BotHandler(metaclass=singleton.Singleton):
             chat_id = Settings.admin_chat_id
         if isinstance(chat_id, str) and chat_id.isdecimal():
             chat_id = int(chat_id)
+        if await _announced_version(bot_name) == app_version():
+            logging.info("%s restarted on the same version (%s)", bot_name, runtime)
+            return
         try:
             if renderer:
                 await asyncio.wait_for(
@@ -408,6 +431,7 @@ class BotHandler(metaclass=singleton.Singleton):
                 await asyncio.wait_for(
                     send_message(chat_id, message_text), timeout=10
                 )
+            await _remember_version(bot_name)
             logging.info("Sent startup notification to admin for %s", bot_name)
         except Exception:
             logging.exception("Failed to send startup notification to admin")

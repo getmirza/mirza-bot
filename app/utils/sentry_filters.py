@@ -361,6 +361,32 @@ def drop_duplicate_request_error(event: Event, hint: Hint) -> Event | None:
     return event
 
 
+# ---------------------------------------------------------------- grouping
+
+# UUIDs and long hex ids: they differ in every line about the same problem.
+_ID = re.compile(
+    r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b|\b(?=[a-f]*\d)[0-9a-f]{12,}\b",
+    re.IGNORECASE,
+)
+
+
+def group_without_ids(event: Event, hint: Hint) -> Event:
+    """
+    Group a log line by its words, not by the ids in it.
+
+    GlitchTip groups by the finished message, so a session or task id made
+    every occurrence a new error and a new message to the owner. Reasons and
+    codes stay, so a different failure is still a new error.
+    """
+    logentry = event.get("logentry")
+    if event.get("exception") or not isinstance(logentry, dict):
+        return event
+    line = logentry.get("formatted") or logentry.get("message")
+    if isinstance(line, str) and _ID.search(line):
+        event["fingerprint"] = [str(event.get("logger") or ""), _ID.sub("<id>", line)]
+    return event
+
+
 # ------------------------------------------------------------------- hooks
 
 # Run as ``before_send``: after every scope processor, including the ASGI one
@@ -374,6 +400,7 @@ EVENT_PIPELINE = (
     tag_app_trace_id,
     scrub_sensitive_request_data,
     scrub_secrets,
+    group_without_ids,
 )
 
 

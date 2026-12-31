@@ -14,6 +14,7 @@ from apps.ai import free_offer, task_lifecycle
 from apps.ai.clients import failure_kind
 from apps.ai.schemas import TaskWebhookPayload
 from apps.bots.common import keyboards as kb
+from apps.bots.common import owner_text
 from apps.bots.common.audio_export import wants_audio_button
 from apps.bots.common.delivery import (
     _result_name,
@@ -1509,32 +1510,19 @@ async def _notify_admin_task_error(
     if user_chat_id is not None and str(admin_id) == str(user_chat_id):
         return
 
-    detail = (raw_error or "(empty)").strip()
-    if len(detail) > 1500:
-        detail = detail[:1500] + "…"
-
-    lines = [
-        "⚠️ خطای تسک AI",
-        f"bot: {meta.get('bot_name') or '?'}",
-        f"uid: {payload.uid}",
-        f"user: {meta.get('user_id') or '?'}",
-        f"chat: {user_chat_id or '?'}",
-    ]
-    username = meta.get("username") or meta.get("platform_user_id")
-    if username:
-        lines.append(f"username: {username}")
-    action = meta.get("action_name") or meta.get("prompt_name")
-    if action:
-        lines.append(f"action: {action}")
-    content_type = meta.get("content_type") or meta.get("source_type")
-    if content_type:
-        lines.append(f"type: {content_type}")
-    lines.extend(["error:", detail])
     from apps.ai.recovery import failure_ref
 
-    # The same code the user sees, so a forwarded notice and this alert meet.
-    lines.append(f"پرونده: /trace_{failure_ref({**meta, 'task_uid': payload.uid})}")
-    context = "\n".join(lines)
+    context = "\n".join([
+        f"🔴 {owner_text.request_kind(meta.get('content_type'))} یک کاربر پردازش نشد"
+        " و پیام خطا گرفت",
+        owner_text.user_line(
+            platform, username=meta.get("username"), chat_id=user_chat_id
+        ),
+        owner_text.failure(raw_error),
+        "برای اجرای دوباره، دکمه‌ی زیر را بزن.",
+        # The same code the user sees, so a forwarded notice and this alert meet.
+        f"جزئیات: /trace_{failure_ref({**meta, 'task_uid': payload.uid})}",
+    ])
 
     user_message_id = meta.get("reply_to_message_id")
     await notify_admin_with_user_message(
@@ -1809,9 +1797,6 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
     from apps.ai import delivery_ledger
     from apps.bots.common import feedback_cases
 
-    durable = await delivery_ledger.get(payload.uid)
-    if durable:
-        await feedback_cases.for_task(durable)
     if recovery_text is not None:
         await _show_task_error(
             renderer,
@@ -1823,6 +1808,10 @@ async def _notify_task_error(payload: TaskWebhookPayload) -> None:
             insufficient=insufficient,
             notify_admin=should_notify_admin,
         )
+        # After the alert above, so the case only alerts when that one failed.
+        # A running retry has no case: nothing is wrong for the user yet.
+        if durable := await delivery_ledger.get(payload.uid):
+            await feedback_cases.for_task(durable, unless_told=True)
     await pending_tasks.remove(payload.uid)
 
 

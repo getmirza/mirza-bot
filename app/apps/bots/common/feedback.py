@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 
+from apps.bots.common import owner_text
 from apps.bots.common.admin_notify import notify_admin_with_user_message
 from apps.bots.common.events import MessageEvent
 from apps.bots.common.renderer_registry import BotRenderer
@@ -92,10 +93,10 @@ async def notify_admin_of_feedback(
         first_name = getattr(sender, "first_name", None) if sender else None
         lines = [
             FEEDBACK_ADMIN_TAG,
-            f"user: @{username}" if username else f"user: {first_name or '—'}",
-            f"chat: {event.chat_id}",
-            f"platform: {platform}",
-            f"text: {text_value[:500]}",
+            owner_text.user_line(
+                platform, username=username, name=first_name, chat_id=event.chat_id
+            ),
+            f"متن: {text_value[:500]}",
         ]
         delivered = await notify_admin_with_user_message(
             renderer,

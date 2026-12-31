@@ -77,6 +77,9 @@ SIGNALS_TOTAL = REGISTRY.register(
     )
 )
 
+# Being told "not enough credit" may read as an error; it is not one of ours.
+_CREDIT_ONLY = frozenset({"blocked_by_credit", "error_shown"})
+
 _PROMPT = """You audit conversations between users and Mirza, a Persian assistant bot.
 Decide whether the USER got what they came for. A reply is not success by itself.
 
@@ -86,6 +89,8 @@ What the bot must do:
 - several files: each one gets its own result.
 - a question or an order in text: answer it or do it. After a result, follow-ups refer to that result.
 - the bot can put subtitles on a video, translate, summarize, make documents and read answers aloud. Denying one of these is false_inability.
+
+Credit: telling the user that the credit is not enough and offering the free model or a top-up is correct behavior. If the user then does nothing, declines or leaves, the only signal is blocked_by_credit; it is never error_shown or broken_promise. It is broken_promise when the user accepted the free model and then got an error or no result.
 
 How to read the log: "+mm:ss" is time since the start. "progress" lines are status messages, not answers. A «...» name in a progress line is a button the user tapped. Long texts are cut in the middle by this log ("[cut]"); that is not a fault of the bot. A file sent by BOT (docx, md, txt, pdf, srt) IS the full result; its caption never repeats the text, and a caption about the free model or credit does not mean the file is empty. You cannot hear audio or open files, so never guess that a transcript is wrong unless the text itself is clearly broken. A user who leaves after a proper result was served. A short or missing thank-you means nothing.
 
@@ -120,7 +125,9 @@ class Verdict:
     @property
     def urgent(self) -> bool:
         """Whether the owner should hear about it now, not in the daily report."""
-        if self.signals == ("blocked_by_credit",):
+        if "blocked_by_credit" in self.signals and _CREDIT_ONLY.issuperset(
+            self.signals
+        ):
             return False  # expected, and the user was told what to do
         return self.confident and (
             self.outcome == "not_served" or "user_upset" in self.signals
