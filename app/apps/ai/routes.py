@@ -1117,6 +1117,7 @@ async def _deliver_result(
         from apps.bots.common.conversation import topic_scope
 
         meta = record.get("meta_data") or {}
+        finished = False
         with (
             delivery_ledger.sending(payload.uid, token),
             topic_scope(meta.get("chat_id"), meta.get("message_thread_id")),
@@ -1150,6 +1151,7 @@ async def _deliver_result(
                     return
                 if current and current.get("message_ids"):
                     await delivery_ledger.finish(payload.uid, token)
+                    finished = True
                 else:
                     await delivery_ledger.failed(
                         payload.uid, token, RuntimeError("No confirmed final output")
@@ -1160,6 +1162,12 @@ async def _deliver_result(
                 task_lifecycle.mark_errored()
                 await delivery_ledger.failed(payload.uid, token, exc)
                 logger.exception("Delivery attempt failed for %s", payload.uid)
+        if finished:
+            # An order sent beside the file («خلاصه کن») runs on its result.
+            from apps.bots.agent import waiting
+
+            with topic_scope(meta.get("chat_id"), meta.get("message_thread_id")):
+                await waiting.run_for_task(payload.uid)
 
 
 async def _deliver_blog_publish_result(

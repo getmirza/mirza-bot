@@ -168,7 +168,9 @@ class TestResolve:
         assert (result.rule, result.target.message_id) == ("active", "2")
 
     def test_results_older_than_the_window_are_not_guessed(self) -> None:
-        assert session.resolve(None, [_cand("1", 31)], NOW).rule == "none"
+        old = session.resolve(None, [_cand("1", 31)], NOW)
+        assert (old.rule, old.target) == ("stale", None)  # offered, never picked
+        assert session.resolve(None, [_cand("1", 25 * 60)], NOW).rule == "none"
         assert session.resolve(None, [], NOW).rule == "none"
 
     def test_two_results_made_together_are_ambiguous(self) -> None:

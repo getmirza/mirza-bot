@@ -614,6 +614,8 @@ agent:
   ask_target: "Which one?"
   pick_option: "“{title}” · {time}"
   no_target: "I need a file or a result for that. Send the file or reply to the result."
+  waiting_result: "OK. When your file is ready, I will send this too: {tool}."
+  waiting_file: "OK. Send the file; when it is ready, I will send this too: {tool}."
   confirm: "{tool} on “{title}” takes noticeable cost or time. Go ahead?"
   confirm_no_target: "{tool}? Are you sure?"
   converting_all: "Sending {count} PDF files now."

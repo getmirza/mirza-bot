@@ -36,7 +36,7 @@ class Candidate:
 class Resolution:
     """Which result a sentence points at, and by which rule."""
 
-    rule: str  # reply | active | ambiguous | none
+    rule: str  # reply | active | ambiguous | stale | none
     target: Candidate | None = None
     options: tuple[Candidate, ...] = ()
 
@@ -142,7 +142,8 @@ def resolve(
     Pick the result a sentence points at, by rule, never by guess.
 
     A reply wins; else the newest result inside the window; two results made
-    close together are ambiguous, so the caller asks. ``replied`` says the
+    close together are ambiguous, and results of the last day are stale, so the
+    caller asks. ``replied`` says the
     user replied to something that is not a result.
     """
     if reply is not None:
@@ -157,7 +158,13 @@ def resolve(
         if _age_seconds(moment, c.at) <= config.ACTIVE_WINDOW_SECONDS
     ]
     if not fresh:
-        return Resolution("none")
+        # Too old to guess, but the user can still pick one.
+        recent = tuple(
+            c
+            for c in candidates[:3]
+            if _age_seconds(moment, c.at) <= config.BATCH_WINDOW_SECONDS
+        )
+        return Resolution("stale", options=recent) if recent else Resolution("none")
     newest = fresh[0]
     close = tuple(
         c

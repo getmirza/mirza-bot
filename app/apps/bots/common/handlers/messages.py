@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 
@@ -976,9 +977,42 @@ async def _acknowledge_feedback(
     )
 
 
+# An order written on its own line above or below a pasted text.
+_LANGUAGE = (
+    r"(?:زبان\s+)?(?:فارسی|انگلیسی|انگیسی|عربی|ترکی|آلمانی|فرانسوی|فرانسه|روسی|کردی)"
+)
+_ORDER_LINE_RE = re.compile(
+    r"^(?:(?:لطفا|لطفاً|please)\s+)?(?:(?:این|متن|اینو)\s+){0,2}(?:(?:رو|را)\s+)?"
+    r"(?:"
+    rf"(?:(?:به|ب)\s+{_LANGUAGE}\s*)?ترجمه(?:\s*اش|ش)?\s*(?:کن\w*|بشه|شود)?"
+    rf"(?:\s+(?:به|ب)\s+{_LANGUAGE})?"
+    rf"|(?:به|ب)\s+{_LANGUAGE}(?:\s+(?:کن\w*|بنویس\w*|برگردون))?"
+    r"|خلاصه(?:\s*اش|ش)?\s+(?:کن\w*|بنویس\w*|بده)"
+    r"|ترجم\w*\s+(?:لل|ال|إلى|الى).*"
+    r"|(?:translate|summari[sz]e)(?:\s+(?:this|it|the text))?(?:\s+(?:in)?to\s+\w+)?"
+    r")(?:\s+(?:لطفا|لطفاً|please))?\s*[.!؟?]*$",
+    re.IGNORECASE,
+)
+_ORDER_LINE_MAX_CHARS = 60
+
+
+def _carries_an_order(text_value: str) -> bool:
+    """Return whether the first or last line says what to do with the rest."""
+    lines = [ln.strip() for ln in text_value.splitlines() if ln.strip()]
+    if len(lines) < 2:
+        return False
+    return any(
+        len(line) <= _ORDER_LINE_MAX_CHARS
+        and _ORDER_LINE_RE.search(line.replace("\u200c", " "))
+        for line in (lines[0], lines[-1])
+    )
+
+
 def _is_long_paste_for_actions(cleaned: str) -> bool:
     """Heuristic: long paste / thread dump should get summarize buttons."""
     text_value = (cleaned or "").strip()
+    if _carries_an_order(text_value):
+        return False
     if len(text_value) >= 500:
         return True
     lines = [ln for ln in text_value.splitlines() if ln.strip()]
