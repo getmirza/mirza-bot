@@ -600,6 +600,13 @@ _COMPLETION_MAX_ATTEMPTS = 3
 # 401 often means USSO /apikeys/verify briefly 5xx'd and ai-toolkit mapped it
 # to Unauthorized; 5xx means ai-toolkit or the router failed transiently.
 _COMPLETION_RETRY_STATUSES = frozenset({401, 500, 502, 503, 504})
+# A toolkit that is starting or restarting can also drop an open connection
+# (ReadError, RemoteProtocolError), not only refuse a new one.
+_COMPLETION_RETRY_ERRORS = (
+    httpx.TimeoutException,
+    httpx.NetworkError,
+    httpx.RemoteProtocolError,
+)
 # A 429 that asks for a few seconds is a burst worth absorbing. A longer wait
 # (router account cooldowns last hours) is reported to the user as busy.
 _MAX_RETRY_AFTER_SECONDS = 5.0
@@ -731,7 +738,7 @@ async def _post_completion_with_retry(
         call.response = None
         try:
             resp = await client.post(_COMPLETION_PATH, json=body)
-        except (httpx.TimeoutException, httpx.ConnectError) as exc:
+        except _COMPLETION_RETRY_ERRORS as exc:
             if attempt >= max_attempts:
                 raise
             delay = _backoff_delay(attempt)
