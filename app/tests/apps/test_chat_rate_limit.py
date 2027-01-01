@@ -176,6 +176,25 @@ async def test_5xx_exhausted_raises_and_logs_status_and_body() -> None:
     assert 3 in args
 
 
+@pytest.mark.parametrize(
+    "dropped",
+    [
+        httpx.ReadError(""),
+        httpx.WriteError(""),
+        httpx.RemoteProtocolError("Server disconnected without sending a response."),
+    ],
+    ids=lambda exc: type(exc).__name__,
+)
+async def test_dropped_connection_after_5xx_is_retried(dropped: Exception) -> None:
+    # MIRZA-BOT-2S: after a reboot the toolkit answered 500, then dropped the
+    # connection; the chat gave up at attempt 2 of 3.
+    result, client, sleep = await _complete(_resp(500, text="boot"), dropped, _ok())
+
+    assert result == "answer"
+    assert client.post.await_count == 3
+    assert [c.args[0] for c in sleep.await_args_list] == [0.8, 1.6]
+
+
 async def test_transport_error_on_last_attempt_logs_failure_without_status() -> None:
     connect = httpx.ConnectError("refused")
     client, toolkit = _toolkit(_resp(503, text="x"), connect, connect)
