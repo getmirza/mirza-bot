@@ -909,6 +909,93 @@ async def test_restart_after_run_time_catches_up_once_without_duplicates(
     ]
 
 
+def _toolkit_500() -> httpx.HTTPStatusError:
+    # MIRZA-BOT-2T: after a server boot ai-toolkit answered 500 for a few seconds.
+    request = httpx.Request("POST", "http://ai-toolkit:8000/chat/completions")
+    return httpx.HTTPStatusError(
+        "Server error '500 Internal Server Error'",
+        request=request,
+        response=httpx.Response(500, request=request),
+    )
+
+
+@pytest.mark.asyncio
+async def test_short_outage_does_not_lose_the_proposal_of_the_day(state_file) -> None:
+    renderer = AsyncMock()
+    clock = _Clock(
+        datetime(2027, 1, 1, 8, 18, tzinfo=blog_automation.TEHRAN),
+        datetime(2027, 1, 1, 8, 28, tzinfo=blog_automation.TEHRAN),
+    )
+    fake_datetime, fake_sleep = clock.patches()
+    with (
+        patch.object(Settings, "admin_chat_id", "123"),
+        patch.object(Settings, "blog_calendar_lookahead_days", 0),
+        patch.object(blog_automation, "EDITORIAL_CALENDAR", _calendar("2027-01-01")),
+        patch.object(
+            blog_automation,
+            "_draft",
+            AsyncMock(side_effect=[_toolkit_500(), {"excerpt": "e"}]),
+        ),
+        fake_datetime,
+        fake_sleep,
+        pytest.raises(StopDailyLoopError),
+    ):
+        await blog_automation._daily_loop(renderer)
+
+    renderer.send_inline_text.assert_awaited_once()
+    assert "عنوان 2027-01-01" in renderer.send_inline_text.await_args.args[1]
+    assert [
+        (run["trigger"], run["outcome"]) for run in _state(state_file)["daily_runs"]
+    ] == [("catch_up", "failed:HTTPStatusError"), ("retry", "proposed")]
+
+
+@pytest.mark.asyncio
+async def test_retries_are_limited_and_the_admin_hears_once(state_file) -> None:
+    renderer = AsyncMock()
+    times = [_tehran("2027-01-01", hour) for hour in (8, 9, 10, 11)]
+    clock = _Clock(*times)
+    fake_datetime, fake_sleep = clock.patches()
+    with (
+        patch.object(Settings, "admin_chat_id", "123"),
+        patch.object(Settings, "blog_calendar_lookahead_days", 0),
+        patch.object(blog_automation, "EDITORIAL_CALENDAR", _calendar("2027-01-01")),
+        patch.object(
+            blog_automation, "_draft", AsyncMock(side_effect=_toolkit_500())
+        ) as draft,
+        fake_datetime,
+        fake_sleep,
+        pytest.raises(StopDailyLoopError),
+    ):
+        await blog_automation._daily_loop(renderer)
+
+    assert draft.await_count == 4
+    assert clock.sleeps == [600, 1800, 3600, 21 * 3600]  # then tomorrow 08:00
+    renderer.send_text.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_retry_stops_when_the_day_is_over(state_file) -> None:
+    clock = _Clock(
+        datetime(2027, 1, 1, 23, 55, tzinfo=blog_automation.TEHRAN),
+        datetime(2027, 1, 2, 0, 5, tzinfo=blog_automation.TEHRAN),
+    )
+    fake_datetime, fake_sleep = clock.patches()
+    planned = _calendar("2027-01-01", "2027-01-02")
+    with (
+        patch.object(Settings, "admin_chat_id", "123"),
+        patch.object(blog_automation, "EDITORIAL_CALENDAR", planned),
+        patch.object(
+            blog_automation, "_draft", AsyncMock(side_effect=_toolkit_500())
+        ) as draft,
+        fake_datetime,
+        fake_sleep,
+        pytest.raises(StopDailyLoopError),
+    ):
+        await blog_automation._daily_loop(AsyncMock())
+
+    draft.assert_awaited_once()
+
+
 @pytest.mark.asyncio
 async def test_start_before_run_time_waits_for_the_schedule(state_file) -> None:
     renderer = AsyncMock()
