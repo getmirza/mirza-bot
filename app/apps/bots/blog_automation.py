@@ -29,6 +29,8 @@ STATE_PATH = Path("sessions/blog_automation.json")
 FALLBACK_IMAGE_URL = "https://getmirza.ir/blog/images/blog/persian-stt.png"
 DAILY_RUN_HOUR = 8
 DAILY_RUN_HISTORY = 30
+# Waits before each same-day retry, long enough for a server boot or a short outage.
+DAILY_RETRY_DELAYS = (600, 1800, 3600)
 
 
 class PublishedArticle(NamedTuple):
@@ -1365,7 +1367,7 @@ async def _propose_today(
         return "failed:insufficient_credits"
     except Exception as exc:
         logger.exception("Failed to create daily blog proposal")
-        # A restart the same day retries (catch-up), so do not promise "tomorrow".
+        # The loop (or a restart) retries the same day, so do not promise "tomorrow".
         await _notify_admin_once_today(
             renderer,
             admin_target,
@@ -1454,14 +1456,31 @@ def _seconds_until_next_run(now: datetime) -> float:
     return max(1.0, (target - now).total_seconds())
 
 
+async def _run_daily_with_retries(renderer: _BlogRenderer, *, trigger: str) -> None:
+    """Run the daily proposal; after a temporary failure, retry the same day."""
+    outcome = await _run_daily_proposal(renderer, trigger=trigger)
+    for delay in DAILY_RETRY_DELAYS:
+        # Missing credit needs the owner, so it waits for the next daily run.
+        if (
+            not outcome.startswith("failed:")
+            or outcome == "failed:insufficient_credits"
+        ):
+            return
+        await asyncio.sleep(delay)
+        # The day may be over, or the admin may have triggered the proposal.
+        if not _catch_up_due(_now(), _read_state()):
+            return
+        outcome = await _run_daily_proposal(renderer, trigger="retry")
+
+
 async def _daily_loop(renderer: _BlogRenderer) -> None:
     # A restart after 08:00 used to skip that day. The catch-up shares the
     # last_prompt_date guard, so restarts never send a second proposal.
     if _catch_up_due(_now(), _read_state()):
-        await _run_daily_proposal(renderer, trigger="catch_up")
+        await _run_daily_with_retries(renderer, trigger="catch_up")
     while True:
         await asyncio.sleep(_seconds_until_next_run(_now()))
-        await _run_daily_proposal(renderer, trigger="schedule")
+        await _run_daily_with_retries(renderer, trigger="schedule")
 
 
 async def trigger_daily_proposal(renderer: _BlogRenderer | None = None) -> bool:
